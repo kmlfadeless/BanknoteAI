@@ -1,0 +1,212 @@
+"""Where items are looked up: the `Catalog` interface, the local matching of a description against an item, and a
+demo catalog for running without a Numista key (and for tests). The real catalog: app/agent/numista.py.
+
+The lookup order (app/agent/lookup.py): the items our LLM names, by catalogue number (`find_by_number`), then by
+country and years (`browse`); only if that finds nothing, a search by the customer's description (`search`).
+Full details (`get`) are fetched only for a card the customer opens: every request counts against Numista's quota.
+
+Catalog items are Numista data: they go to the chat's short-term memory (app/agent/memory.py), never into the
+graph state. Matching and comparing them is local code only.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Protocol
+
+from app.agent import countries
+from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
+
+
+class CatalogError(RuntimeError):
+    """The catalog cannot be reached or refused the request (quota, key, network)."""
+
+
+class Catalog(Protocol):
+    """`trace` gets our query parameters and hit counts (no catalog data), for the developer log. Items from the
+    lookups are summaries (title, country, years, the number searched); `get` gives the full details."""
+
+    def find_by_number(self, kind: ItemKind, codes: list[str], country_name: str, number: str,
+                       trace: list[dict]) -> list[ItemDetails]:
+        """The item with this Pick (banknote) or KM (coin) number in this country: one request."""
+
+    def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
+               year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
+        """The items of one country in a period: one request. Nothing without a known country (too broad)."""
+
+    def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int,
+               trace: list[dict]) -> list[ItemDetails]:
+        """By the customer's description (the last resort): best matches first, with their local `match` score."""
+
+    def get(self, item_id: str) -> ItemDetails | None:
+        """Full details, for a card."""
+
+
+def catalog_number(value: str | None) -> str | None:
+    """"P-222a", "P#222", "Pick 222" -> "222a"; "KM# 129.1" -> "129.1"."""
+    if not value:
+        return None
+    match = re.search(r"(\d+(?:\.\d+)?[a-z]?)", value.lower())
+    return match.group(1) if match else None
+
+
+def base_number(number: str) -> str:
+    """"222a" -> "222": the variant letter dropped."""
+    return re.sub(r"[a-z]$", "", number)
+
+
+def numista_url(numista_id: str, kind: ItemKind) -> str | None:
+    """The item's page on Numista, built from its N# (the only Numista data we may keep)."""
+    number = numista_id.removeprefix("N#")
+    if not number.isdigit() or set(number) == {"0"}:
+        return None
+    page = "note" if kind == "banknote" else "pieces"
+    return f"https://en.numista.com/catalogue/{page}{int(number)}.html"
+
+
+def words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[^\W_]+", text.lower()) if len(w) > 2 or w.isdigit()}
+
+
+def years_overlap(text: str, year_from: int | None, year_to: int | None) -> bool | None:
+    """Does a catalog's "1999-2004" / "2001, 2005" overlap the period? None: no period or no years to compare."""
+    if not (year_from or year_to):
+        return None
+    years = [int(y) for y in re.findall(r"\d{4}", text)]
+    if not years:
+        return None
+    if len(years) >= 2 and "-" in text:  # a range: every year in it counts
+        years = list(range(years[0], years[-1] + 1))
+    low, high = year_from or year_to, year_to or year_from  # one year given: exactly that year
+    return any(low <= y <= high for y in years)
+
+
+def place_score(item_country: str, criteria: SearchCriteria) -> float:
+    """Named country: 2; related country (predecessor / successor) or region: 1; words of an unresolved place: 1."""
+    code = countries.identify_issuer(item_country)
+    if code and code in criteria.countries:
+        return 2.0
+    if code and (code in criteria.related_countries or countries.in_regions(code, criteria.regions)):
+        return 1.0
+    if criteria.place_text and words(criteria.place_text) & words(item_country):
+        return 1.0
+    return 0.0
+
+
+def match_item(item: ItemDetails, criteria: SearchCriteria) -> MatchInfo:
+    """Score how well an item fits the description. Every side description is checked against BOTH sides: a feature
+    on the side the customer did not name still counts, and is flagged as a side mismatch."""
+    score = place_score(item.country, criteria)
+    general = words(f"{item.denomination} {item.currency} {item.title} {item.material or ''}")
+    for value in (criteria.denomination, criteria.currency, criteria.material, *criteria.other):
+        if value and words(str(value)) & general:
+            score += 1
+    if years_overlap(item.years, criteria.year_from, criteria.year_to):
+        score += 1
+    matched: set[str] = set()
+    mismatch = False
+    sides = {"obverse": words(item.obverse), "reverse": words(item.reverse)}
+    for described in criteria.sides:
+        # Features and inscriptions decide which side matches; colors only when nothing else was described
+        # (colors are usually on both sides, so they would hide a wrongly named side).
+        wanted = words(" ".join(described.features + described.inscriptions)) or words(" ".join(described.colors))
+        hits = [name for name, side_words in sides.items() if wanted & side_words]
+        if not hits:
+            continue
+        score += 1
+        matched.update(hits)
+        if described.claimed_side in sides and described.claimed_side not in hits:
+            mismatch = True
+    return MatchInfo(score=score, matched_sides=sorted(matched), side_mismatch=mismatch)
+
+
+def best_matches(results: list[ItemDetails], limit: int) -> list[ItemDetails]:
+    """Highest scores first, and only those within one point of the best."""
+    results = sorted(results, key=lambda s: s.match.score, reverse=True)
+    best = results[0].match.score if results else 0
+    return [r for r in results if r.match.score >= best - 1][:limit]
+
+
+class DemoCatalog:
+    """Stand-in with made-up items ("Demo Republic"), to run the dialogue without a Numista key. Not real data, but
+    handled exactly like Numista data (short-term memory, attribution)."""
+
+    def __init__(self) -> None:
+        self._items = {item.id: item for item in _DEMO_ITEMS}
+
+    def find_by_number(self, kind: ItemKind, codes: list[str], country_name: str, number: str,
+                       trace: list[dict]) -> list[ItemDetails]:
+        wanted = catalog_number(number)
+        found = [i for i in self._of(kind, codes, country_name) if wanted and base_number(wanted) == base_number(
+            catalog_number(i.catalog_ids.pick if kind == "banknote" else i.catalog_ids.krause) or "")]
+        trace.append({"catalog": "demo", "number": number, "hits": len(found)})
+        return found
+
+    def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
+               year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
+        if not (codes or country_name):
+            return []
+        found = [i for i in self._of(kind, codes, country_name)
+                 if years_overlap(i.years, year_from, year_to) in (True, None)]
+        trace.append({"catalog": "demo", "country": country_name, "years": [year_from, year_to], "hits": len(found)})
+        return found
+
+    def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,
+               trace: list[dict] | None = None) -> list[ItemDetails]:
+        results = []
+        for item in self._items.values():
+            if item.kind == kind and (match := match_item(item, criteria)).score > 0:
+                results.append(item.model_copy(update={"match": match}, deep=True))
+        if trace is not None:
+            trace.append({"catalog": "demo", "description search": True, "hits": len(results)})
+        return best_matches(results, limit)
+
+    def _of(self, kind: ItemKind, codes: list[str], country_name: str) -> list[ItemDetails]:
+        def in_country(item: ItemDetails) -> bool:
+            if codes:
+                return countries.identify_issuer(item.country) in codes
+            return not country_name or bool(words(country_name) & words(item.country))
+
+        # Summaries, like Numista's lookups: the details come from `get`, for a card.
+        return [i.model_copy(update={"short_description": "", "obverse": "", "reverse": "", "mintage": None},
+                             deep=True) for i in self._items.values() if i.kind == kind and in_country(i)]
+
+    def get(self, item_id: str) -> ItemDetails | None:
+        item = self._items.get(item_id)
+        return item.model_copy(deep=True) if item else None
+
+
+_DEMO_ITEMS = [
+    ItemDetails(
+        id="demo-bn-10", kind="banknote", title="10 Demo Dollars (Demo Republic)", country="Demo Republic",
+        years="2001, 2005", denomination="10", currency="Demo Dollar",
+        catalog_ids=CatalogIds(numista="N#D1", pick="P-D1"),
+        mintage="2001: 1 000 000 (demo value)", short_description="Demo banknote for testing the dialogue.",
+        obverse="Portrait of the demo founder, green and blue", reverse="Demo river bridge, green",
+        material="paper", dimensions="140 x 70 mm",
+    ),
+    ItemDetails(
+        id="demo-bn-20", kind="banknote", title="20 Demo Dollars (Demo Republic)", country="Demo Republic",
+        years="2003", denomination="20", currency="Demo Dollar",
+        catalog_ids=CatalogIds(numista="N#D2", pick="P-D2"),
+        mintage="2003: 500 000 (demo value)", short_description="Demo banknote for testing the dialogue.",
+        obverse="Demo eagle, red", reverse="Portrait of the demo poet, red and orange",
+        material="paper", dimensions="145 x 72 mm",
+    ),
+    ItemDetails(
+        id="demo-bn-50", kind="banknote", title="50 Demo Dollars (Demo Republic)", country="Demo Republic",
+        years="2010", denomination="50", currency="Demo Dollar",
+        catalog_ids=CatalogIds(numista="N#D3", pick="P-D3"),
+        mintage="2010: 250 000 (demo value)", short_description="Demo polymer banknote for testing the dialogue.",
+        obverse="Demo castle, purple", reverse="Demo mountains and eagle, purple",
+        material="polymer", dimensions="150 x 75 mm",
+    ),
+    ItemDetails(
+        id="demo-coin-1", kind="coin", title="1 Demo Dollar coin (Demo Republic)", country="Demo Republic",
+        years="1999-2004", denomination="1", currency="Demo Dollar",
+        catalog_ids=CatalogIds(numista="N#D4", krause="KM-D1"),
+        mintage="1999: 3 000 000 (demo value)", short_description="Demo coin for testing the dialogue.",
+        obverse="Demo coat of arms", reverse="Value 1 and a demo eagle", material="bimetallic",
+        dimensions="25 mm",
+    ),
+]

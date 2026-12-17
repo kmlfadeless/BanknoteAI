@@ -1,0 +1,231 @@
+"""Glue between the web app and the graph: chats, their owners, buttons, messages, the history.
+
+What the browser gets is rendered here (app/agent/render.py): catalog (Numista) data is added from the chat's
+short-term memory at that moment only. It is never in the saved state, so it never reaches the database or traces.
+"""
+
+from __future__ import annotations
+
+import atexit
+import threading
+import uuid
+from collections import defaultdict
+from collections.abc import Callable
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent import devlog, render
+from app.agent.catalog import Catalog, DemoCatalog
+from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
+from app.agent.compare import LocalComparator
+from app.agent.graph import Dependencies, build_graph
+from app.agent.llm import LlmBrain, create_chat_model
+from app.agent.memory import ShortTermMemory
+from app.agent.numista import NumistaCatalog
+from app.agent.qa_agent import build_qa_agent
+from app.agent.results import InMemoryResultsStore, ResultsStore
+from app.agent.schemas import FoundEntry
+from app.agent.state import ChatContext
+from app.agent.tools import make_tools
+
+MAX_MESSAGE_LENGTH = 2000
+ITEM_KINDS = ("banknote", "coin")
+METHODS = ("description", "photo")
+AVAILABLE_METHODS = ("description",)  # identification by photo: later
+PERIODS = {"modern": "Modern (still in use)", "old": "Old", "unknown": "I don't know"}
+
+
+def display_title(title: str | None, kind: str | None) -> str:
+    """The chat's name in the chat list and in Found: the customer's first description, else what it is about."""
+    return title or (f"{kind.capitalize()}, not described yet" if kind else "New chat")
+
+
+class ChatStateError(Exception):
+    """The action does not fit the chat's phase (e.g. a text message before banknote or coin was chosen)."""
+
+
+class ChatService:
+    """The graph state of a chat lives in the checkpointer (thread id = chat id); the chat's owner, phase, criteria
+    and messages also go to the chat store, and every result shown to the results store (with visibility: the Found list) (PostgreSQL, or memory without a
+    database). The app still runs one gunicorn worker: the short-term memory of Numista data is per process."""
+
+    def __init__(self, graph, store: ResultsStore, memory: ShortTermMemory, chats: ChatStore) -> None:
+        self._graph = graph
+        self._store = store
+        self._memory = memory
+        self._chats = chats
+        self.settings: dict = {}  # model and catalog, for the developer log
+        self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+
+    def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
+        self._chats.remember_user(user_id, name, email)
+
+    def new_chat(self, user_id: str) -> str:
+        """Creates the chat and runs the graph once without customer input: it greets and offers the buttons.
+        A chat that has not started yet is opened instead, so "New chat" does not pile up empty chats."""
+        if unused := self._chats.unused(user_id):
+            return unused
+        chat_id = uuid.uuid4().hex
+        self._chats.create(chat_id, user_id)
+        self._run(user_id, chat_id, {"messages": []}, lambda phase: phase is None, "")
+        return chat_id
+
+    def owns(self, user_id: str, chat_id: str) -> bool:
+        return self._chats.owner(chat_id) == user_id
+
+    def chats(self, user_id: str) -> list[dict]:
+        """The chat list: the customer's chats, last active first, with how many of their items are in Found."""
+        found = {entry.chat_id: len(entry.items) for entry in self._store.list_for_user(user_id)}
+        return [{"id": c["id"], "title": display_title(c["title"], c["item_kind"]), "updated_at": c["updated_at"],
+                 "found_count": found.get(c["id"], 0)} for c in self._chats.chats_of(user_id)]
+
+    def latest_chat(self, user_id: str) -> str | None:
+        chats = self._chats.chats_of(user_id)
+        return chats[0]["id"] if chats else None
+
+    def found_count(self, chat_id: str) -> int:
+        """How many of the chat's items are in Found (asked before the chat is deleted)."""
+        return sum(1 for r in self._store.of_chat(chat_id) if r.visible)
+
+    def delete_chat(self, user_id: str, chat_id: str, keep_found: bool) -> None:
+        """Deletes the chat: messages, graph state, results and the catalog data in short-term memory. With
+        keep_found its items stay in Found (a stub of the chat keeps their name) until they are removed there."""
+        with self._chat_locks[chat_id]:
+            if not self.owns(user_id, chat_id):
+                raise ChatStateError("This chat does not exist.")
+            keep = keep_found and self.found_count(chat_id) > 0
+            self._store.delete_chat(chat_id, keep)
+            self._chats.delete(chat_id, keep_stub=keep)
+            self._graph.checkpointer.delete_thread(chat_id)
+            self._memory.forget(chat_id)
+        self._chat_locks.pop(chat_id, None)
+
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> None:
+        """Removes an item (or the whole entry) from Found. The chat keeps it; the stub of a deleted chat goes
+        once nothing of it is left in Found."""
+        left = self._store.remove_from_found(user_id, chat_id, numista_id)
+        chat = self._chats.titles(user_id).get(chat_id)
+        if chat and chat["deleted"] and left == 0:
+            self._store.delete_chat(chat_id, keep_found=False)
+            self._chats.delete(chat_id, keep_stub=False)
+
+    def history(self, chat_id: str) -> list[dict]:
+        return self.view(chat_id)["messages"]
+
+    def view(self, chat_id: str) -> dict:
+        """What the chat page shows: the messages, and the phase (buttons in choose_kind / choose_method)."""
+        state = self._state(chat_id)
+        messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
+                    if isinstance(m, (HumanMessage, AIMessage))]
+        return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
+                "found_count": self.found_count(chat_id)}
+
+    def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
+        """A click on "Banknote" or "Coin". Program logic: no LLM call."""
+        if kind not in ITEM_KINDS:
+            raise ChatStateError("Choose a banknote or a coin.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(kind.capitalize())], "item_kind": kind},
+                         lambda phase: phase == "choose_kind", "Banknote or coin was already chosen in this chat.")
+
+    def choose_method(self, user_id: str, chat_id: str, method: str) -> dict:
+        """A click on "By description" (or, later, "By photo"). Program logic: no LLM call."""
+        if method not in METHODS:
+            raise ChatStateError("Choose how to identify the item.")
+        if method not in AVAILABLE_METHODS:
+            raise ChatStateError("Identification by photo is not available yet.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"By {method}")], "method": method},
+                         lambda phase: phase == "choose_method", "The way to identify was already chosen.")
+
+    def choose_period(self, user_id: str, chat_id: str, period: str) -> dict:
+        """A click on Modern / Old / I don't know. Program logic: no LLM call."""
+        if period not in PERIODS:
+            raise ChatStateError("Choose one of the options.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(PERIODS[period])], "period_choice": period},
+                         lambda phase: phase == "choose_period", "The chat is not asking about the period right now.")
+
+    def send(self, user_id: str, chat_id: str, text: str) -> dict:
+        text = text.strip()[:MAX_MESSAGE_LENGTH]
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)]},
+                         lambda phase: phase not in ("choose_kind", "choose_method"),
+                         "Please choose with the buttons first.", title=make_title(text))
+
+    def developer_log(self, chat_id: str) -> dict:
+        """Every step of the chat, in our own data only (app/agent/devlog.py). Developers only."""
+        results = [r.model_dump(mode="json") for r in self._store.of_chat(chat_id)]
+        return devlog.build_log(self._graph, chat_id, results, self.settings)
+
+    def found(self, user_id: str) -> list[FoundEntry]:
+        entries = self._store.list_for_user(user_id)
+        chats = self._chats.titles(user_id)
+        for entry in entries:
+            chat = chats.get(entry.chat_id) or {"title": None, "item_kind": entry.kind, "deleted": True}
+            entry.title = display_title(chat["title"], chat["item_kind"] or entry.kind)
+            entry.chat_deleted = chat["deleted"]
+        return entries
+
+    def _run(self, user_id: str, chat_id: str, payload: dict, allowed: Callable[[str | None], bool],
+             refusal: str, title: str | None = None) -> dict:
+        with self._chat_locks[chat_id]:  # one action per chat at a time
+            state = self._state(chat_id)
+            if not allowed(state.get("phase")):
+                raise ChatStateError(refusal)
+            before = len(state.get("messages", []))
+            result = self._graph.invoke(
+                payload,
+                self._config(chat_id) | self._trace_config(chat_id),
+                context=ChatContext(user_id=user_id, chat_id=chat_id),
+            )
+            # Saved in our own words (message.content): Numista data is only added when shown (_as_dict).
+            saved = [("user" if isinstance(m, HumanMessage) else "assistant", str(m.content))
+                     for m in result["messages"][before:] if isinstance(m, (HumanMessage, AIMessage))]
+            self._chats.record(chat_id, result, saved, title)
+        new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
+        return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
+                "kind": result.get("item_kind"), "found_count": self.found_count(chat_id)}
+
+    def _as_dict(self, chat_id: str, message: BaseMessage) -> dict:
+        if isinstance(message, HumanMessage):
+            return {"role": "user", "text": str(message.content)}
+        return {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
+
+    def _state(self, chat_id: str) -> dict:
+        return self._graph.get_state(self._config(chat_id)).values
+
+    @staticmethod
+    def _config(chat_id: str) -> dict:
+        return {"configurable": {"thread_id": chat_id}}
+
+    @staticmethod
+    def _trace_config(chat_id: str) -> dict:
+        """How a run appears in LangSmith (when LANGSMITH_TRACING is on): one thread per chat. No user data."""
+        return {"run_name": "banknote_chat", "tags": ["chat"], "metadata": {"thread_id": chat_id}}
+
+
+def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
+                        database_url: str = "") -> ChatService:
+    """With a database URL: PostgreSQL for chats, the Found list and the graph checkpoints; otherwise memory."""
+    chat_model = create_chat_model(api_key, model, base_url)
+    catalog: Catalog = NumistaCatalog(numista_api_key) if numista_api_key else DemoCatalog()
+    tools = make_tools()
+    memory = ShortTermMemory()
+    if database_url:
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        from app.db import PostgresChatStore, PostgresResultsStore, apply_schema, create_pool
+
+        pool = create_pool(database_url)
+        atexit.register(pool.close)
+        apply_schema(pool)
+        checkpointer = PostgresSaver(pool)
+        checkpointer.setup()
+        store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
+    else:
+        checkpointer, store, chats = InMemorySaver(), InMemoryResultsStore(), InMemoryChatStore()
+    deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
+                        qa_agent=build_qa_agent(chat_model, tools), catalog=catalog, memory=memory,
+                        comparator=LocalComparator())
+    service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats)
+    service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
+                        "storage": "postgresql" if database_url else "memory"}
+    return service

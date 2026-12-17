@@ -1,0 +1,174 @@
+from functools import wraps
+
+from datetime import UTC, datetime
+
+from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, session,
+                   url_for)
+
+from app.agent import devlog
+from app.agent.service import ChatStateError
+
+bp = Blueprint("chat", __name__)
+
+
+def _service():
+    return current_app.extensions.get("chat_service")
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("user"):
+            return redirect(url_for("auth.login"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+@bp.route("/chat")
+@login_required
+def chats():
+    """The latest chat (the chat list is beside it), or a new one for a first visit."""
+    if _service() is None:
+        return render_template("chat_unavailable.html"), 503
+    latest = _service().latest_chat(session["user"]["id"])
+    return redirect(url_for("chat.show_chat", chat_id=latest) if latest else url_for("chat.new_chat"))
+
+
+@bp.route("/chat/new")
+@login_required
+def new_chat():
+    if _service() is None:
+        return render_template("chat_unavailable.html"), 503
+    user = session["user"]
+    _service().remember_user(user["id"], user.get("name"), user.get("email"))
+    return redirect(url_for("chat.show_chat", chat_id=_service().new_chat(user["id"])))
+
+
+@bp.route("/chat/<chat_id>")
+@login_required
+def show_chat(chat_id):
+    service = _service()
+    if service is None:
+        return render_template("chat_unavailable.html"), 503
+    user_id = session["user"]["id"]
+    if not service.owns(user_id, chat_id):
+        abort(404)
+    return render_template("chat.html", chat_id=chat_id, view=service.view(chat_id), chats=service.chats(user_id),
+                           developer=_is_developer())
+
+
+@bp.route("/api/chat/<chat_id>/delete", methods=["POST"])
+@login_required
+def delete_chat(chat_id):
+    """Deletes the chat; {"keep_found": true} keeps its items in Found."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    keep_found = bool((request.get_json(silent=True) or {}).get("keep_found")) if request.is_json else False
+    return _run(lambda: service.delete_chat(session["user"]["id"], chat_id, keep_found)
+                or {"redirect": url_for("chat.chats")})
+
+
+@bp.route("/api/found/remove", methods=["POST"])
+@login_required
+def remove_from_found():
+    """Removes an item ({"chat_id", "numista_id"}) or a whole entry ({"chat_id"}) from Found."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    chat_id, numista_id = _json_field("chat_id"), _json_field("numista_id") or None
+    if not chat_id:
+        return jsonify(error="No entry given."), 400
+    service.remove_from_found(session["user"]["id"], chat_id, numista_id)
+    return jsonify(ok=True)
+
+
+def _is_developer() -> bool:
+    email = (session.get("user") or {}).get("email") or ""
+    return bool(email) and email.lower() in current_app.config["DEVELOPER_EMAILS"]
+
+
+@bp.route("/chat/<chat_id>/log")
+@login_required
+def chat_log(chat_id):
+    """Developers only: the chat's developer log as a JSON file (our own data only, see app/agent/devlog.py)."""
+    service = _service()
+    if service is None or not _is_developer() or not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    name = f"chat-{chat_id[:8]}-{datetime.now(UTC):%Y%m%d-%H%M}.json"
+    return Response(devlog.to_json(service.developer_log(chat_id)), mimetype="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+# JSON only: a cross-site form cannot send application/json without a CORS preflight, and the session cookie is
+# SameSite=Lax, so other sites cannot post messages in the customer's name.
+@bp.route("/api/chat/<chat_id>/messages", methods=["POST"])
+@login_required
+def send_message(chat_id):
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    text = _json_field("text")
+    if not text.strip():
+        return jsonify(error="Empty message."), 400
+    return _run(lambda: service.send(session["user"]["id"], chat_id, text))
+
+
+@bp.route("/api/chat/<chat_id>/kind", methods=["POST"])
+@login_required
+def choose_kind(chat_id):
+    """The "Banknote" / "Coin" buttons."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    return _run(lambda: service.choose_kind(session["user"]["id"], chat_id, _json_field("kind")))
+
+
+@bp.route("/api/chat/<chat_id>/method", methods=["POST"])
+@login_required
+def choose_method(chat_id):
+    """The "By photo" (not available yet) / "By description" buttons."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    return _run(lambda: service.choose_method(session["user"]["id"], chat_id, _json_field("method")))
+
+
+@bp.route("/api/chat/<chat_id>/period", methods=["POST"])
+@login_required
+def choose_period(chat_id):
+    """The "Modern" / "Old" / "I don't know" buttons."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    return _run(lambda: service.choose_period(session["user"]["id"], chat_id, _json_field("period")))
+
+
+def _json_field(name: str) -> str:
+    return str((request.get_json(silent=True) or {}).get(name, "")) if request.is_json else ""
+
+
+def _run(action):
+    try:
+        return jsonify(action())
+    except ChatStateError as error:
+        return jsonify(error=str(error)), 409
+
+
+@bp.route("/found")
+@login_required
+def found():
+    service = _service()
+    entries = service.found(session["user"]["id"]) if service else []
+    return render_template("found.html", entries=entries)

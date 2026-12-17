@@ -1,0 +1,278 @@
+"""Data models shared by the graph, the tools and the catalog.
+
+Two kinds of data, kept apart because of Numista's terms of use (docs/agent-graph.md, "Numista data"):
+
+* Our own data, which may be saved (graph state, database, traces) and sent to the LLM provider: what the customer
+  said (`SearchCriteria`), the LLM's own identification (`Identification`), and references to catalog items by their
+  Numista ID (`ResultRef`, `FoundItem`).
+* Numista data (`ItemSummary`, `ItemDetails`): only in the short-term memory of an active chat
+  (app/agent/memory.py), shown to the customer with "Source: Numista · N#...", never saved, never sent to the LLM.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+ItemKind = Literal["banknote", "coin"]
+Method = Literal["description", "photo"]
+# The side the customer *says* a feature is on. It may be wrong: the search matches features against both sides.
+Side = Literal["obverse", "reverse", "unknown"]
+
+
+# --- What the customer said (ours) ------------------------------------------------------------------------------
+class SideDescription(BaseModel):
+    """What the customer described on one side of the item."""
+
+    claimed_side: Side = "unknown"
+    features: list[str] = Field(default_factory=list, description="portraits, buildings, animals, symbols, ...")
+    colors: list[str] = Field(default_factory=list)
+    inscriptions: list[str] = Field(default_factory=list, description="text the customer could read")
+
+    def is_empty(self) -> bool:
+        return not (self.features or self.colors or self.inscriptions)
+
+
+Era = Literal["current", "old", "unknown"]
+
+
+class CriteriaUpdate(BaseModel):
+    """New details from ONE customer message, as the LLM reads them. The place is kept in the customer's words:
+    countries are resolved by local code (app/agent/countries.py), not by the LLM."""
+
+    place: str | None = Field(None, description="country or region exactly as the customer said it, e.g. "
+                                                "'Soviet or Russian', 'somewhere in Europe'")
+    denomination: str | None = Field(None, description='face value as written, e.g. "100"')
+    currency: str | None = None
+    year_from: int | None = Field(None, description="an approximate period as a range, e.g. 'around 1980' -> 1975")
+    year_to: int | None = Field(None, description="e.g. 'around 1980' -> 1985; one exact year: the same as year_from")
+    era: Era | None = Field(None, description="current: the newest one, still in use; old: old, years not known; "
+                                              "unknown: the customer does not know when it is from")
+    material: str | None = Field(None, description="coins: silver, bimetallic, ...; banknotes: paper, polymer")
+    sides: list[SideDescription] = Field(default_factory=list)
+    other: list[str] = Field(default_factory=list, description="anything else: size, shape, security features, ...")
+
+
+class SearchCriteria(BaseModel):
+    """Everything known about the wanted item, collected over the whole dialogue."""
+
+    countries: list[str] = Field(default_factory=list, description="country codes the customer named")
+    related_countries: list[str] = Field(default_factory=list, description="predecessors / successors that fit")
+    regions: list[str] = Field(default_factory=list, description="region keys, e.g. europe, balkans")
+    place_text: str | None = Field(None, description="the place in the customer's words, if not resolved")
+    denomination: str | None = None
+    currency: str | None = None
+    year_from: int | None = None
+    year_to: int | None = None
+    era: Era | None = None  # current / old / unknown (app/agent/periods.py)
+    approximate_years: bool = False  # "around 1980", "the 70s": the years are a guess
+    material: str | None = None
+    sides: list[SideDescription] = Field(default_factory=list)
+    other: list[str] = Field(default_factory=list)
+
+    def merged(self, update: CriteriaUpdate | None) -> SearchCriteria:
+        """New values win; side descriptions and other details are collected, without duplicates. The place is set
+        separately (`with_place`), from the local country finder."""
+        if update is None:
+            return self.model_copy(deep=True)
+        data = self.model_dump()
+        for name in ("denomination", "currency", "year_from", "year_to", "era", "material"):
+            value = getattr(update, name)
+            if value not in (None, ""):
+                data[name] = value
+        sides = [SideDescription(**s) for s in data["sides"]]
+        for side in update.sides:
+            if not side.is_empty() and side not in sides:
+                sides.append(side)
+        data["sides"] = [s.model_dump() for s in sides]
+        data["other"] = list(dict.fromkeys(data["other"] + update.other))
+        return SearchCriteria(**data)
+
+    def with_place(self, countries: list[str], related: list[str], regions: list[str],
+                   place_text: str | None) -> SearchCriteria:
+        return self.model_copy(update={"countries": countries, "related_countries": related, "regions": regions,
+                                       "place_text": place_text})
+
+    def with_period(self, year_from: int | None, year_to: int | None, era: Era | None,
+                    approximate: bool) -> SearchCriteria:
+        """A period read from the customer's words replaces the earlier one (years or era)."""
+        if year_from or year_to:
+            return self.model_copy(update={"year_from": year_from, "year_to": year_to, "era": None,
+                                           "approximate_years": approximate})
+        if era == "unknown" and self.era == "old":  # "Old", then "I don't know the years": still old
+            return self.model_copy()
+        return self.model_copy(update={"era": era})
+
+    def has_period(self) -> bool:
+        return bool(self.year_from or self.year_to or self.era)
+
+    def has_place(self) -> bool:
+        return bool(self.countries or self.regions or self.place_text)
+
+    def specificity(self) -> int:
+        """Rough score of how narrow the search would be; compared with MIN_SPECIFICITY_TO_SEARCH."""
+        score = 0
+        score += 2 if self.countries else 1 if (self.regions or self.place_text) else 0
+        score += 2 if self.denomination else 0
+        score += 1 if self.currency else 0
+        if self.year_from or self.year_to or self.era == "current":
+            score += 1
+            if self.year_from and self.year_to and self.year_to - self.year_from <= 10:
+                score += 1
+        score += min(2, sum(1 for s in self.sides if s.features or s.inscriptions))
+        score += 1 if any(s.colors for s in self.sides) else 0
+        score += 1 if self.material else 0
+        return score
+
+    def missing(self) -> list[str]:
+        """The most useful details that are still unknown, most important first."""
+        missing = []
+        if not self.countries:
+            missing.append("country" if not self.regions else "which country of the region")
+        if not self.denomination:
+            missing.append("denomination (face value)")
+        if not (self.year_from or self.year_to or self.era in ("current", "unknown")):
+            missing.append("year or approximate period")
+        if not any(s.features or s.inscriptions for s in self.sides):
+            missing.append("what is shown on it (portrait, building, animal, ...)")
+        if not any(s.colors for s in self.sides):
+            missing.append("main colors")
+        return missing
+
+
+TurnIntent = Literal[
+    "describe",  # describes the wanted item, answers a clarifying question, or adds details to search again
+    "select",  # picks item(s) by number or name (from the result list, or "which one do you mean?")
+    "question",  # asks about the listed / chosen item(s)
+    "reject",  # says the result is not the item they are looking for
+    "new_search",  # wants a DIFFERENT item than the one being searched (needs a new chat)
+    "finish",  # thanks, done
+    "off_topic",  # anything not about finding a banknote or coin
+    "not_english",  # not written in English (the app works in English only)
+]
+
+
+class InputAnalysis(BaseModel):
+    """Structured reading of one customer message (one LLM call per turn)."""
+
+    intent: TurnIntent
+    criteria_update: CriteriaUpdate | None = Field(None, description="new details from this message only")
+    selected_numbers: list[int] = Field(
+        default_factory=list, description="numbers of the items picked, rejected or asked about (as in the result list)"
+    )
+    refers_to_all: bool = Field(False, description="a question about all listed / chosen items, e.g. a comparison")
+    mentions_defect: bool = Field(False, description="asks about misprints, printing errors or other defects")
+
+
+# --- The LLM's own identification (ours: generated without any Numista data) ------------------------------------
+class Identification(BaseModel):
+    """What the LLM thinks the item is, from the customer's description and its own knowledge only."""
+
+    title: str = Field(description='short name, e.g. "1 Ruble 1961, Soviet Union"')
+    country: str
+    denomination: str | None = None
+    currency: str | None = None
+    year_from: int | None = None
+    year_to: int | None = None
+    pick: str | None = Field(None, description='Pick number of a banknote, e.g. "P-222"')
+    km: str | None = Field(None, description='KM number of a coin, e.g. "KM#129"')
+    description: str = Field(description="one or two sentences about the item")
+    obverse: str | None = Field(None, description="what is on the front")
+    reverse: str | None = Field(None, description="what is on the back")
+
+    def years(self) -> str | None:
+        if self.year_from and self.year_to and self.year_from != self.year_to:
+            return f"{self.year_from}-{self.year_to}"
+        return str(self.year_from or self.year_to) if (self.year_from or self.year_to) else None
+
+
+class Identifications(BaseModel):
+    items: list[Identification] = Field(default_factory=list, description="most likely first, at most 5")
+
+
+# --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------
+class ResultRef(BaseModel):
+    """One search result as the graph state keeps it: no Numista data, only its ID and our own data."""
+
+    id: str  # internal item id, e.g. "numista-12345"
+    number: int  # position in the list shown to the customer
+    kind: ItemKind
+    numista_id: str  # "N#12345": Numista's terms require showing it with every result
+    url: str | None = None  # built from the ID
+    score: float = 0.0  # local comparison score
+    side_mismatch: bool = False  # a described feature is on the side the customer did not name
+    identification: Identification | None = None  # the LLM identification this result agrees with
+    # How the score came about (our own computation; for the developer log, docs/agent-graph.md):
+    match_score: float = 0.0  # local match with the customer's description
+    agreement: float = 0.0  # local agreement with the LLM identification
+    reasons: list[str] = Field(default_factory=list)  # e.g. "same Pick", "same country"
+    matched_sides: list[str] = Field(default_factory=list)
+    found_by: str = ""  # "catalogue number", "country and years" or "description" (app/agent/lookup.py)
+
+
+class FoundItem(BaseModel):
+    """One item of the customer's Found list (saved): the Numista ID and link, and only LLM-generated texts."""
+
+    numista_id: str
+    url: str | None = None
+    title: str | None = None  # from the LLM identification; None: only the N# is shown
+    years: str | None = None
+    description: str | None = None
+
+
+class FoundEntry(BaseModel):
+    """One point of the customer's "Found" list: the chosen item(s), or the candidates if none was chosen."""
+
+    chat_id: str
+    user_id: str
+    kind: ItemKind
+    exact: bool
+    items: list[FoundItem]
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    title: str | None = None  # the chat's name (the customer's first description)
+    chat_deleted: bool = False  # the chat was deleted, its items kept here
+
+
+# --- Numista data (short-term memory only) ----------------------------------------------------------------------
+class CatalogIds(BaseModel):
+    """Catalog numbers that identify an item type (a serial number identifies one single note, not the type)."""
+
+    numista: str | None = Field(None, description="Numista ID: banknotes and coins")
+    pick: str | None = Field(None, description="Pick number (Standard Catalog of World Paper Money): banknotes")
+    krause: str | None = Field(None, description="KM number (Standard Catalog of World Coins): coins")
+    others: list[str] = Field(default_factory=list, description='other catalogues, e.g. "Schön 2"')
+
+
+class MatchInfo(BaseModel):
+    """How a catalog item matches the customer's description (computed locally)."""
+
+    score: float = 0.0
+    matched_sides: list[Literal["obverse", "reverse"]] = Field(default_factory=list)
+    side_mismatch: bool = False  # the customer put a feature on one side, but it is on the other one
+
+
+class ItemSummary(BaseModel):
+    id: str
+    kind: ItemKind
+    title: str
+    country: str
+    years: str
+    catalog_ids: CatalogIds = Field(default_factory=CatalogIds)
+    match: MatchInfo = Field(default_factory=MatchInfo)
+
+
+class ItemDetails(ItemSummary):
+    """A catalog item as Numista describes it."""
+
+    denomination: str
+    currency: str
+    mintage: str | None = Field(None, description="number printed (banknotes) or minted (coins), per year if known")
+    short_description: str
+    obverse: str
+    reverse: str
+    material: str | None = None
+    dimensions: str | None = None
+    image_urls: list[str] = Field(default_factory=list)
+    source_url: str | None = None

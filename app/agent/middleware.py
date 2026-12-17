@@ -1,0 +1,105 @@
+"""Middleware of the question-answering agent (LangChain `create_agent`).
+
+Hook order for one agent step:  before_model -> wrap_model_call(model) -> after_model -> wrap_tool_call(tool) per call.
+LangChain has no separate before_tool / after_tool hooks: `wrap_tool_call` is both, around `handler(request)`.
+
+The agent's model is an external LLM provider, so it gets only our own data: the list numbers, Numista IDs and our
+LLM identifications. Never catalog (Numista) data.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    ModelRequest,
+    ModelResponse,
+    ToolCallRequest,
+    hook_config,
+)
+from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+
+from app.agent import prompts
+
+log = logging.getLogger(__name__)
+
+MAX_MESSAGES_TO_MODEL = 20  # older messages are not sent to the model (the facts come from the system prompt)
+EMPTY_ANSWER_FALLBACK = "Sorry, I couldn't put together an answer. Could you ask it in a different way?"
+
+
+@dataclass(frozen=True)
+class QAContext:
+    """Run context of the question-answering agent: which items this chat is about (by list number)."""
+
+    kind: str
+    numbers: tuple[int, ...]  # the only items the tools may look up
+    selected_numbers: tuple[int, ...] = ()
+    facts: dict[int, dict[str, Any]] = field(default_factory=dict)  # number -> N# and our identification
+    focus_numbers: tuple[int, ...] = ()  # the item(s) the current question is about (empty: not narrowed down)
+    question: str | None = None  # the question, when it was asked earlier ("which one do you mean?")
+
+
+class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
+    # --- before_model: guard before every model call.
+    @hook_config(can_jump_to=["end"])
+    def before_model(self, state: AgentState, runtime: Runtime[QAContext]) -> dict[str, Any] | None:
+        if not runtime.context.numbers:
+            # Nothing found yet: there is nothing to answer about. End without calling the model.
+            return {"messages": [AIMessage(prompts.NO_RESULTS.format(kind=runtime.context.kind))], "jump_to": "end"}
+        return None
+
+    # --- wrap_model_call: what the model sees (system prompt with the facts of this chat, trimmed history).
+    def wrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+    ) -> ModelResponse:
+        context: QAContext = request.runtime.context
+        system = prompts.QA_SYSTEM.format(kind=context.kind)
+        system += "\n\nItems of this chat by number (JSON):\n" + json.dumps(context.facts, ensure_ascii=False)
+        if context.selected_numbers:
+            system += f"\nThe customer chose: {', '.join(map(str, context.selected_numbers))}."
+        if context.focus_numbers:
+            system += f"\nThe current question is about: {', '.join(map(str, context.focus_numbers))}."
+        if context.question:
+            system += f"\nThe customer's question (asked before they said which item): {context.question}"
+        started = time.monotonic()
+        response = handler(request.override(system_prompt=system, messages=request.messages[-MAX_MESSAGES_TO_MODEL:]))
+        log.info("qa model call took %.2fs", time.monotonic() - started)
+        return response
+
+    # --- after_model: check the model's answer before it reaches the customer.
+    def after_model(self, state: AgentState, runtime: Runtime[QAContext]) -> dict[str, Any] | None:
+        last = state["messages"][-1]
+        if isinstance(last, AIMessage) and not last.tool_calls and not str(last.content).strip():
+            # Same id: replaces the empty message instead of adding one.
+            return {"messages": [AIMessage(id=last.id, content=EMPTY_ANSWER_FALLBACK)]}
+        return None
+
+    # --- wrap_tool_call: "before tool" (check the arguments) and "after tool" (errors, timing) around handler().
+    def wrap_tool_call(
+        self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], ToolMessage | Command]
+    ) -> ToolMessage | Command:
+        call = request.tool_call
+        context: QAContext = request.runtime.context
+        number = call["args"].get("number")
+        if number is not None and number not in context.numbers:
+            return ToolMessage(
+                content=f"Item {number} is not part of this chat. Allowed: {', '.join(map(str, context.numbers))}.",
+                tool_call_id=call["id"], name=call["name"], status="error",
+            )
+        started = time.monotonic()
+        try:
+            result = handler(request)
+        except Exception as error:  # the model gets the error and can answer without the tool
+            log.warning("tool %s failed: %s", call["name"], error)
+            return ToolMessage(content=f"Tool error: {error}", tool_call_id=call["id"], name=call["name"], status="error")
+        log.info("tool %s took %.2fs", call["name"], time.monotonic() - started)
+        return result

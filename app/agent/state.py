@@ -1,0 +1,56 @@
+"""State of one chat (one LangGraph thread) and the per-run context.
+
+The state is saved (checkpointer: database, traces), so it holds no catalog (Numista) data: results are kept as
+`ResultRef` (N#, list number, our scores, our LLM identification). The catalog data of an active chat is in the
+short-term memory (app/agent/memory.py).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated, Literal, TypedDict
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+
+from app.agent.schemas import ItemKind, Method
+
+# choose_kind -> choose_method -> describe (-> choose_period) -> results -> selected. Kind, method and period are
+# buttons (no LLM). More details after a result search again within the same chat; a DIFFERENT item needs a new chat.
+Phase = Literal["choose_kind", "choose_method", "describe", "choose_period", "results", "selected"]
+PeriodChoice = Literal["modern", "old", "unknown"]
+
+
+class SearchState(TypedDict, total=False):
+    messages: Annotated[list[AnyMessage], add_messages]
+    phase: Phase
+    item_kind: ItemKind | None  # set by a button
+    method: Method | None  # set by a button (photo: later)
+    criteria: dict  # SearchCriteria: everything the customer said about the item, over all messages
+    period_asked: bool  # the Modern / Old / I don't know question was asked (once per chat)
+    period_choice: PeriodChoice | None  # a click on one of those buttons (input of that run only)
+    clarification_rounds: int
+    identifications: list[dict]  # Identification: the LLM's own idea of the item, from the last search
+    catalog_hits: list[dict]  # the last lookup: item id, how it was found, which identification (data: memory)
+    last_search: dict  # how the last search ran: places used, our queries and hit counts (developer log)
+    results: list[dict]  # ResultRef, in the order shown (number = position + 1)
+    results_saved: bool  # the current results are in the results store (app/agent/results.py)
+    selected_item_ids: list[str]  # chosen from the list
+    rejected_item_ids: list[str]  # "that's not it": left out of later searches in this chat
+    pending_question: str | None  # asked while it was unclear which chosen item it is about
+    analysis: dict | None  # InputAnalysis of the current message (only used within one turn)
+    search_failed: bool  # the catalog could not be reached in this turn
+
+
+@dataclass(frozen=True)
+class ChatContext:
+    """Passed with every run (`graph.invoke(..., context=...)`); not part of the saved state."""
+
+    user_id: str
+    chat_id: str
+
+
+# Tuning of the dialogue.
+MIN_SPECIFICITY_TO_SEARCH = 4  # SearchCriteria.specificity() needed before searching
+MAX_CLARIFICATION_ROUNDS = 3  # after that, search with what we have
+MAX_RESULTS_SHOWN = 8  # more results than this: ask for more details first (if rounds are left)

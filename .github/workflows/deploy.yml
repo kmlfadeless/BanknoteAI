@@ -1,6 +1,6 @@
 # Deployment of the main branch to https://banknote.lozhkin.dev (Contabo VPS)
 #
-#   every push / pull request to main -> build the image and check that the app starts (no secrets)
+#   every push / pull request to main -> build the image, run the tests, check that the app starts (no secrets)
 #   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
 #
 # The server side (user, forced command, Compose project, nginx, certificate) is the `banknote_app` role of the
@@ -44,6 +44,11 @@ jobs:
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.description=BanknoteAI" \
             -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:main" .
+
+      - name: Tests
+        run: |
+          docker run --rm --user root "${IMAGE}:${GITHUB_SHA}" \
+            sh -c "pip install -q --root-user-action=ignore -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider"
 
       # The production settings (read-only file system, uid 10001, no debug): the container must become healthy.
       - name: Check that the app starts

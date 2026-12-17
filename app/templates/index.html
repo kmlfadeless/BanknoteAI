@@ -2,6 +2,9 @@
 {% block content %}
     {% if session.user %}
         <h1>Hello {{ session.user.name }}</h1>
+        <p>Describe a banknote or a coin in your own words, and I'll help you find it.</p>
+        <p><a class="button" href="{{ url_for('chat.new_chat') }}">Start a new chat</a>
+           <a class="button" href="{{ url_for('chat.found') }}">Found</a></p>
     {% else %}
         <h1>Hello world</h1>
         <p><a class="button" href="{{ url_for('auth.login') }}">Sign in with Google</a></p>

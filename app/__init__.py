@@ -13,11 +13,24 @@ def create_app(config_class: type = Config) -> Flask:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     from app.auth import bp as auth_bp, oauth
+    from app.chat import bp as chat_bp
     from app.routes import bp as main_bp
 
     oauth.init_app(app)
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
+    app.register_blueprint(chat_bp)
+
+    # The chat (LangGraph agent) needs an AI model key; without one the chat pages say it is not configured.
+    if app.config["OPENROUTER_API_KEY"]:
+        from app.agent.service import create_chat_service
+
+        app.extensions["chat_service"] = create_chat_service(
+            api_key=app.config["OPENROUTER_API_KEY"],
+            model=app.config["LLM_MODEL"],
+            base_url=app.config["LLM_BASE_URL"],
+            numista_api_key=app.config["NUMISTA_API_KEY"], database_url=app.config["DATABASE_URL"],
+        )
 
     @app.context_processor
     def inject_site_info():
