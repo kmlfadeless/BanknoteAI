@@ -1,0 +1,479 @@
+"""The dialogue flow of the graph (docs/agent-graph.md), with a scripted analyzer instead of the LLM."""
+
+import json
+
+import pytest
+
+from app.agent import prompts
+from app.agent.schemas import Identification
+from app.agent.service import ChatStateError
+
+DETAILED = {"place": "Demo Republic", "denomination": "20", "currency": "Demo Dollar", "year_from": 2003,
+            "sides": [{"claimed_side": "obverse", "features": ["eagle"], "colors": ["red"]}]}
+# -> 3 banknotes. Period "unknown": the customer already said they don't know (no period question).
+LIST = {"place": "Demo Republic", "denomination": "Dollar", "currency": "Demo Dollar", "era": "unknown"}
+# Texts that exist only in the (demo) catalog data: they must never be saved or reach the LLM.
+CATALOG_ONLY = ["Demo eagle, red", "Portrait of the demo poet", "Demo castle, purple"]
+
+
+def texts(reply):
+    return [m["text"] for m in reply["messages"]]
+
+
+def listed(chat):
+    chat.start("banknote")
+    reply = chat.say(intent="describe", criteria_update=LIST)
+    assert chat.state()["phase"] == "results"
+    return texts(reply)[0]
+
+
+# --- Start: buttons, no LLM ---------------------------------------------------------------------------------------
+def test_a_new_chat_greets_and_offers_the_buttons_before_any_input(chat):
+    view = chat.service.view(chat.id)
+    assert view["messages"] == [{"role": "assistant", "text": prompts.WELCOME}] and view["phase"] == "choose_kind"
+
+
+def test_buttons_set_kind_and_method_without_the_llm(chat):
+    # Nothing is queued for the scripted analyzer: it would fail if it were called.
+    assert texts(chat.choose("coin")) == [prompts.ASK_METHOD.format(kind="coin")]
+    assert chat.state()["phase"] == "choose_method"
+    assert texts(chat.method()) == [prompts.ASK_DESCRIPTION.format(kind="coin")]
+    state = chat.state()
+    assert (state["item_kind"], state["method"], state["phase"]) == ("coin", "description", "describe")
+    assert [m["text"] for m in chat.service.history(chat.id) if m["role"] == "user"] == ["Coin", "By description"]
+
+
+def test_out_of_order_actions_are_refused(chat):
+    with pytest.raises(ChatStateError):
+        chat.service.send("user-1", chat.id, "a banknote please")
+    with pytest.raises(ChatStateError):
+        chat.choose("medal")
+    chat.choose("banknote")
+    with pytest.raises(ChatStateError):
+        chat.choose("coin")
+    with pytest.raises(ChatStateError, match="photo is not available"):
+        chat.method("photo")
+    chat.method("description")
+    with pytest.raises(ChatStateError):
+        chat.method("description")
+    assert chat.state()["item_kind"] == "banknote"
+
+
+# --- English only -------------------------------------------------------------------------------------------------
+def test_other_scripts_are_answered_without_the_llm(chat):
+    chat.start()
+    reply = chat.service.send("user-1", chat.id, "Шукаю радянську банкноту")  # nothing queued: no LLM call
+    assert texts(reply) == [prompts.NOT_ENGLISH]
+
+
+def test_other_latin_languages_are_recognised_by_the_analyzer(chat):
+    chat.start()
+    assert texts(chat.say("Ich suche einen Geldschein", intent="not_english")) == [prompts.NOT_ENGLISH]
+    assert chat.state()["phase"] == "describe"
+
+
+def test_quoted_inscriptions_in_other_scripts_are_fine(chat):
+    chat.start()
+    chat.say('It says "СССР" on it, a red note with Lenin', intent="describe",
+             criteria_update={"sides": [{"inscriptions": ["СССР"], "features": ["Lenin"], "colors": ["red"]}]})
+    assert chat.state()["criteria"]["countries"] == ["soviet_union"]
+
+
+# --- Countries: local first ---------------------------------------------------------------------------------------
+def test_the_country_comes_from_the_local_finder_not_the_llm(chat):
+    chat.start()
+    chat.say("a Soviet or Russian note from 1961", intent="describe",
+             criteria_update={"place": "Russia", "year_from": 1961})  # the LLM's reading is not needed
+    criteria = chat.state()["criteria"]
+    assert criteria["countries"] == ["soviet_union", "ru"] and criteria["place_text"] is None
+
+
+def test_the_llm_reading_is_used_when_the_finder_knows_nothing(chat):
+    chat.start()
+    chat.say("from that tiny island principality", intent="describe", criteria_update={"place": "Sealand"})
+    assert chat.state()["criteria"]["countries"] == ["sealand"]
+    chat.say("or maybe somewhere else", intent="describe", criteria_update={"place": "Demo Republic"})
+    assert chat.state()["criteria"]["place_text"] == "Demo Republic"  # not a real country: kept as said
+
+
+def test_related_countries_follow_new_years(chat):
+    chat.start()
+    chat.say("a Russian note", intent="describe")
+    assert "russian_empire" in chat.state()["criteria"]["related_countries"]
+    chat.say("from 1961", intent="describe", criteria_update={"year_from": 1961})
+    assert chat.state()["criteria"]["related_countries"] == ["soviet_union"]
+
+
+# --- Dialogue -----------------------------------------------------------------------------------------------------
+def test_off_topic_gets_a_reminder_and_keeps_the_phase(chat):
+    chat.start("coin")
+    assert texts(chat.say("what's the weather?", intent="off_topic")) == [prompts.OFF_TOPIC.format(target="coin")]
+    assert chat.state()["phase"] == "describe"
+
+
+def test_broad_description_gets_clarifying_questions_until_the_limit(chat):
+    chat.start()
+    for round_ in (1, 2, 3):
+        reply = chat.say("something purple", intent="describe",
+                         criteria_update={"era": "unknown", "sides": [{"colors": ["purple"]}]})
+        assert texts(reply)[0].startswith(f"clarification {round_}")
+    # Out of rounds: searches with what it has (purple matches one demo banknote -> its card).
+    assert "50 Demo Dollars" in texts(chat.say("that's all I know", intent="describe"))[0]
+    assert chat.state()["phase"] == "selected"
+
+
+def test_exact_single_result_goes_straight_to_the_card(chat):
+    chat.start()
+    card = texts(chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED))[0]
+    assert card.startswith("**20 Demo Dollars (Demo Republic)**") and "- Printed: 2003: 500 000" in card
+    assert "Source: Numista · N#D2" in card
+    assert chat.state()["phase"] == "selected"
+    [entry] = chat.store.list_for_user("user-1")
+    assert entry.exact and entry.items[0].numista_id == "N#D2"
+
+
+def test_list_numbers_choice_and_attribution(chat):
+    assert listed(chat).count("Source: Numista · N#D") == 3
+    cards = texts(chat.say("1 and 3", intent="select", selected_numbers=[1, 3]))[0]
+    assert "1. **10 Demo Dollars" in cards and "3. **50 Demo Dollars" in cards
+    assert cards.count("Source: Numista · N#D") == 2
+
+
+def test_invalid_number_asks_again(chat):
+    listed(chat)
+    assert texts(chat.say("number 7", intent="select", selected_numbers=[7])) == [
+        prompts.CHOOSE_FROM_LIST.format(numbers="1, 2, 3")]
+
+
+def test_unclear_question_about_several_asks_which_one_then_answers_it(chat):
+    listed(chat)
+    chat.say(intent="select", selected_numbers=[1, 3])
+    reply = texts(chat.say("how many were printed?", intent="question"))[0]
+    assert reply.startswith(prompts.WHICH_ITEM) and "\n3. " in reply and "\n2. " not in reply
+    assert texts(chat.say("the third", intent="select", selected_numbers=[3])) == ["qa answer"]
+    context = chat.qa.contexts[-1]
+    assert context.focus_numbers == (3,) and context.question == "how many were printed?"
+    assert chat.state()["pending_question"] is None
+
+
+def test_question_naming_one_of_several_or_about_all_is_answered_directly(chat):
+    listed(chat)
+    chat.say(intent="select", selected_numbers=[1, 3])
+    assert texts(chat.say("how many of the 50?", intent="question", selected_numbers=[3])) == ["qa answer"]
+    assert chat.qa.contexts[-1].focus_numbers == (3,)
+    assert texts(chat.say("which is older?", intent="question", refers_to_all=True)) == ["qa answer"]
+    assert chat.qa.contexts[-1].focus_numbers == ()
+
+
+def test_not_the_right_one_asks_for_more_and_leaves_it_out_of_the_next_search(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)  # one result: 20 Demo Dollars
+    reply = chat.say("no, that's not it", intent="reject")
+    assert texts(reply)[0].startswith("clarification") and chat.brain.last_reason == prompts.REASON_REJECTED
+    reply = chat.say("it was purple", intent="describe", criteria_update={"sides": [{"colors": ["purple"]}]})
+    assert "50 Demo Dollars" in texts(reply)[0] and "20 Demo Dollars" not in texts(reply)[0]
+    assert chat.state()["rejected_item_ids"] == ["demo-bn-20"]
+
+
+def test_none_of_the_list_with_details_searches_again_with_them(chat):
+    listed(chat)
+    reply = chat.say("none of these, it was red with an eagle", intent="reject",
+                     criteria_update={"sides": [{"features": ["eagle"], "colors": ["red"]}]})
+    assert "20 Demo Dollars" in texts(reply)[0] and chat.state()["rejected_item_ids"] == []
+
+
+def test_rejecting_named_items_of_the_list_leaves_them_out(chat):
+    listed(chat)
+    chat.say("not 1 and not 2", intent="reject", selected_numbers=[1, 2], criteria_update={"other": ["Dollar"]})
+    assert chat.state()["rejected_item_ids"] == ["demo-bn-10", "demo-bn-20"]
+    assert [r["id"] for r in chat.state()["results"]] == ["demo-bn-50"]
+
+
+def test_more_details_after_the_card_search_again(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    reply = chat.say("actually it was 50 and purple", intent="describe",
+                     criteria_update={"denomination": "50", "year_from": 2010, "sides": [{"colors": ["purple"]}]})
+    assert "50 Demo Dollars" in texts(reply)[0] and chat.state()["selected_item_ids"] == ["demo-bn-50"]
+
+
+def test_new_search_and_finish(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    assert texts(chat.say("now a coin", intent="new_search")) == [prompts.NEW_CHAT.format(kind="banknote")]
+    assert texts(chat.say("thanks", intent="finish")) == [prompts.FINISH]
+
+
+def test_defects_get_a_notice_and_the_search_goes_on(chat):
+    chat.start()
+    reply = chat.say("a 20 demo dollar misprint", intent="describe", criteria_update=DETAILED, mentions_defect=True)
+    assert texts(reply)[0] == prompts.DEFECT_NOTICE and "20 Demo Dollars" in texts(reply)[1]
+
+
+def test_nothing_found(chat):
+    chat.start("coin")
+    reply = chat.say(intent="describe", criteria_update={"place": "Atlantis", "denomination": "7", "currency": "Shell",
+                                                          "era": "unknown"})
+    assert texts(reply) == [prompts.NO_RESULTS.format(kind="coin")] and chat.state()["phase"] == "describe"
+
+
+def test_catalog_failure_gets_a_message_and_the_search_can_be_repeated(chat, monkeypatch):
+    from app.agent.catalog import CatalogError, DemoCatalog
+
+    def broken(*args, **kwargs):
+        raise CatalogError("quota reached")
+
+    chat.start()
+    monkeypatch.setattr(DemoCatalog, "search", broken)
+    assert texts(chat.say(intent="describe", criteria_update=DETAILED)) == [prompts.SEARCH_FAILED]
+    assert chat.state()["phase"] == "describe"
+    monkeypatch.undo()
+    assert "20 Demo Dollars" in texts(chat.say("again", intent="describe"))[0]
+
+
+def test_color_on_both_sides_does_not_hide_a_wrongly_named_side(chat):
+    criteria = {**DETAILED, "sides": [{"claimed_side": "reverse", "features": ["eagle"], "colors": ["red"]}]}
+    chat.start()
+    assert "on the other side" in texts(chat.say(intent="describe", criteria_update=criteria))[0]
+
+
+# --- LLM identification and local comparison ----------------------------------------------------------------------
+OUR_50 = Identification(
+    title="50 Demo Dollars 2010 (our AI)", country="Demo Republic", denomination="50", currency="Demo Dollar",
+    year_from=2010, pick="P-D3", description="A purple polymer note.", obverse="castle")
+
+
+def test_a_candidate_with_a_number_is_looked_up_exactly_and_shown_directly(chat):
+    chat.brain.identifications = [OUR_50]
+    chat.start()
+    card = texts(chat.say(intent="describe", criteria_update=LIST))[0]
+    assert card.startswith("**50 Demo Dollars (Demo Republic)**") and chat.state()["phase"] == "selected"
+    [ref] = chat.state()["results"]
+    assert ref["found_by"] == "catalogue number" and "same Pick number" in ref["reasons"]
+    assert chat.state()["last_search"]["queries"] == [{"catalog": "demo", "number": "P-D3", "hits": 1}]
+    [entry] = chat.store.list_for_user("user-1")
+    assert entry.items[0].title == "50 Demo Dollars 2010 (our AI)" and entry.items[0].numista_id == "N#D3"
+
+
+def test_a_wrong_number_is_dropped_and_the_country_lookup_takes_over(chat):
+    # The LLM means the 20 dollars but gives the 50's number: the face value does not confirm it.
+    chat.brain.identifications = [OUR_50.model_copy(update={"title": "20 Demo Dollars (our AI)", "denomination": "20",
+                                                            "year_from": 2003})]
+    chat.start()
+    chat.say(intent="describe", criteria_update=LIST)
+    [ref] = chat.state()["results"]
+    assert ref["id"] == "demo-bn-20" and ref["found_by"] == "country and years"
+    assert [q.get("number") for q in chat.state()["last_search"]["queries"]] == ["P-D3", None]
+
+
+def test_candidates_of_one_country_share_one_lookup_and_keep_the_llm_order(chat):
+    ours = [OUR_50.model_copy(update={"title": f"{v} Demo Dollars (our AI)", "denomination": v, "pick": None,
+                                      "year_from": None}) for v in ("20", "10")]
+    chat.brain.identifications = ours
+    listed(chat)
+    assert len(chat.state()["last_search"]["queries"]) == 1  # one request for both candidates
+    results = chat.state()["results"]
+    assert [r["id"] for r in results] == ["demo-bn-20", "demo-bn-10"]  # the LLM's most likely first
+    [entry] = chat.store.list_for_user("user-1")
+    assert [i.title for i in entry.items] == ["20 Demo Dollars (our AI)", "10 Demo Dollars (our AI)"]
+
+
+def test_the_description_search_is_the_last_resort(chat):
+    listed(chat)  # the LLM names nothing
+    assert {r["found_by"] for r in chat.state()["results"]} == {"description"}
+
+
+# --- Numista's terms ----------------------------------------------------------------------------------------------
+def test_catalog_data_is_never_saved_and_never_sent_to_the_llm(chat):
+    listed(chat)
+    chat.say(intent="select", selected_numbers=[2, 3])
+    chat.say("which one is older?", intent="question", refers_to_all=True)
+    state = chat.state()
+    saved = json.dumps({k: v for k, v in state.items() if k != "messages"}, ensure_ascii=False)
+    saved += json.dumps([[str(m.content), m.additional_kwargs] for m in state["messages"]], ensure_ascii=False)
+    shown = json.dumps(chat.service.history(chat.id), ensure_ascii=False)
+    to_llm = json.dumps(chat.brain.seen, ensure_ascii=False) + str(chat.qa.contexts)
+    to_llm += json.dumps([str(m.content) for p in chat.qa.payloads for m in p["messages"]], ensure_ascii=False)
+    for text in CATALOG_ONLY:
+        assert text in shown  # the customer sees it ...
+        assert text not in saved and text not in to_llm  # ... but it is neither saved nor sent to the LLM
+    found = json.dumps([e.model_dump(mode="json") for e in chat.store.list_for_user("user-1")])
+    assert not any(text in found for text in CATALOG_ONLY) and "Demo Dollars (Demo Republic)" not in found
+
+
+def test_after_the_short_term_memory_expires_only_our_data_is_shown(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    chat.clock.now += 3601  # an hour without activity
+    card = chat.service.history(chat.id)[-1]["text"]
+    assert "Demo eagle" not in card and "Source: Numista · N#D2" in card and prompts.EXPIRED in card
+
+
+def test_after_expiry_the_card_still_shows_our_llm_description(chat):
+    chat.brain.identifications = [Identification(
+        title="20 Demo Dollars 2003 (our AI)", country="Demo Republic", denomination="20", currency="Demo Dollar",
+        year_from=2003, pick="P-D2", description="A red note with an eagle (our AI).", obverse="eagle")]
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    chat.clock.now += 3601
+    card = chat.service.history(chat.id)[-1]["text"]
+    assert "Source: Numista · N#D2" in card and "A red note with an eagle (our AI)." in card
+    assert "Printed" not in card
+
+
+# --- Results: all kept, Found shows the visible ones --------------------------------------------------------------
+def numistas(rows):
+    return [r.numista_id for r in rows]
+
+
+def test_a_list_without_a_choice_is_visible_in_found(chat):
+    listed(chat)
+    rows = chat.store.of_chat(chat.id)
+    assert len(rows) == 3 and all(r.visible and not r.chosen for r in rows)
+    [entry] = chat.store.list_for_user("user-1")
+    assert len(entry.items) == 3 and not entry.exact
+
+
+def test_choosing_keeps_all_results_but_only_the_chosen_are_visible(chat):
+    listed(chat)
+    chat.say("number 2", intent="select", selected_numbers=[2])
+    rows = chat.store.of_chat(chat.id)
+    assert len(rows) == 3  # nothing is deleted
+    chosen = [r for r in rows if r.visible]
+    assert len(chosen) == 1 and chosen[0].chosen and chosen[0].number == 2
+    [entry] = chat.store.list_for_user("user-1")
+    assert entry.exact and numistas(entry.items) == [chosen[0].numista_id]
+
+
+def test_a_new_search_hides_the_earlier_broader_list(chat):
+    listed(chat)
+    chat.say("it had an eagle", intent="describe", criteria_update=DETAILED)  # narrower -> one card
+    rows = chat.store.of_chat(chat.id)
+    assert [r.search_no for r in rows] == [1, 1, 1, 2]
+    assert [r.visible for r in rows] == [False, False, False, True] and rows[-1].chosen
+    [entry] = chat.store.list_for_user("user-1")
+    assert numistas(entry.items) == ["N#D2"]
+    # The chat still shows the earlier list.
+    assert sum("Source: Numista · N#D" in m["text"] for m in chat.service.history(chat.id)) == 2
+
+
+def test_rejected_results_are_hidden_from_found(chat):
+    listed(chat)
+    chat.say("number 1", intent="select", selected_numbers=[1])
+    chat.say("that's not it", intent="reject")
+    assert not any(r.visible for r in chat.store.of_chat(chat.id))
+    assert chat.store.list_for_user("user-1") == []
+
+
+def test_found_is_per_customer_and_newest_chat_first(chat):
+    listed(chat)
+    first = chat.id
+    chat.id = chat.service.new_chat("user-1")
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    assert [e.chat_id for e in chat.store.list_for_user("user-1")] == [chat.id, first]
+    assert chat.store.list_for_user("user-2") == []
+
+
+# --- Period: read locally, or asked with buttons --------------------------------------------------------------------
+NO_PERIOD = {"place": "Demo Republic", "denomination": "Dollar", "currency": "Demo Dollar"}
+
+
+def test_no_period_is_asked_once_with_buttons(chat):
+    chat.start()
+    reply = chat.say(intent="describe", criteria_update=NO_PERIOD)
+    assert texts(reply) == [prompts.ASK_PERIOD.format(kind="banknote")] and chat.state()["phase"] == "choose_period"
+    assert chat.brain.identify_calls == 0  # nothing searched yet
+    reply = chat.service.choose_period("user-1", chat.id, "unknown")  # no LLM reading for the click
+    assert chat.state()["phase"] == "results" and chat.state()["criteria"]["era"] == "unknown"
+    assert [m["text"] for m in chat.service.history(chat.id) if m["role"] == "user"][-1] == "I don't know"
+    # More details later: not asked again.
+    chat.say("it had a bridge", intent="describe", criteria_update={"sides": [{"features": ["bridge"]}]})
+    assert chat.state()["phase"] != "choose_period"
+
+
+def test_modern_searches_the_current_series(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=NO_PERIOD)
+    chat.service.choose_period("user-1", chat.id, "modern")
+    assert chat.state()["criteria"]["era"] == "current"
+    # The demo notes are from 2001-2010: "current" (the last 25 years) still finds them.
+    assert chat.state()["phase"] in ("results", "selected")
+
+
+def test_old_asks_for_approximate_years(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=NO_PERIOD)
+    assert texts(chat.service.choose_period("user-1", chat.id, "old")) == [prompts.ASK_YEARS]
+    assert chat.state()["phase"] == "describe"
+    chat.say("early 2000s I think", intent="describe")  # the LLM reads no years: the local reader does
+    criteria = chat.state()["criteria"]
+    assert (criteria["year_from"], criteria["year_to"], criteria["approximate_years"]) == (2000, 2004, True)
+    assert chat.state()["phase"] in ("results", "selected")
+
+
+def test_old_then_dont_know_still_searches_old_items(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=NO_PERIOD)
+    chat.service.choose_period("user-1", chat.id, "old")
+    chat.say("I don't know the year", intent="describe")
+    assert chat.state()["criteria"]["era"] == "old" and chat.state()["phase"] != "choose_period"
+
+
+def test_years_typed_instead_of_a_click(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=NO_PERIOD)
+    chat.say("around 2003", intent="describe")
+    criteria = chat.state()["criteria"]
+    assert (criteria["year_from"], criteria["year_to"]) == (1998, 2008) and chat.state()["phase"] != "choose_period"
+
+
+def test_the_local_period_wins_over_the_llm_reading(chat):
+    chat.start()
+    chat.say("a demo dollar from the 70s", intent="describe",
+             criteria_update={**NO_PERIOD, "year_from": 1970, "year_to": 1970})
+    criteria = chat.state()["criteria"]
+    assert (criteria["year_from"], criteria["year_to"]) == (1970, 1979)
+
+
+def test_period_buttons_only_while_asked(chat):
+    chat.start()
+    with pytest.raises(ChatStateError):
+        chat.service.choose_period("user-1", chat.id, "modern")
+    chat.say(intent="describe", criteria_update=NO_PERIOD)
+    with pytest.raises(ChatStateError):
+        chat.service.choose_period("user-1", chat.id, "yesterday")
+
+
+def test_details_are_fetched_only_for_the_card_that_is_opened(chat, monkeypatch):
+    fetched = []
+    real_get = chat.catalog.get
+    monkeypatch.setattr(chat.catalog, "get", lambda item_id: fetched.append(item_id) or real_get(item_id))
+    chat.brain.identifications = [OUR_50.model_copy(update={"title": f"{v} Demo Dollars (our AI)", "denomination": v,
+                                                            "pick": None, "year_from": None}) for v in ("20", "10")]
+    listed(chat)
+    assert fetched == []  # the list: summaries from one lookup
+    card = texts(chat.say("number 1", intent="select", selected_numbers=[1]))[0]
+    assert fetched == ["demo-bn-20"] and "Demo eagle, red" in card
+
+
+def test_candidates_outside_the_period_cost_no_request_and_numbers_are_asked_once(chat):
+    twice = OUR_50.model_copy(update={"title": "50 Demo Dollars again (our AI)"})
+    too_old = OUR_50.model_copy(update={"title": "50 Demo Dollars 1950 (our AI)", "pick": "P-D9", "year_from": 1950})
+    chat.brain.identifications = [OUR_50, twice, too_old]
+    chat.start()
+    chat.say(intent="describe", criteria_update={**LIST, "era": None, "year_from": 2008, "year_to": 2012})
+    queries = chat.state()["last_search"]["queries"]
+    assert [q.get("number") for q in queries if "hits" in q] == ["P-D3"]
+    assert any(q.get("reason") == "outside the customer's period" for q in queries)
+
+
+def test_an_unconfirmed_top_candidate_gets_the_country_lookup(chat):
+    # The LLM's most likely candidate has a number that finds nothing; the second one is confirmed by its number.
+    wrong = OUR_50.model_copy(update={"title": "10 Demo Dollars (our AI)", "denomination": "10", "pick": "P-D77",
+                                      "year_from": 2001})
+    chat.brain.identifications = [wrong, OUR_50]
+    listed(chat)
+    results = chat.state()["results"]
+    assert [(r["id"], r["found_by"]) for r in results] == [("demo-bn-10", "country and years"),
+                                                           ("demo-bn-50", "catalogue number")]

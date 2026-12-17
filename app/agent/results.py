@@ -1,0 +1,142 @@
+"""Search results per chat, and the customer's Found list built from them.
+
+Every result shown in a chat is kept, in our own data only (N#, link, list number, score, and the title, years and
+description written by our LLM; never Numista data, see app/agent/schemas.py). A flag says whether it is part of
+the chat's current outcome:
+
+* visible: the items the customer chose; or, if nothing was chosen, the latest list shown ("you can stop here: the
+  list is saved in your Found list");
+* invisible: earlier (broader) lists, the items not chosen, and items the customer rejected ("not this one").
+
+The Found list shows only visible results. The chat itself still shows all of its results.
+PostgreSQL in the app (app/db.py); this in-memory version is for tests and for running without a database.
+"""
+
+from __future__ import annotations
+
+import threading
+from datetime import UTC, datetime
+from typing import Protocol
+
+from pydantic import BaseModel, Field
+
+from app.agent.schemas import FoundEntry, FoundItem, ItemKind, ResultRef
+
+
+class StoredResult(BaseModel):
+    """One row of the results table."""
+
+    chat_id: str
+    user_id: str
+    kind: ItemKind
+    search_no: int  # 1, 2, ... per chat: every new list shown
+    number: int  # its number in that list
+    item_id: str
+    numista_id: str
+    url: str | None = None
+    score: float = 0.0
+    side_mismatch: bool = False
+    title: str | None = None  # from our LLM identification (None: only the N# is known)
+    years: str | None = None
+    description: str | None = None
+    visible: bool = False
+    chosen: bool = False
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def from_ref(cls, chat_id: str, user_id: str, kind: ItemKind, search_no: int, ref: ResultRef) -> StoredResult:
+        known = ref.identification
+        return cls(chat_id=chat_id, user_id=user_id, kind=kind, search_no=search_no, number=ref.number,
+                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, score=ref.score,
+                   side_mismatch=ref.side_mismatch, title=known.title if known else None,
+                   years=known.years() if known else None, description=known.description if known else None,
+                   visible=True)
+
+    def found_item(self) -> FoundItem:
+        return FoundItem(numista_id=self.numista_id, url=self.url, title=self.title, years=self.years,
+                         description=self.description)
+
+
+class ResultsStore(Protocol):
+    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef]) -> None:
+        """A new list shown in the chat: saved, and it becomes the chat's visible outcome."""
+
+    def choose(self, chat_id: str, item_ids: list[str]) -> None:
+        """The customer chose these items of the latest list: only they stay visible."""
+
+    def hide(self, chat_id: str, item_ids: list[str]) -> None:
+        """The customer rejected these items."""
+
+    def of_chat(self, chat_id: str) -> list[StoredResult]: ...
+
+    def list_for_user(self, user_id: str) -> list[FoundEntry]:
+        """The Found list: the visible results, one entry per chat, newest chat first."""
+
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> int:
+        """The customer removed an item (or, without numista_id, the whole entry) from Found: it becomes invisible.
+        Returns how many of the chat's items are still in Found."""
+
+    def delete_chat(self, chat_id: str, keep_found: bool) -> None:
+        """The chat is deleted: its results go, except those in Found when the customer keeps them."""
+
+
+def found_entries(rows: list[StoredResult]) -> list[FoundEntry]:
+    """Visible rows -> Found entries (rows ordered by chat, newest first, then by number)."""
+    entries: dict[str, FoundEntry] = {}
+    for row in rows:
+        entry = entries.setdefault(row.chat_id, FoundEntry(chat_id=row.chat_id, user_id=row.user_id, kind=row.kind,
+                                                           exact=False, items=[], created_at=row.created_at))
+        entry.items.append(row.found_item())
+    for entry in entries.values():
+        chosen = [r for r in rows if r.chat_id == entry.chat_id and r.chosen]
+        entry.exact = len(chosen) == 1 and len(entry.items) == 1
+    return list(entries.values())
+
+
+class InMemoryResultsStore:
+    def __init__(self) -> None:
+        self.rows: list[StoredResult] = []
+        self._lock = threading.Lock()
+
+    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef]) -> None:
+        with self._lock:
+            search_no = 1 + max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
+            self._update(chat_id, lambda r: {"visible": False, "chosen": False})
+            self.rows += [StoredResult.from_ref(chat_id, user_id, kind, search_no, ref) for ref in refs]
+
+    def choose(self, chat_id: str, item_ids: list[str]) -> None:
+        with self._lock:
+            latest = max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
+            self._update(chat_id, lambda r: {"visible": (hit := r.search_no == latest and r.item_id in item_ids),
+                                             "chosen": hit})
+
+    def hide(self, chat_id: str, item_ids: list[str]) -> None:
+        with self._lock:
+            self._update(chat_id, lambda r: {"visible": False, "chosen": False} if r.item_id in item_ids else {})
+
+    def of_chat(self, chat_id: str) -> list[StoredResult]:
+        with self._lock:
+            return [r.model_copy() for r in self.rows if r.chat_id == chat_id]
+
+    def list_for_user(self, user_id: str) -> list[FoundEntry]:
+        with self._lock:
+            first_seen: dict[str, datetime] = {}
+            for r in self.rows:
+                first_seen.setdefault(r.chat_id, r.created_at)
+            rows = [r for r in self.rows if r.user_id == user_id and r.visible]
+        rows.sort(key=lambda r: (first_seen[r.chat_id], -r.search_no, -r.number), reverse=True)
+        return found_entries(rows)
+
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> int:
+        with self._lock:
+            self.rows = [r.model_copy(update={"visible": False})
+                         if r.chat_id == chat_id and r.user_id == user_id and numista_id in (None, r.numista_id) else r
+                         for r in self.rows]
+            return sum(1 for r in self.rows if r.chat_id == chat_id and r.visible)
+
+    def delete_chat(self, chat_id: str, keep_found: bool) -> None:
+        with self._lock:
+            self.rows = [r for r in self.rows if r.chat_id != chat_id or (keep_found and r.visible)]
+
+    def _update(self, chat_id: str, change) -> None:
+        self.rows = [r.model_copy(update=change(r)) if r.chat_id == chat_id else r for r in self.rows]

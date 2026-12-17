@@ -7,4 +7,28 @@ services:
       - "${APP_PORT:-5000}:5000"
     volumes:
       - .:/app   # live code for local development
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
+
+  # PostgreSQL: customers, chats, messages, Found list, graph checkpoints. No published port: only the app reaches
+  # it (postgresql://...@db:5432/...). Data survives restarts in the named volume.
+  db:
+    image: postgres:17.12-alpine
+    container_name: banknoteai-db
+    environment:
+      POSTGRES_DB: banknote
+      POSTGRES_USER: banknote
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U banknote -d banknote"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  db-data:

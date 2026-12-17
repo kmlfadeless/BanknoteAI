@@ -1,0 +1,390 @@
+# Agent schema (LangGraph)
+
+The chat that helps a customer find a banknote or a coin. Code: `app/agent/`.
+
+**Status:** the whole dialogue works end to end with the real services:
+- Gemini through OpenRouter
+- the Numista API (made-up "Demo Republic" items when `NUMISTA_API_KEY` is not set)
+- PostgreSQL
+
+Identification by photo is planned; its button is shown but disabled. The app works in **English only**.
+
+## The dialogue in one picture
+
+One graph run = one customer action: creating the chat, clicking a button, or sending a message. Each chat's
+state is saved in PostgreSQL (LangGraph checkpointer, thread id = chat id), and its `phase` says where the
+dialogue is.
+
+```mermaid
+flowchart TD
+    START([run]) --> first{what came in?<br/><i>program logic, no LLM</i>}
+    first -->|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
+    first -->|button Banknote / Coin| setkind[set_item_kind] --> askmethod[ask_method<br/><i>buttons By photo: later, disabled<br/>/ By description</i>]
+    first -->|button By description| setmethod[set_method] --> askdesc[ask_description]
+    first -->|button Modern / Old / I don't know| setperiod[set_period<br/><i>era current / old / unknown</i>]
+    setperiod -->|Old| askyears[ask_years<br/><i>approximate period is fine</i>]
+    setperiod -->|Modern / I don't know| gate
+    first -->|text, mostly non-Latin letters| notenglish[reply_not_english<br/><i>English only</i>]
+    first -->|text| analyze[analyze_input<br/><i>LLM: intent, new details, item numbers,<br/>about all?, defect?, English?</i>]
+
+    analyze -->|not English| notenglish
+    analyze -->|asks about misprints / defects| defect[defect_notice] --> route
+    analyze --> route{route by phase<br/>and intent}
+
+    route -->|off topic| offtopic[reply_off_topic]
+    route -->|describe, years typed for the period question;<br/>or more details after a result| merge[merge_criteria<br/><i>local first: find_country, period reader;<br/>the LLM's reading only as fallback</i>]
+    route -->|results / selected: not the right one| reject[reject_results<br/><i>leave out named or chosen items</i>]
+    reject -->|with new details| merge
+    reject -->|no details| askmore[ask_more_details<br/><i>LLM</i>]
+
+    merge -->|no period yet, not asked| askperiod[ask_period<br/><i>buttons Modern / Old / I don't know,<br/>or type the years</i>]
+    merge --> gate{specific<br/>enough?}
+    gate -->|too broad and rounds left| clarify[ask_clarification<br/><i>LLM</i>]
+    gate -->|specific enough, or out of rounds| identify[identify_item<br/><i>LLM: candidates with<br/>Pick / KM numbers</i>]
+    identify --> search[search_catalog<br/><i>lookups: by number, then country + years,<br/>description last; data to short-term memory</i>]
+    search -->|catalog not reachable| searcherr[report_search_error]
+    search -->|nothing| none[report_no_results<br/><i>phase = describe</i>]
+    search --> compare[compare_results<br/><i>local code: confirms each item,<br/>LLM order, references with N#</i>]
+    compare -->|too many and rounds left| clarify
+    compare -->|2 to 8, or too many and out of rounds| list[present_results<br/><i>numbered list with Source: Numista · N#,<br/>saved to Found</i>]
+    compare -->|exactly 1: no choice needed| select
+
+    route -->|results: picks one or several| select[select_items]
+    select -->|valid| card[describe_items<br/><i>card per item, Source: Numista · N#,<br/>saved to Found</i>]
+    select -->|invalid number| END
+    route -->|results: question; selected: about one,<br/>all, or answer to 'which one?'| qa[answer_question<br/><i>agent: our own data only</i>]
+    route -->|selected: several chosen, unclear which| which[ask_which_item]
+    route -->|a different item| newchat[suggest_new_chat]
+    route -->|thanks, done| finish
+
+    askkind & askmethod & askdesc & askperiod & askyears & notenglish & offtopic & askmore & clarify & searcherr & none & list & card & which & qa & newchat & finish --> END([reply])
+```
+
+The same diagram as a picture: [agent-graph.png](agent-graph.png). The diagram LangGraph draws from the code
+(`graph.get_graph().draw_mermaid()`) has the same nodes and edges; this one adds the conditions.
+
+### Phases
+
+| Phase | Customer can | Next phase |
+|---|---|---|
+| `choose_kind` | click **Banknote** or **Coin** (only the buttons; text is refused) | `choose_method` |
+| `choose_method` | click **By description** (**By photo**: shown, disabled until it is built) | `describe` |
+| `describe` | describe; answer clarifying questions | `choose_period`, `results` (list) or `selected` (exactly one found) |
+| `choose_period` | click **Modern (still in use)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
+| `results` | pick one or several by number, ask, add details or say "none of these" (search again), stop | `selected`, or again `results` / `describe` |
+| `selected` | ask about one, several or all chosen items; add details or say "not it" (search again), stop | again `results` / `selected` / `describe` after a new search |
+
+A **different** item (another country, a coin instead of the banknote) gets "please start a new chat".
+
+### Rules from the brief, and where they are
+
+| Rule | Where |
+|---|---|
+| Banknote or coin first, before any input | a new chat runs the graph once: `ask_item_kind` → buttons with pictures; the click goes to `POST /api/chat/<id>/kind` → `set_item_kind`. No LLM |
+| Photo or description | buttons after the kind (`POST /api/chat/<id>/method` → `set_method`); photo is disabled and refused by the server |
+| English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
+| Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
+| Too broad / too many results: ask more | `specificity()` < 4 or more than 8 results → `ask_clarification`, at most 3 rounds, then search anyway |
+| Exact item, no alternatives: no choice | exactly 1 result → its card right away |
+| List, choose one or several, or stop | `present_results` → `select_items` → `describe_items`; the Found entry is replaced by the chosen item(s) |
+| Several chosen: which one is the question about? | from the message (number, name, year), or "about all"; if unclear, `ask_which_item` lists them and keeps the question |
+| Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
+| No misprints / printing defects | `WELCOME` text, and `defect_notice` whenever a message mentions them |
+
+### Numbers always mean the same item
+
+The result list is numbered once (1–8), and these numbers stay. If the customer chose 1 and 3, the cards are "1." and
+"3.", "which one do you mean?" lists 1 and 3, and "the third" means number 3 from the list. The analyzer sees the
+items on screen with their numbers.
+
+### "Not the right one"
+
+| Customer says | What happens |
+|---|---|
+| more details ("it was red", "the year was 1990") | search again with all details collected so far |
+| "not number 2" | number 2 is left out of every later search in this chat |
+| "not it" about the chosen item(s) | the chosen items are left out; with details: search again, without: `ask_more_details` |
+| "none of these" about the list | nothing is left out (the customer may be wrong about an item that matches); the new details decide |
+
+## Two sides, named right or wrong
+
+The customer may describe one side, both, name the side correctly or wrongly, or not name it.
+
+- Each described side is kept separately: `SideDescription(claimed_side, features, colors, inscriptions)`, with
+  `claimed_side` = `obverse` / `reverse` / `unknown`, exactly as the customer said it. The analyzer is told never to
+  "correct" it.
+- The search matches every side description against **both** sides of each item. The result's `MatchInfo` says
+  which sides matched and sets `side_mismatch` when the customer named the other side.
+- A mismatch never removes a result. It is shown in the list and on the card: "a feature you described is on the
+  other side".
+
+| Customer says | Search |
+|---|---|
+| one side, side named | matched against both sides; flagged if it is on the other side |
+| one side, no side named | matched against both sides |
+| both sides | each description matched on its own; both can count |
+| front and back swapped | both match, flagged |
+
+## Countries: local first (`app/agent/countries.py`)
+
+The country is found by local code: the tool `find_country` runs on the customer's own words before any LLM
+reading is used.
+
+- **Coverage:** about 280 entries.
+  - existing countries
+  - countries that no longer exist: Soviet Union, Yugoslavia, Czechoslovakia, East Germany, Russian Empire, ...
+  - states that are not or only partly recognised but issue money that is really used: Transnistria, Somaliland,
+    Abkhazia, Northern Cyprus, Taiwan, Kosovo, ...
+  - fantasy and souvenir issuers, which are not legal tender: Sealand, zero euro souvenir notes, ...
+- **Keyword variants:** each entry has names, short names, adjectives, abbreviations and what is written on the
+  money. "Soviet", "USSR", "U.S.S.R.", "CCCP" and "СССР" all mean the Soviet Union. Words that are also common words
+  ("turkey", "chad", "us") count only when written as a name ("Turkey", "US").
+- **Several countries or uncertainty:** "Soviet or Russian", "Russia or Belarus" give all the named countries.
+- **Related countries:** people often name a predecessor or successor, so related entries are searched as well,
+  but only when their years fit the customer's period:
+  - "a Russian note" from 1961 also searches the Soviet Union; from 1910, the Russian Empire
+  - "a Soviet note" without years does not search its 15 successor states
+- **Regions:** "somewhere in Europe", "Balkan", "Baltic", "Latin America", ... The search runs without a country
+  filter, and the results are filtered by region locally.
+- **LLM fallback:** only when the finder recognises nothing in the message is the LLM's reading of the place
+  (`criteria_update.place`) looked up. If that fails too, the words are kept as the customer said them.
+
+Numista's issuer list (about 12 000 issuers, including cities and notgeld) is matched to these entries by local
+code:
+1. an exact name match, ignoring years in brackets ("Russian Empire (1547-1917)");
+2. among those, an issuer whose years fit, named like our country ("United Kingdom", not "England"), the most
+   specific one (a parent issuer includes its children);
+3. otherwise an issuer of a related country whose years fit: Weimar Republic → "Germany (1871-1948)".
+
+A name that only contains the keyword ("Chinese Soviet Republic") is never taken for the Soviet Union while an
+exact match exists.
+
+## Numista data (terms of use)
+
+Numista's terms decide where its data may go. The design keeps two kinds of data apart (`app/agent/schemas.py`):
+
+| | Our own data | Numista data |
+|---|---|---|
+| What | the customer's words and criteria, our LLM's identification, list numbers, N# and links built from it | titles, years, mintages, catalogue numbers, side descriptions, pictures |
+| Where | graph state, PostgreSQL, LangSmith traces, the LLM | **only** the chat's short-term memory (`app/agent/memory.py`): this process, dropped after 1 hour without activity |
+| Shown | always | only while the chat is active, with **Source: Numista · N#...** on every result and card |
+
+How that is enforced:
+- **Search:** `search_catalog` writes the items to the short-term memory and returns only their ids.
+  `compare_results` reads them there and writes only references (`ResultRef`: N#, list number, our score, our LLM
+  identification) to the state.
+- **Saved messages:** a reply with results is saved in our own words (number, our identification, N# and link).
+  `render.for_customer` adds the Numista data at the moment the reply goes to the browser. After the memory has
+  expired, the chat shows our own lines (N#, link, and our LLM's description) and a note: "the catalog details are
+  only kept while the chat is active".
+- **Results:** every result shown is saved (`search_results`, see below) with the N#, its link, our score, and
+  the title, years and description written by our LLM; never Numista data.
+- **LLM:** never gets Numista data.
+  - The question agent sees only our identification. For exact figures it points to the card and the Numista link.
+  - The comparison is local code.
+- **Tools:** no tool returns Numista data, because tool calls are traced and tool results go to the LLM.
+- **Caching:** the Numista client keeps no item cache. Only the issuer and object type lists stay in memory, for
+  an hour. Reuse within a chat goes through the short-term memory, which also saves requests (the quota is small).
+- **Tests:** they check that the customer sees the catalog texts, but that the state, every database table
+  (checkpoint blobs included), the Found list and everything sent to the LLM do not contain them. A real run checked
+  all 63 steps of the LangSmith traces of one chat: no Numista text.
+
+## Period: read locally, or asked (`app/agent/periods.py`)
+
+Customers often know no exact year. The period is read from their words by local code first; the analyzer's reading
+(`year_from`, `year_to`, `era`) is only used when nothing matches:
+
+| Customer says | Search period |
+|---|---|
+| "from 1961", "year 2003" | that year |
+| "between 1950 and 1960", "1950-60" | that range |
+| "around 1900" | 1895-1905 |
+| "the 70s", "the sixties", "mid-80s", "early 1960s" | the decade, or its part |
+| "late 19th century", "early twentieth century" | that part of the century |
+| "before 1950" / "after 1990" | 1900-1949 / 1991 until today |
+| "the newest one, still in use", "current", "modern" | era current: the series in use (searched as the last 25 years) |
+| "old" | era old: more than 30 years ago |
+| "I don't know the year" | era unknown: no period |
+
+A bare number without "from", "year" and similar is left to the analyzer: in "1000 rubles 1961", the 1000 is a face
+value. If the description has no period, `ask_period` asks once per chat with the buttons **Modern (still in
+use)**, **Old** and **I don't know**; the customer can also type the years. **Old** asks for approximate years next.
+
+## Lookup: the LLM decides, Numista confirms (`app/agent/lookup.py`)
+
+`identify_item` asks the LLM which items the description most likely is (`Identification`: title, country, face
+value, years, Pick / KM number, description, both sides), most likely first, at most 5. Only the customer's
+description goes to the LLM. Then `search_catalog` looks them up with as few Numista requests as possible. Numista
+takes one issuer per request and has no way to fetch several items at once:
+
+1. Candidates far from the customer's period (more than 5 years) are left out, with no request.
+2. **By number:** for every candidate with a Pick / KM number, one request: issuer + catalogue (Pick = 931,
+   KM = 3) + number. The same country and number is asked only once.
+3. **By country and years:** one request per country and period for the candidates without a number, and for an
+   unconfirmed candidate that ranks above everything found so far (the LLM's most likely one was not confirmed).
+   The items are matched to the candidates locally.
+4. **By description:** only if nothing was found, a search with the customer's details.
+
+Lookups return summaries (title, country, years). The full details (2 requests: the item and its yearly printing
+figures) are fetched only for a card the customer opens.
+
+`compare_results` (`app/agent/compare.py`, plain code) **confirms** each item against its candidate:
+
+| Evidence | Points |
+|---|---|
+| same Pick / KM number | 3 |
+| same country (related country) | 2 (1) |
+| same face value | 1.5 |
+| same currency | 0.5 |
+| years overlap | 1 |
+| words in common in the side descriptions | up to 2 |
+
+- A different face value rules an item out: a number that points to something else (the LLM was wrong) is not shown.
+- An agreement of 3 or more confirms the item. The candidate's title and description then name it in the Found list.
+- Order: the LLM's most likely candidate first, then the stronger agreement and the closer match with the
+  customer's description.
+
+Real runs (Gemini and Numista):
+
+| Customer | Numista requests | Result |
+|---|---|---|
+| "A Soviet 1 ruble banknote from 1961" | 1 (was 11 with the description search) | P-222, the card right away |
+| "A Soviet 3 rubles banknote, green", **Old**, "around 1960 I think" | 3 | P-223 (1961) and P-219 (1947) |
+| "the current 20 euro note, still in use" | 2 | Europa series first, then the 2002 series |
+| "Canadian 5 cents silver coin with Queen Victoria, late 19th century" | 2 | KM#2, the card right away |
+
+## State (`app/agent/state.py`)
+
+Saved after every step (PostgreSQL), so it holds no Numista data.
+
+| Field | Content |
+|---|---|
+| `messages` | the conversation, in our own words |
+| `phase` | `choose_kind`, `choose_method`, `describe`, `results`, `selected` |
+| `item_kind`, `method` | set by the buttons |
+| `criteria` | `SearchCriteria`: everything the customer described, over all messages (countries / related / regions / place text, face value, currency, years or era, approximate?, material, each side separately, other details) |
+| `period_asked`, `period_choice` | the period question was asked (once per chat); a click on its buttons |
+| `clarification_rounds` | clarifying questions asked so far |
+| `identifications` | the LLM's own identification from the last search |
+| `catalog_hits` | the last lookup: item id, how it was found, which candidate (their data: short-term memory) |
+| `last_search` | how the last lookup ran: places, era, every query with its hit count, requests used |
+| `results` | `ResultRef` per result, in the order shown (N#, link, number, score, side mismatch, linked identification) |
+| `selected_item_ids` / `rejected_item_ids` | chosen items / "not it" items (left out of later searches) |
+| `pending_question` | a question kept while asking "which one do you mean?" |
+| `analysis`, `search_failed` | this turn only |
+
+User and chat id come as run context (`ChatContext`), not as state.
+
+## Database (PostgreSQL, `app/db.py`)
+
+| Table | Content |
+|---|---|
+| `users` | Google account id, name, email, first and last seen |
+| `chats` | id (= LangGraph thread id), owner, `title` (the first description, shortened), kind, method, phase, `criteria` (JSONB: everything the customer described), created / updated, `deleted_at` |
+| `messages` | per chat: role and text, in our own words |
+| `search_results` | every result shown in a chat: list (`search_no`) and number, N#, link, our score, LLM title / years / description, and the flags `visible` and `chosen` |
+| `checkpoint*` | LangGraph's own tables: the full graph state of every chat, so a chat continues after a restart |
+
+Which results are **visible** (shown in the Found list; the chat itself shows all of its results):
+- the items the customer chose, or, if nothing was chosen, the latest list shown;
+- invisible: earlier (broader) lists, the items not chosen, and items the customer rejected ("not this one"),
+  and items removed on the Found page (the chat keeps them).
+
+Chats (`/chat` opens the latest one, with the list of all chats beside it):
+- **New chat** reopens a chat that has not started yet (nothing chosen), so empty chats do not pile up.
+- **Delete chat** deletes its messages, its graph state (checkpoints), its results and its catalog data in the
+  short-term memory. If it has items in Found, the customer chooses whether to keep them. Kept items leave a stub
+  of the chat (owner, kind, title, `deleted_at`) so the Found entry keeps its name; the stub goes when its last
+  item is removed from Found. LangSmith traces, if tracing is on, are not deleted.
+
+- Locally the `db` service of `docker-compose.yml` (PostgreSQL 17) runs with no published port, and its data is
+  kept in the `db-data` volume.
+- The schema is applied at start (`CREATE ... IF NOT EXISTS`).
+- Without `DATABASE_URL`, everything stays in memory, as the tests do.
+- The tests in `tests/test_database.py` run against the compose database, each in its own schema.
+- The app still runs one gunicorn worker, because the short-term memory of Numista data is per process.
+
+## The item card
+
+Shown by `describe_items`, while the chat is active:
+- from Numista: title, country, years, **printed / minted** (per year; several printings of a year are added up),
+  catalogue numbers (N#, Pick, KM, others), obverse and reverse
+- an "About" line from our LLM, marked as AI-generated
+- the side-mismatch note
+- **Source: Numista · N#** with the link
+
+A banknote type is identified by its **Pick number**, a coin type by its **KM number**, and both by the **Numista
+ID (N#)**. A serial number identifies one single note, not the type.
+
+## Tools (`app/agent/tools.py`)
+
+| Tool | Used by | Does |
+|---|---|---|
+| `find_country(text, year_from, year_to)` | `merge_criteria`, `search_catalog` | the local country finder |
+| `get_identification(number)` | question agent | our own LLM identification of a listed item |
+
+The catalog itself is not a tool. Its data must not be traced or reach the LLM.
+
+## Question-answering agent and its middleware
+
+`answer_question` runs a LangChain `create_agent` (`app/agent/qa_agent.py`) with the middleware in
+`app/agent/middleware.py`. Its context holds only our own data: list numbers, N#, our identification, the items
+the question is about, and a kept question.
+
+| Hook | What it does |
+|---|---|
+| `before_model` | no items in the chat → answers "nothing found" and ends without calling the model (`jump_to: end`) |
+| `wrap_model_call` | system prompt with our facts of this chat's items, the chosen ones, the item(s) asked about and a kept question; only the last 20 messages; logs the time |
+| `after_model` | an empty answer is replaced by a fallback message |
+| `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool becomes an error message the model can handle; logs the time |
+| `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls and 6 tool calls per answer |
+
+## LLM calls per message
+
+| Situation | Calls |
+|---|---|
+| buttons, text in another script, fixed replies | none |
+| any other message | 1 (analyzer) |
+| search | +1 (identification); Numista: usually 1 request per candidate, details only for an opened card |
+| clarifying question / "what else do you remember?" | +1 |
+| question about the item(s) | +1 to 5 (agent) |
+
+## Running it
+
+- `.env`:
+  - `OPENROUTER_API_KEY`, `LLM_MODEL` (default `google/gemini-3.8-flash`)
+  - `NUMISTA_API_KEY`
+  - `POSTGRES_PASSWORD` and `DATABASE_URL`
+  - LangSmith (optional)
+- `make restart`, sign in, **New chat**.
+- `make test`: starts the database. No API key is needed, because a scripted analyzer stands in for the LLM.
+
+## Developer log ("Load logs")
+
+For accounts listed in `DEVELOPER_EMAILS`, the chat page has a **Load logs** button: a JSON file of the chat
+(`app/agent/devlog.py`), built from its saved graph steps and results.
+- per turn: the customer's message or button, every node that ran with what it changed (the analyzer's reading,
+  criteria, the place finder's countries, our LLM identifications, the search: places used, each query to Numista
+  with its hit count, then every result's N#, score, description match, agreement and its reasons), and the replies
+- the results table with the visibility flags, the thresholds in use, and the LangSmith thread id
+- our own data only, like the state: no Numista titles, descriptions or mintages (open the N# links)
+
+From the command line: `docker compose exec web python -m app.agent.devlog <chat id> > chat-log.json`.
+
+## Decisions
+
+- English only: no translation of messages or replies.
+- Buttons and local code wherever the answer is fixed or can be looked up; the LLM only where language has to be
+  understood or written.
+- Numista data stays in short-term memory, with attribution, and never goes to the LLM provider, the database or
+  logs.
+- All results shown are kept (our own data only); the Found list shows the visible ones.
+- No local LLM: the production server has no GPU. Comparison and country detection stay plain code.
+- PostgreSQL, not a vector database: everything stored is structured and per customer and chat.
+- Thresholds for now: 3 clarifying rounds, at most 8 results shown, minimum specificity 4.
+
+## Next
+
+- Production: pass `OPENROUTER_API_KEY`, `NUMISTA_API_KEY`, the LangSmith key and the database to the server (an
+  infrastructure repo change: a PostgreSQL container next to the app, with its password generated on the server).
+- Identification by photo.

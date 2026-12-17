@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Found · {{ app_name }}{% endblock %}
+{% block content %}
+<h1>Found</h1>
+<p id="found-empty" {% if entries %}hidden{% endif %}>Nothing yet. <a href="{{ url_for('chat.new_chat') }}">Start a chat</a>
+to find a banknote or coin.</p>
+<ol class="found">
+{% for entry in entries %}
+    <li data-chat="{{ entry.chat_id }}">
+        <div class="found-head">
+            <span class="tag">{{ entry.kind }}{% if not entry.exact %} · {{ entry.items | length }} candidates{% endif %}</span>
+            {% if entry.chat_deleted %}<span>{{ entry.title }} <span class="source">(chat deleted)</span></span>
+            {% else %}<a href="{{ url_for('chat.show_chat', chat_id=entry.chat_id) }}">{{ entry.title }}</a>{% endif %}
+            <button type="button" class="link-button" data-remove>Remove{% if entry.items | length > 1 %} all{% endif %}</button>
+        </div>
+        <ul>
+        {% for item in entry.items %}
+            <li data-numista="{{ item.numista_id }}">
+                {% if item.title %}<strong>{{ item.title }}</strong>{% if item.years %}, {{ item.years }}{% endif %}
+                {% if item.description %}<br>{{ item.description }}{% endif %}{% else %}<strong>Catalog item</strong>{% endif %}
+                <br><span class="source">Source: {% if item.url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Numista · {{ item.numista_id }}</a>{% else %}Numista · {{ item.numista_id }}{% endif %}</span>
+                {% if entry.items | length > 1 %}<button type="button" class="link-button" data-remove>Remove</button>{% endif %}
+            </li>
+        {% endfor %}
+        </ul>
+    </li>
+{% endfor %}
+</ol>
+<p class="updated">Names and descriptions here are written by our AI assistant; the catalog entries are on Numista.
+Removing an item here does not change its chat.</p>
+<script src="{{ url_for('static', filename='found.js') }}" data-remove-url="{{ url_for('chat.remove_from_found') }}"></script>
+{% endblock %}

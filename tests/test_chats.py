@@ -1,0 +1,127 @@
+"""The chat list, deleting chats and removing items from Found: the service, and the pages through Flask."""
+
+import pytest
+
+from app import create_app
+from app.agent.chat_store import make_title
+from config import Config
+from tests.test_graph import LIST
+
+
+def found_ids(chat):
+    return [[i.numista_id for i in e.items] for e in chat.service.found("user-1")]
+
+
+def describe(chat, text="Demo Republic dollars"):
+    chat.start()
+    chat.say(text, intent="describe", criteria_update=LIST)
+
+
+def test_a_chat_gets_its_title_from_the_first_description(chat):
+    assert chat.service.chats("user-1")[0]["title"] == "New chat"
+    chat.start()
+    assert chat.service.chats("user-1")[0]["title"] == "Banknote, not described yet"
+    chat.say("Demo Republic dollars", intent="describe", criteria_update=LIST)
+    chat.say("red, I think", intent="describe", criteria_update={})
+    assert chat.service.chats("user-1")[0]["title"] == "Demo Republic dollars"  # the first one stays
+
+
+def test_long_titles_are_cut_at_a_word():
+    title = make_title("A very old Soviet banknote, green, with Lenin on the front and a tower on the back side")
+    assert title.endswith("…") and len(title) <= 61 and "  " not in title
+
+
+def test_new_chat_reopens_a_chat_that_has_not_started(chat):
+    assert chat.service.new_chat("user-1") == chat.id  # nothing chosen yet: no second empty chat
+    chat.start()
+    second = chat.service.new_chat("user-1")
+    assert second != chat.id
+    assert [c["id"] for c in chat.service.chats("user-1")] == [second, chat.id]  # last active first
+    assert chat.service.chats("user-2") == [] and chat.service.latest_chat("user-1") == second
+
+
+def test_deleting_a_chat_removes_everything_of_it(chat):
+    describe(chat)
+    assert found_ids(chat) == [["N#D1", "N#D2", "N#D3"]] and chat.service.found_count(chat.id) == 3
+    chat.service.delete_chat("user-1", chat.id, keep_found=False)
+    assert not chat.service.owns("user-1", chat.id) and chat.service.chats("user-1") == []
+    assert found_ids(chat) == [] and chat.store.of_chat(chat.id) == [] and chat.id not in chat.chats.messages
+    assert chat.state() == {}  # the graph state (checkpoints) is gone
+    assert chat.memory.get(chat.id, "D1") is None  # and the catalog data in short-term memory
+
+
+def test_deleting_a_chat_can_keep_its_items_in_found(chat):
+    describe(chat)
+    chat.say("number 2", intent="select", selected_numbers=[2])
+    chat.service.delete_chat("user-1", chat.id, keep_found=True)
+    assert not chat.service.owns("user-1", chat.id) and chat.service.chats("user-1") == []
+    [entry] = chat.service.found("user-1")
+    assert entry.chat_deleted and entry.title == "Demo Republic dollars" and entry.items[0].numista_id == "N#D2"
+    assert [r.numista_id for r in chat.store.of_chat(chat.id)] == ["N#D2"]  # the rest of its results went
+    assert chat.chats.chats[chat.id]["criteria"] == {} and chat.state() == {}
+    chat.service.remove_from_found("user-1", chat.id)  # the last item leaves Found: the stub goes too
+    assert chat.service.found("user-1") == [] and chat.id not in chat.chats.chats
+
+
+def test_items_can_be_removed_from_found_one_by_one(chat):
+    describe(chat)
+    chat.service.remove_from_found("user-2", chat.id)  # someone else's: nothing happens
+    assert found_ids(chat) == [["N#D1", "N#D2", "N#D3"]]
+    chat.service.remove_from_found("user-1", chat.id, "N#D2")
+    assert found_ids(chat) == [["N#D1", "N#D3"]]
+    chat.service.remove_from_found("user-1", chat.id)
+    assert found_ids(chat) == [] and len(chat.store.of_chat(chat.id)) == 3  # the chat still has its results
+    assert chat.service.owns("user-1", chat.id)
+
+
+def test_deleting_someone_elses_chat_is_refused(chat):
+    from app.agent.service import ChatStateError
+
+    with pytest.raises(ChatStateError):
+        chat.service.delete_chat("user-2", chat.id, keep_found=False)
+    assert chat.service.owns("user-1", chat.id)
+
+
+class PageConfig(Config):
+    TESTING = True
+    OPENROUTER_API_KEY = ""
+
+
+@pytest.fixture
+def client(chat):
+    app = create_app(PageConfig)
+    app.extensions["chat_service"] = chat.service
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann"}
+    return client
+
+
+def test_chat_page_lists_the_chats_and_opens_the_latest(chat, client):
+    describe(chat)
+    assert client.get("/chat").headers["Location"].endswith(f"/chat/{chat.id}")
+    page = client.get(f"/chat/{chat.id}").get_data(as_text=True)
+    assert "Demo Republic dollars" in page and 'aria-current="page"' in page and "Delete chat" in page
+    new = client.get("/chat/new").headers["Location"].rsplit("/", 1)[1]
+    assert new != chat.id and client.get("/chat").headers["Location"].endswith(f"/chat/{new}")
+
+
+def test_delete_and_remove_through_the_api(chat, client):
+    describe(chat)
+    response = client.post(f"/api/chat/{chat.id}/delete", json={"keep_found": True})
+    assert response.status_code == 200 and response.json["redirect"].endswith("/chat")
+    assert client.get(f"/chat/{chat.id}").status_code == 404
+    page = client.get("/found").get_data(as_text=True)
+    assert "(chat deleted)" in page and "N#D1" in page
+    assert client.post("/api/found/remove", json={"chat_id": chat.id, "numista_id": "N#D1"}).json == {"ok": True}
+    assert "N#D1" not in client.get("/found").get_data(as_text=True)
+    assert client.post(f"/api/chat/{chat.id}/delete", json={}).status_code == 404  # already deleted
+
+
+def test_every_chat_in_the_list_has_a_delete_cross_with_its_found_count(chat, client):
+    describe(chat)
+    other = chat.service.new_chat("user-1")
+    assert [c["found_count"] for c in chat.service.chats("user-1")] == [0, 3]
+    page = client.get(f"/chat/{other}").get_data(as_text=True)
+    assert page.count('class="chat-delete"') == 2
+    assert f'data-delete-url="/api/chat/{chat.id}/delete" data-found="3"' in page

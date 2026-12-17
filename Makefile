@@ -1,7 +1,7 @@
 -include .env
 APP_PORT ?= 5000
 
-.PHONY: start stop restart logs build
+.PHONY: start stop restart logs build test
 
 start:
 	docker compose up -d --build
@@ -17,3 +17,6 @@ logs:
 
 build:
 	docker compose build
+
+test:
+	docker compose run --rm web sh -c "pip install -q --user --no-warn-script-location -r requirements-dev.txt && python -m pytest -q"

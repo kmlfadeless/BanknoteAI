@@ -20,6 +20,20 @@ class Config:
     GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
 
+    # AI model through OpenRouter (OpenAI-compatible API). No key = chat disabled.
+    OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+    LLM_MODEL = os.environ.get("LLM_MODEL", "google/gemini-3.8-flash")
+    LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1")
+
+    # Catalog: Numista API (free key from numista.com). No key = made-up demo items.
+    NUMISTA_API_KEY = os.environ.get("NUMISTA_API_KEY", "")
+
+    # Accounts that may download a chat's developer log (comma separated emails).
+    DEVELOPER_EMAILS = {e.strip().lower() for e in os.environ.get("DEVELOPER_EMAILS", "").split(",") if e.strip()}
+
+    # PostgreSQL: customers, chats, messages, Found list, graph checkpoints. Empty = everything in memory.
+    DATABASE_URL = os.environ.get("DATABASE_URL", "")
+
     # Shown on the legal pages (privacy policy, terms of service)
     APP_NAME = "BanknoteAI"
     OPERATOR_NAME = "Kostiantyn Lozhkin"
