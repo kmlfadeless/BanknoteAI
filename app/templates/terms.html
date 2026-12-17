@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Terms of Service · {{ app_name }}{% endblock %}
 {% block content %}
+<article class="legal">
 <h1>Terms of Service</h1>
 <p class="updated">Last updated: {{ legal_updated }}</p>
 
@@ -60,4 +61,5 @@ using the app after a change, you accept the new terms.</p>
 
 <h2>11. Contact</h2>
 <p>Questions about these terms can be sent to <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</p>
+</article>
 {% endblock %}

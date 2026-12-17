@@ -2,6 +2,7 @@
 {% block title %}Found · {{ app_name }}{% endblock %}
 {% block content %}
 <h1>Found</h1>
+<p class="updated">The banknotes and coins you identified, with their catalog links.</p>
 <p id="found-empty" {% if entries %}hidden{% endif %}>Nothing yet. <a href="{{ url_for('chat.new_chat') }}">Start a chat</a>
 to find a banknote or coin.</p>
 <ol class="found">
