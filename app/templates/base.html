@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ app_name }}{% endblock %}</title>
+    <style>
+        body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.6;
+               color: #1f2328; max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem; }
+        header a { font-weight: 600; color: inherit; text-decoration: none; }
+        h1 { line-height: 1.2; }
+        h2 { margin-top: 2rem; font-size: 1.25rem; }
+        .updated { color: #59636e; font-size: .9rem; }
+        footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #d1d9e0;
+                 font-size: .9rem; color: #59636e; }
+        footer a { color: inherit; margin-right: 1rem; }
+        header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+        .user { display: flex; align-items: center; gap: .5rem; font-size: .9rem; }
+        .user img { width: 28px; height: 28px; border-radius: 50%; }
+        .user button { font: inherit; background: none; border: 0; padding: 0;
+                       color: #0969da; cursor: pointer; text-decoration: underline; }
+        .button { display: inline-block; padding: .5rem 1rem; border: 1px solid #d1d9e0;
+                  border-radius: 6px; color: inherit; text-decoration: none; font-weight: 500; }
+        .button:hover { background: #f6f8fa; }
+        .flash { padding: .75rem 1rem; background: #fff8c5; border: 1px solid #d4a72c;
+                 border-radius: 6px; margin-top: 1rem; }
+    </style>
+</head>
+<body>
+    <header>
+        <a href="{{ url_for('main.index') }}">{{ app_name }}</a>
+        {% if session.user %}
+        <form class="user" method="post" action="{{ url_for('auth.logout') }}">
+            {% if session.user.picture %}<img src="{{ session.user.picture }}" alt="" referrerpolicy="no-referrer">{% endif %}
+            <span>{{ session.user.email }}</span>
+            <button type="submit">Sign out</button>
+        </form>
+        {% endif %}
+    </header>
+    {% for message in get_flashed_messages() %}<p class="flash">{{ message }}</p>{% endfor %}
+    <main>{% block content %}{% endblock %}</main>
+    <footer>
+        <a href="{{ url_for('main.privacy') }}">Privacy Policy</a>
+        <a href="{{ url_for('main.terms') }}">Terms of Service</a>
+    </footer>
+</body>
+</html>
