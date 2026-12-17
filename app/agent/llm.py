@@ -14,7 +14,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 
 from app.agent import countries, prompts
-from app.agent.schemas import Identification, Identifications, InputAnalysis, SearchCriteria
+from app.agent.schemas import CurrencyOverview, Identification, Identifications, InputAnalysis, SearchCriteria
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,9 @@ class Brain(Protocol):
 
     def identify(self, kind: str, criteria: SearchCriteria) -> list[Identification]:
         """The LLM's own idea of what the item is (no catalog data involved)."""
+
+    def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
+        """The currency the customer asks about in general (no catalog data involved)."""
 
 
 def describe_criteria(criteria: SearchCriteria) -> str:
@@ -44,6 +47,7 @@ class LlmBrain:
         self._model = model
         self._analyzer = model.with_structured_output(InputAnalysis)
         self._identifier = model.with_structured_output(Identifications)
+        self._overview = model.with_structured_output(CurrencyOverview)
 
     def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str) -> InputAnalysis:
         system = SystemMessage(prompts.ANALYZE_SYSTEM.format(phase=phase, kind=kind or "not chosen yet",
@@ -69,6 +73,18 @@ class LlmBrain:
             log.warning("identification failed: %s", error)
             return []
         return result.items[:5]
+
+
+    def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
+        """The currency the customer asks about (country, name in catalog titles, years): our LLM's own knowledge."""
+        try:
+            return self._overview.invoke([
+                SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind)),
+                HumanMessage(f"What the customer said: {describe_criteria(criteria)}"),
+            ])
+        except Exception as error:
+            log.warning("currency overview failed: %s", error)
+            return None
 
 
 def create_chat_model(api_key: str, model: str, base_url: str) -> BaseChatModel:

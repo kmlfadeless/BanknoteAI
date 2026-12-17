@@ -459,7 +459,8 @@ def test_details_are_fetched_only_for_the_card_that_is_opened(chat, monkeypatch)
 
 def test_candidates_outside_the_period_cost_no_request_and_numbers_are_asked_once(chat):
     twice = OUR_50.model_copy(update={"title": "50 Demo Dollars again (our AI)"})
-    too_old = OUR_50.model_copy(update={"title": "50 Demo Dollars 1950 (our AI)", "pick": "P-D9", "year_from": 1950})
+    too_old = OUR_50.model_copy(update={"title": "50 Demo Dollars 1950 (our AI)", "pick": "P-D9", "year_from": 1950,
+                                    "year_to": 1950})
     chat.brain.identifications = [OUR_50, twice, too_old]
     chat.start()
     chat.say(intent="describe", criteria_update={**LIST, "era": None, "year_from": 2008, "year_to": 2012})
@@ -477,3 +478,149 @@ def test_an_unconfirmed_top_candidate_gets_the_country_lookup(chat):
     results = chat.state()["results"]
     assert [(r["id"], r["found_by"]) for r in results] == [("demo-bn-10", "country and years"),
                                                            ("demo-bn-50", "catalogue number")]
+
+
+# --- Era and the result picker -------------------------------------------------------------------------------------
+def test_modern_leaves_out_series_no_longer_issued_and_old_the_recent_ones():
+    from app.agent.lookup import _fits_period
+    from app.agent.schemas import SearchCriteria
+
+    still_issued = OUR_50.model_copy(update={"year_from": 1963, "year_to": None})
+    ended_1957 = OUR_50.model_copy(update={"year_from": 1935, "year_to": 1957})
+    from_2015 = OUR_50.model_copy(update={"year_from": 2015, "year_to": None})
+    current, old = SearchCriteria(era="current"), SearchCriteria(era="old")
+    assert _fits_period(still_issued, current, 2026) and _fits_period(from_2015, current, 2026)
+    assert not _fits_period(ended_1957, current, 2026)  # still legal tender, but not "still issued"
+    assert _fits_period(ended_1957, old, 2026) and _fits_period(still_issued, old, 2026)
+    assert not _fits_period(from_2015, old, 2026)
+    assert _fits_period(ended_1957, SearchCriteria(era="unknown"), 2026)
+
+
+def test_the_result_list_comes_with_a_picker_and_choosing_needs_no_llm(chat):
+    chat.start()
+    reply = chat.say(intent="describe", criteria_update=LIST)
+    picker = reply["messages"][-1]["picker"]
+    assert [i["number"] for i in picker["items"]] == [1, 2, 3] and "Choose" in picker["intro"]
+    assert all(i["numista_id"].startswith("N#") for i in picker["items"])
+    calls = len(chat.brain.seen)
+    reply = chat.service.choose_results("user-1", chat.id, [2])  # no analysis queued: an LLM call would fail
+    assert len(chat.brain.seen) == calls and chat.state()["phase"] == "selected"
+    assert chat.state()["selected_item_ids"] == ["demo-bn-20"] and "picker" not in reply["messages"][-1]
+    assert chat.chats.messages[chat.id][-2] == ("user", "Chosen: 2")
+
+
+def test_choosing_from_the_list_is_only_possible_while_it_is_open(chat):
+    from app.agent.service import ChatStateError
+
+    chat.start()
+    with pytest.raises(ChatStateError):
+        chat.service.choose_results("user-1", chat.id, [1])  # no list yet
+    chat.say(intent="describe", criteria_update=LIST)
+    for bad in ([], [0], ["1"], [True]):
+        with pytest.raises(ChatStateError):
+            chat.service.choose_results("user-1", chat.id, bad)
+    chat.service.choose_results("user-1", chat.id, [1, 3, 3])
+    assert chat.state()["selected_item_ids"] == ["demo-bn-10", "demo-bn-50"]
+    with pytest.raises(ChatStateError):
+        chat.service.choose_results("user-1", chat.id, [2])  # the card is shown: the list is closed
+
+
+def test_the_picker_shows_numista_data_only_while_the_memory_has_it(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=LIST)
+    chat.memory.put(chat.id, [chat.memory.get(chat.id, "demo-bn-20").model_copy(
+        update={"image_urls": ["https://example.org/obverse.jpg"]})])
+    [item] = [i for i in chat.service.view(chat.id)["messages"][-1]["picker"]["items"] if i["number"] == 2]
+    assert item["images"] == ["https://example.org/obverse.jpg"]
+    chat.clock.now += 4000  # the short-term memory expired
+    picker = chat.service.view(chat.id)["messages"][-1]["picker"]
+    assert all(i["images"] == [] for i in picker["items"]) and "only kept while the chat is active" in picker["footer"]
+
+
+def test_llm_years_without_an_end_mean_still_issued():
+    assert OUR_50.model_copy(update={"year_from": 1963}).years() == "since 1963"
+    assert OUR_50.model_copy(update={"year_from": 1935, "year_to": 1957}).years() == "1935-1957"
+    assert OUR_50.model_copy(update={"year_from": 1961, "year_to": 1961}).years() == "1961"
+    assert OUR_50.model_copy(update={"year_from": None, "year_to": None}).years() is None
+
+
+# --- The card: formatted, with "Yes, this is mine" / "No, not this one" --------------------------------------------
+def test_the_card_comes_formatted_with_rows_and_without_an_ai_label(chat):
+    chat.start()
+    reply = chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)
+    [card] = reply["messages"][-1]["card"]["cards"]
+    assert card["title"].startswith("20 Demo Dollars") and card["numista_id"] == "N#D2"
+    rows = dict(card["rows"])
+    assert rows["Country"] == "Demo Republic" and rows["Years"] and "Obverse (front)" in rows
+    assert "AI-generated" not in reply["messages"][-1]["text"] and not card["about"]
+    assert not reply["card_confirmed"] and "Confirm it with the buttons" in reply["messages"][-1]["card"]["footer"]
+
+
+def test_yes_this_is_mine_confirms_without_the_llm_and_closes_the_buttons(chat):
+    from app.agent.service import ChatStateError
+
+    chat.start()
+    chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)  # one item: its card
+    calls = len(chat.brain.seen)
+    reply = chat.service.answer_card("user-1", chat.id, 1)  # no analysis queued: an LLM call would fail
+    assert len(chat.brain.seen) == calls and reply["card_confirmed"] and "Found" in texts(reply)[-1]
+    assert chat.chats.messages[chat.id][-2] == ("user", "Yes, this is my banknote")
+    assert [i.numista_id for i in chat.service.found("user-1")[0].items] == ["N#D2"]
+    assert chat.service.view(chat.id)["card_confirmed"]
+    with pytest.raises(ChatStateError):
+        chat.service.answer_card("user-1", chat.id, 2)
+
+
+def test_no_not_this_one_asks_what_is_different(chat):
+    chat.start()
+    chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)
+    reply = chat.service.answer_card("user-1", chat.id, 0)
+    assert chat.state()["rejected_item_ids"] == ["demo-bn-20"] and chat.brain.last_reason == prompts.REASON_REJECTED
+    assert chat.chats.messages[chat.id][-2] == ("user", "No, not this one") and not reply["card_confirmed"]
+
+
+def test_card_buttons_only_work_on_a_card(chat):
+    from app.agent.service import ChatStateError
+
+    listed(chat)
+    for bad in (1, -1, "1", True, None):
+        with pytest.raises(ChatStateError):
+            chat.service.answer_card("user-1", chat.id, bad)
+
+
+def test_every_reply_carries_the_chat_title(chat):
+    chat.start()
+    reply = chat.say("Demo Republic dollars", intent="describe", criteria_update=LIST)
+    assert reply["chat_title"] == "Demo Republic dollars"
+
+
+def test_items_chosen_from_the_list_are_not_asked_about_again(chat):
+    listed(chat)
+    reply = chat.service.choose_results("user-1", chat.id, [1, 2, 3])
+    view = reply["messages"][-1]["card"]
+    assert reply["card_confirmed"] and len(view["cards"]) == 3  # the choice is the answer: no buttons
+    assert view["footer"].startswith("Saved in your **Found** list") and "Confirm" not in view["footer"]
+    with pytest.raises(ChatStateError):
+        chat.service.answer_card("user-1", chat.id, 1)
+    assert len(chat.service.found("user-1")[0].items) == 3
+
+
+def test_a_single_item_found_after_more_details_is_still_asked_about(chat):
+    listed(chat)  # a list is open; the customer adds details instead of choosing
+    reply = chat.say("red, with an eagle", intent="describe", criteria_update=DETAILED)
+    assert not reply["card_confirmed"] and "Confirm it with the buttons" in reply["messages"][-1]["card"]["footer"]
+
+
+def test_until_1996_browses_the_candidates_years_not_only_1996():
+    # The chat of 17 Dec: "Ukrainian Karbovanets, in use until 1996" searched only notes issued in 1996.
+    from app.agent.lookup import _fits_period, _years
+    from app.agent.schemas import SearchCriteria
+
+    until = SearchCriteria(year_to=1996)
+    million = OUR_50.model_copy(update={"year_from": 1995, "year_to": 1996})
+    half = OUR_50.model_copy(update={"year_from": 1994, "year_to": 1996})
+    assert _fits_period(million, until, 2026) and _fits_period(half, until, 2026)
+    assert not _fits_period(OUR_50.model_copy(update={"year_from": 2004, "year_to": 2010}), until, 2026)
+    assert _years(until, [million, half], 2026) == (1989, 1996)  # within the customer's period
+    assert _years(SearchCriteria(), [million, half], 2026) == (1989, 2001)  # no period: the candidates' years
+    assert _years(SearchCriteria(year_from=1961, year_to=1961), [OUR_50], 2026) == (1961, 1961)  # outside: theirs

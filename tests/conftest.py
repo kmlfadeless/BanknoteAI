@@ -26,6 +26,8 @@ class ScriptedBrain:
 
     def __init__(self):
         self.identify_calls = 0
+        self.overview_calls = 0
+        self.overview_info = None
         self.analyses: deque[InputAnalysis] = deque()
         self.identifications: list[Identification] = []
         self.clarifications = 0
@@ -46,6 +48,11 @@ class ScriptedBrain:
         self.last_reason = reason
         self.seen.append(criteria.model_dump_json())
         return f"clarification {self.clarifications}: missing {', '.join(criteria.missing())}"
+
+    def overview(self, kind, criteria):
+        self.overview_calls += 1
+        self.seen.append(criteria.model_dump_json())
+        return self.overview_info
 
     def identify(self, kind, criteria):
         self.identify_calls += 1

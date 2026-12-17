@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Protocol
 
 from app.agent import countries
@@ -48,9 +49,22 @@ class Comparator(Protocol):
     def compare(self, identifications: list[Identification], items: list[ItemDetails]) -> list[Comparison]: ...
 
 
-def _number(value: str | None) -> float | None:
-    match = re.search(r"\d+(?:[.,]\d+)?", value or "")
-    return float(match.group().replace(",", ".")) if match else None
+_GROUPED = re.compile(r"\d{1,3}(?:([,.'\u2019 \u00a0\u202f])\d{3})(?:\1\d{3})*(?!\d)")
+_MULTIPLIERS = {"thousand": 1e3, "million": 1e6, "mln": 1e6, "billion": 1e9, "milliard": 1e9, "trillion": 1e12}
+
+
+def face_value(value: str | None) -> float | None:
+    """A face value as a number: "1000000", "1,000,000", "1 000 000", "1.000.000", "10 Trillion", "0.5", "2,5"."""
+    text = value or ""
+    grouped, plain = _GROUPED.search(text), re.search(r"\d+(?:[.,]\d{1,2}(?!\d))?", text)
+    if grouped and (plain is None or grouped.start() <= plain.start()):
+        number, end = float(re.sub(r"\D", "", grouped.group())), grouped.end()
+    elif plain:
+        number, end = float(plain.group().replace(",", ".")), plain.end()
+    else:
+        return None
+    word = re.match(r"\s*([a-z]+)", text[end:].lower())
+    return number * _MULTIPLIERS.get(word.group(1) if word else "", 1)
 
 
 class LocalComparator:
@@ -88,7 +102,7 @@ class LocalComparator:
         elif not ours.countries and not code and words(identification.country) & words(item.country):
             score += 2  # neither is in our country list (a fantasy or little-known issuer): compared by name
             reasons.append("same country")
-        value_a, value_b = _number(identification.denomination), _number(item.denomination)
+        value_a, value_b = face_value(identification.denomination), face_value(item.denomination)
         if value_a is not None and value_b is not None and value_a != value_b:
             return 0.0, ["different face value"]
         if value_a is not None and value_a == value_b:
@@ -97,7 +111,7 @@ class LocalComparator:
         if identification.currency and words(identification.currency) & words(f"{item.currency} {item.title}"):
             score += 0.5
             reasons.append("same currency")
-        if years_overlap(item.years, identification.year_from, identification.year_to):
+        if years_overlap(item.years, identification.year_from, identification.last_year(date.today().year)):
             score += 1
             reasons.append("years overlap")
         described = words(f"{identification.obverse or ''} {identification.reverse or ''}")

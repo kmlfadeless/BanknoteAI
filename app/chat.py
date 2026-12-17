@@ -155,6 +155,33 @@ def choose_period(chat_id):
     return _run(lambda: service.choose_period(session["user"]["id"], chat_id, _json_field("period")))
 
 
+@bp.route("/api/chat/<chat_id>/card", methods=["POST"])
+@login_required
+def answer_card(chat_id):
+    """The buttons under the card: {"number": 2} ("this is mine") or {"number": 0} ("not this one")."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
+    return _run(lambda: service.answer_card(session["user"]["id"], chat_id, number))
+
+
+@bp.route("/api/chat/<chat_id>/choose", methods=["POST"])
+@login_required
+def choose_results(chat_id):
+    """The result list: items ticked, then "Choose" ({"numbers": [1, 3]})."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    numbers = (request.get_json(silent=True) or {}).get("numbers") if request.is_json else None
+    return _run(lambda: service.choose_results(session["user"]["id"], chat_id,
+                                               numbers if isinstance(numbers, list) else []))
+
+
 def _json_field(name: str) -> str:
     return str((request.get_json(silent=True) or {}).get(name, "")) if request.is_json else ""
 

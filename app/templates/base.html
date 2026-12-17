@@ -47,6 +47,32 @@
         .kind[data-method=photo]:disabled { cursor: not-allowed; }
         .kind small { font-weight: 400; color: #59636e; }
         .source { font-size: .85rem; color: #59636e; }
+        .msg-picker { max-width: 100%; width: 100%; box-sizing: border-box; }
+        .msg-picker p { margin: .25rem 0; }
+        .result-list { display: grid; gap: .5rem; margin: .5rem 0; }
+        .result-card { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem; background: #fff;
+                       border: 1px solid #d1d9e0; border-radius: 8px; cursor: pointer; }
+        .result-card:hover { border-color: #0969da; }
+        .result-card:has(input:checked) { border-color: #0969da; background: #ddf4ff; }
+        .result-card:has(input:disabled) { cursor: default; }
+        .result-card input { width: 1.1rem; height: 1.1rem; flex: none; }
+        .result-pictures { display: flex; gap: .25rem; flex: none; }
+        .result-pictures img { height: 4rem; width: auto; max-width: 7rem; object-fit: contain; border-radius: 4px; }
+        .picker-choose { justify-self: start; font: inherit; background: #fff; cursor: pointer; }
+        .picker-choose:disabled { opacity: .5; cursor: default; }
+        .item-card { background: #fff; border: 1px solid #d1d9e0; border-radius: 10px; padding: .9rem 1rem; margin: .5rem 0; }
+        .item-card h3 { margin: 0 0 .5rem; font-size: 1.1rem; }
+        .item-pictures { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+        .item-pictures img { height: 9rem; width: auto; max-width: 100%; object-fit: contain; border-radius: 6px;
+                             border: 1px solid #d1d9e0; background: #f6f8fa; }
+        .item-rows { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: 0 0 .5rem; }
+        .item-rows dt { color: #59636e; font-size: .9rem; }
+        .item-rows dd { margin: 0; }
+        .item-note { color: #9a6700; font-size: .9rem; }
+        .card-actions { display: flex; gap: .5rem; margin-top: .5rem; }
+        .button.confirm { background: #1f883d; border-color: #1a7f37; color: #fff; }
+        .button.confirm:hover { background: #1a7f37; }
+        @media (max-width: 36rem) { .item-rows { grid-template-columns: 1fr; } .item-rows dd { margin-bottom: .3rem; } }
         .kind img { width: 8rem; height: 5rem; }
         .composer { display: flex; gap: .5rem; position: sticky; bottom: 0; background: #fff; padding: .5rem 0; }
         .composer textarea { flex: 1; font: inherit; padding: .5rem; border: 1px solid #d1d9e0; border-radius: 6px; }

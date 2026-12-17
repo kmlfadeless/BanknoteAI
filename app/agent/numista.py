@@ -238,15 +238,16 @@ class NumistaCatalog:
     def _from_search_hit(self, hit: dict, kind: ItemKind, **ids: str) -> ItemDetails:
         """An item known from a lookup (summary): its details are fetched only for its card, to save requests.
         `ids`: the catalogue number it was looked up by."""
-        issuer = (hit.get("issuer") or {}).get("name", "")
+        issuer = _display_issuer(hit)
         return ItemDetails(
-            id=f"{ID_PREFIX}{hit['id']}", kind=self._kind_of(hit, kind), title=f"{hit['title']} ({issuer})",
+            id=f"{ID_PREFIX}{hit['id']}", kind=self._kind_of(hit, kind), title=hit["title"],
             country=issuer, years=self._years(hit), catalog_ids=CatalogIds(numista=f"N#{hit['id']}", **ids),
             denomination=hit["title"], currency="", short_description="", obverse="", reverse="",
+            image_urls=[url for url in (hit.get("obverse_thumbnail"), hit.get("reverse_thumbnail")) if url],
         )
 
     def _to_details(self, data: dict, issues: list[dict]) -> ItemDetails:
-        issuer = (data.get("issuer") or {}).get("name", "")
+        issuer = _display_issuer(data)
         value = data.get("value") or {}
         ids = CatalogIds(numista=f"N#{data['id']}")
         for ref in data.get("references") or []:
@@ -264,7 +265,7 @@ class NumistaCatalog:
             about.append("demonetized")
         pictures = [(data.get(side) or {}).get("picture") for side in ("obverse", "reverse")]
         return ItemDetails(
-            id=f"{ID_PREFIX}{data['id']}", kind=self._kind_of(data, "coin"), title=f"{data['title']} ({issuer})",
+            id=f"{ID_PREFIX}{data['id']}", kind=self._kind_of(data, "coin"), title=data["title"],
             country=issuer, years=self._years(data), catalog_ids=ids,
             denomination=value.get("text") or data["title"], currency=(value.get("currency") or {}).get("name", ""),
             mintage=self._mintage(issues), short_description=", ".join(a for a in about if a) or data["title"],
@@ -303,3 +304,10 @@ class NumistaCatalog:
         if len(known) == len(issues) and len(years) > 1:
             parts.append(f"total {number(sum(i['mintage'] for i in known))}")
         return "; ".join(parts)
+
+
+def _display_issuer(data: dict) -> str:
+    """The issuer without the years Numista adds to it ("Zimbabwe (1980-...)" is the country's period, not the
+    item's: shown next to an item's name it reads like the item's years)."""
+    name = (data.get("issuer") or {}).get("name", "")
+    return re.sub(r"\s*\([^()]*\d{4}[^()]*\)", "", name).strip() or name

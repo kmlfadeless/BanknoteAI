@@ -167,3 +167,12 @@ def test_unknown_ids_and_errors():
 def test_several_printings_in_one_year_are_added_up():
     issues = [{"year": 1961, "mintage": 100}, {"year": 1961, "mintage": 50}, {"year": 1991, "mintage": 10}]
     assert NumistaCatalog._mintage(issues) == "1961: 150 (2 printings); 1991: 10; total 160"
+
+
+def test_the_issuer_period_is_not_shown_as_the_items_years():
+    from app.agent.numista import _display_issuer
+
+    assert _display_issuer({"issuer": {"name": "Zimbabwe (1980-date)"}}) == "Zimbabwe"
+    assert _display_issuer({"issuer": {"name": "Germany (1871-1918)"}}) == "Germany"
+    assert _display_issuer({"issuer": {"name": "Saint Helena (British)"}}) == "Saint Helena (British)"
+    assert _display_issuer({}) == ""

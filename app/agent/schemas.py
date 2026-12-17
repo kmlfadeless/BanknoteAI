@@ -48,7 +48,7 @@ class CriteriaUpdate(BaseModel):
     currency: str | None = None
     year_from: int | None = Field(None, description="an approximate period as a range, e.g. 'around 1980' -> 1975")
     year_to: int | None = Field(None, description="e.g. 'around 1980' -> 1985; one exact year: the same as year_from")
-    era: Era | None = Field(None, description="current: the newest one, still in use; old: old, years not known; "
+    era: Era | None = Field(None, description="current: the newest one, still issued today; old: old, years not known; "
                                               "unknown: the customer does not know when it is from")
     material: str | None = Field(None, description="coins: silver, bimetallic, ...; banknotes: paper, polymer")
     sides: list[SideDescription] = Field(default_factory=list)
@@ -144,6 +144,7 @@ class SearchCriteria(BaseModel):
 
 TurnIntent = Literal[
     "describe",  # describes the wanted item, answers a clarifying question, or adds details to search again
+    "overview",  # asks about a currency or a country's banknotes / coins in general (all values), not one item
     "select",  # picks item(s) by number or name (from the result list, or "which one do you mean?")
     "question",  # asks about the listed / chosen item(s)
     "reject",  # says the result is not the item they are looking for
@@ -174,8 +175,9 @@ class Identification(BaseModel):
     country: str
     denomination: str | None = None
     currency: str | None = None
-    year_from: int | None = None
-    year_to: int | None = None
+    year_from: int | None = Field(None, description="first year of issue")
+    year_to: int | None = Field(None, description="last year of issue; the same as year_from for a single year; "
+                                                  "empty if it is still issued")
     pick: str | None = Field(None, description='Pick number of a banknote, e.g. "P-222"')
     km: str | None = Field(None, description='KM number of a coin, e.g. "KM#129"')
     description: str = Field(description="one or two sentences about the item")
@@ -183,9 +185,29 @@ class Identification(BaseModel):
     reverse: str | None = Field(None, description="what is on the back")
 
     def years(self) -> str | None:
-        if self.year_from and self.year_to and self.year_from != self.year_to:
+        """"1961", "1935-1957", or "since 1963" (no last year: still issued)."""
+        if self.year_from and not self.year_to:
+            return f"since {self.year_from}"
+        if self.year_from and self.year_to != self.year_from:
             return f"{self.year_from}-{self.year_to}"
-        return str(self.year_from or self.year_to) if (self.year_from or self.year_to) else None
+        return str(self.year_to) if self.year_to else None
+
+    def last_year(self, this_year: int) -> int | None:
+        """The last year of issue; this year for a series still issued."""
+        return self.year_to or (this_year if self.year_from else None)
+
+
+class CurrencyOverview(BaseModel):
+    """The currency the customer asks about, from our LLM's own knowledge: where and when it was used, and how
+    catalogs name it (to keep only its items from the country's list)."""
+
+    country: str = Field(description="the issuing country's usual English name")
+    currency: str = Field(description="the currency's English name, e.g. 'Karbovanets'")
+    catalog_words: list[str] = Field(default_factory=list, description="the currency's name as catalog titles "
+                                     "write it, singular and plural forms, e.g. ['Karbovanets', 'Karbovantsi', "
+                                     "'Karbovantsiv']")
+    year_from: int | None = Field(None, description="first year its banknotes or coins were issued")
+    year_to: int | None = Field(None, description="last year they were issued; empty if still issued")
 
 
 class Identifications(BaseModel):

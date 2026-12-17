@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 
 from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
-from app.agent.periods import search_years
+from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
 
 MAX_CANDIDATES = 5
@@ -84,12 +85,20 @@ def find_items(catalog: Catalog, comparator: Comparator, kind: ItemKind, candida
     return list(hits.values())
 
 
-def _fits_period(candidate: Identification, criteria: SearchCriteria) -> bool:
-    """Only the customer's own years count here (an era is too vague to leave a candidate out)."""
-    if not (criteria.year_from or criteria.year_to) or not (candidate.year_from or candidate.year_to):
+def _fits_period(candidate: Identification, criteria: SearchCriteria, this_year: int | None = None) -> bool:
+    """The customer's years (with some tolerance), or else the era: "Modern" leaves out series that stopped being
+    issued long ago (a 1935 dollar, though still legal tender), "Old" those first issued in recent decades."""
+    if not (candidate.year_from or candidate.year_to):
         return True
-    low, high = criteria.year_from or criteria.year_to, criteria.year_to or criteria.year_from
-    c_low, c_high = candidate.year_from or candidate.year_to, candidate.year_to or candidate.year_from
+    this_year = this_year or date.today().year
+    if not (criteria.year_from or criteria.year_to):
+        if criteria.era == "current":  # no end year: still issued
+            return candidate.year_to is None or candidate.year_to >= this_year - CURRENT_SPAN
+        if criteria.era == "old":
+            return (candidate.year_from or candidate.year_to) <= this_year - OLD_AGE + PERIOD_TOLERANCE
+        return True
+    low, high = search_years(criteria.year_from, criteria.year_to, None, this_year)  # one end only: open
+    c_low, c_high = candidate.year_from or candidate.year_to, candidate.last_year(this_year)  # no end: still issued
     return c_low <= high + PERIOD_TOLERANCE and c_high >= low - PERIOD_TOLERANCE
 
 
@@ -103,10 +112,19 @@ def _best(comparator: Comparator, candidates: list[Identification], item: ItemDe
     return comparison.identification
 
 
-def _years(criteria: SearchCriteria, candidates: list[Identification]) -> tuple[int | None, int | None]:
-    """The customer's period if known (also an approximate one); otherwise the span of the candidates' years."""
-    year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era)
-    if year_from or year_to:
-        return year_from, year_to
-    years = [y for c in candidates for y in (c.year_from, c.year_to) if y]
-    return (min(years), max(years)) if years else (None, None)
+def _years(criteria: SearchCriteria, candidates: list[Identification],
+           this_year: int | None = None) -> tuple[int | None, int | None]:
+    """The years to browse: the candidates' own span (with some tolerance) within the customer's period; the
+    customer's period alone when the candidates have no years or fall outside it ("until 1996" and candidates of
+    1994-1995: 1989-1996, not 1946-1996); the candidates' span when the customer gave no period."""
+    this_year = this_year or date.today().year
+    customer = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
+    starts = [c.year_from or c.year_to for c in candidates if c.year_from or c.year_to]
+    ends = [c.last_year(this_year) or c.year_from for c in candidates if c.year_from or c.year_to]
+    if not starts:
+        return customer
+    low, high = min(starts) - PERIOD_TOLERANCE, min(max(ends) + PERIOD_TOLERANCE, this_year)
+    if customer[0] is None:
+        return low, high
+    low, high = max(low, customer[0]), min(high, customer[1])
+    return (low, high) if low <= high else customer

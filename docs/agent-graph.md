@@ -70,8 +70,8 @@ The same diagram as a picture: [agent-graph.png](agent-graph.png). The diagram L
 | `choose_kind` | click **Banknote** or **Coin** (only the buttons; text is refused) | `choose_method` |
 | `choose_method` | click **By description** (**By photo**: shown, disabled until it is built) | `describe` |
 | `describe` | describe; answer clarifying questions | `choose_period`, `results` (list) or `selected` (exactly one found) |
-| `choose_period` | click **Modern (still in use)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
-| `results` | pick one or several by number, ask, add details or say "none of these" (search again), stop | `selected`, or again `results` / `describe` |
+| `choose_period` | click **Modern (still issued)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
+| `results` | tick one or several in the list and click **Choose** (no LLM; pictures and Numista data shown from the short-term memory only), or type: pick by number, ask, add details or say "none of these" (search again), stop | `selected`, or again `results` / `describe` |
 | `selected` | ask about one, several or all chosen items; add details or say "not it" (search again), stop | again `results` / `selected` / `describe` after a new search |
 
 A **different** item (another country, a coin instead of the banknote) gets "please start a new chat".
@@ -202,13 +202,27 @@ Customers often know no exact year. The period is read from their words by local
 | "the 70s", "the sixties", "mid-80s", "early 1960s" | the decade, or its part |
 | "late 19th century", "early twentieth century" | that part of the century |
 | "before 1950" / "after 1990" | 1900-1949 / 1991 until today |
-| "the newest one, still in use", "current", "modern" | era current: the series in use (searched as the last 25 years) |
+| "the newest one, still issued", "current", "modern" | era current: series still issued (searched as the last 25 years); LLM candidates whose issue ended more than 25 years ago are left out, even if still legal tender (a 1935 dollar). "Old" leaves out candidates first issued in the last 30 years |
 | "old" | era old: more than 30 years ago |
 | "I don't know the year" | era unknown: no period |
 
 A bare number without "from", "year" and similar is left to the analyzer: in "1000 rubles 1961", the 1000 is a face
 value. If the description has no period, `ask_period` asks once per chat with the buttons **Modern (still in
 use)**, **Old** and **I don't know**; the customer can also type the years. **Old** asks for approximate years next.
+
+## A currency in general (`app/agent/overview.py`)
+
+"What banknotes did the karbovanets have?" is the analyzer's intent `overview` (asking for one item, "the highest
+one", stays `describe`). No period question; the node `currency_overview`:
+
+1. our LLM names the currency (`Brain.overview`): country, name as catalog titles write it (singular and plural),
+   years of issue; the customer's own years win;
+2. **one** Numista request: the country's items of those years (`Catalog.browse`, one page of up to 50);
+3. program logic keeps the items whose title names the currency and sorts them by face value;
+4. the whole list is shown (not limited to 8), with the tick boxes; it is saved but not in Found: only the items
+   the customer chooses go there. A full page (50) says that there are more and asks for the years.
+
+Real runs: the karbovanets: 1 request, 18 banknotes; the euro: 1 request, 13 banknotes.
 
 ## Lookup: the LLM decides, Numista confirms (`app/agent/lookup.py`)
 
@@ -306,12 +320,19 @@ Chats (`/chat` opens the latest one, with the list of all chats beside it):
 
 ## The item card
 
-Shown by `describe_items`, while the chat is active:
-- from Numista: title, country, years, **printed / minted** (per year; several printings of a year are added up),
-  catalogue numbers (N#, Pick, KM, others), obverse and reverse
-- an "About" line from our LLM, marked as AI-generated
+Shown by `describe_items` as a formatted card in the browser (`render.card_view`, built when shown, never saved):
+- from Numista, while the short-term memory has it: pictures (obverse, reverse), title, country (without the
+  issuer's own period Numista adds to its name: "Zimbabwe (1980-...)" read like the item's years), years,
+  **printed / minted** (per year; several printings of a year are added up), material, size, catalogue numbers,
+  obverse and reverse
+- once it has expired: our LLM's title, country, years ("since 1963" when still issued) and description
 - the side-mismatch note
 - **Source: Numista · N#** with the link
+- the buttons **Yes, this is my banknote** (green; with several cards, one per card) and **No, not this one**:
+  only when the card opened without a choice (the search found exactly one item); items the customer chose from
+  the list are not asked about again. Program logic, no LLM. Yes keeps only that item in Found and closes the
+  buttons; No is the same as "that's not
+  it" (what else do you remember?). Typing works as before.
 
 A banknote type is identified by its **Pick number**, a coin type by its **KM number**, and both by the **Numista
 ID (N#)**. A serial number identifies one single note, not the type.

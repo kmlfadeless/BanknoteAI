@@ -44,3 +44,17 @@ def test_related_countries_only_when_they_existed_then():
     assert countries.related_for(["soviet_union"], 1961, 1961) == []  # no Baltic states in 1961
     assert countries.related_for(["soviet_union"], 1925, 1930) == ["lt", "lv", "ee"]
     assert "ua" in countries.related_for(["soviet_union"], 1995, 1995)
+
+
+def test_until_a_year_is_an_open_period_ending_then():
+    assert find_period("Ukrainian Karbovanets, was in use up until 1996 (or 1995)", 2026) == \
+        Period(1946, 1996, approximate=True)
+    assert find_period("it was used till 1961", 2026) == Period(1911, 1961, approximate=True)
+
+
+def test_one_end_of_a_period_means_open_not_one_exact_year():
+    from app.agent.periods import search_years
+
+    assert search_years(None, 1996, None, 2026) == (1946, 1996)  # "until 1996" from the analyzer
+    assert search_years(1961, None, None, 2026) == (1961, 1961)  # "a banknote from 1961"
+    assert search_years(1961, 1961, None, 2026) == (1961, 1961)  # one exact year: both ends
