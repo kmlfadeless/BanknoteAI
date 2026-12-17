@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+    {% if session.user %}
+        <h1>Hello {{ session.user.name }}</h1>
+    {% else %}
+        <h1>Hello world</h1>
+        <p><a class="button" href="{{ url_for('auth.login') }}">Sign in with Google</a></p>
+    {% endif %}
+{% endblock %}
