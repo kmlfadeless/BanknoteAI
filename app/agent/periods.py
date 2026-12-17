@@ -65,10 +65,15 @@ def find_period(text: str, this_year: int | None = None) -> Period | None:
 
 def search_years(year_from: int | None, year_to: int | None, era: Era | None,
                  this_year: int | None = None) -> tuple[int | None, int | None]:
-    """The years to search: the customer's, or those an era stands for."""
+    """The years to search: the customer's, or those an era stands for. A start year alone is that year
+    ("a banknote from 1961"); an end year alone is an open period ending then ("until 1996" -> 1946-1996)."""
     this_year = this_year or date.today().year
-    if year_from or year_to:
-        return year_from or year_to, year_to or year_from
+    if year_from and year_to:
+        return year_from, year_to
+    if year_to:
+        return year_to - BEFORE_SPAN, year_to
+    if year_from:
+        return year_from, year_from
     if era == "current":
         return this_year - CURRENT_SPAN, this_year
     if era == "old":
@@ -102,6 +107,9 @@ def _before_after(t: str, this_year: int) -> Period | None:
     if m := re.search(rf"\b(?:before|earlier than|prior to|older than) {_YEAR}\b", t):
         year = int(m.group(1))
         return Period(year - BEFORE_SPAN, year - 1, approximate=True)
+    if m := re.search(rf"\b(?:until|till|up to|up until|through|no later than) {_YEAR}\b", t):  # "in use until 1996"
+        year = int(m.group(1))
+        return Period(year - BEFORE_SPAN, year, approximate=True)
     if m := re.search(rf"\b(?:after|later than|newer than|since) {_YEAR}\b", t):
         year = int(m.group(1))
         return Period(year + (0 if "since" in m.group(0) else 1), this_year, approximate=True)

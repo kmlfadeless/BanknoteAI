@@ -1,5 +1,7 @@
 """Local comparison of the LLM identification with catalog items."""
 
+import pytest
+
 from app.agent.catalog import DemoCatalog
 from app.agent.compare import AGREEMENT_THRESHOLD, LocalComparator, catalog_number
 from app.agent.schemas import Identification
@@ -43,3 +45,15 @@ def test_related_country_counts_less_than_the_same_country():
 def test_a_different_face_value_is_never_linked():
     agreement, reasons = LocalComparator.agreement(ident(denomination="1", pick="P-D2"), catalog.get("demo-bn-20"))
     assert agreement == 0 and reasons == ["different face value"]
+
+
+@pytest.mark.parametrize("text, value", [
+    ("1000000", 1e6), ("1,000,000 Karbovantsiv", 1e6), ("1 000 000 Karbovantsiv", 1e6), ("1.000.000 Mark", 1e6),
+    ("1 000 000", 1e6), ("500,000", 5e5), ("10 Trillion Dollars", 1e13), ("10000000000000", 1e13),
+    ("1 Ruble 1961", 1), ("20 Demo Dollars", 20), ("0.5 Dollar", 0.5), ("2,5 Euro", 2.5), ("1/2 Penny", 1),
+    ("5 Million Mark", 5e6), ("Dollar", None), (None, None),
+])
+def test_face_values_are_read_with_separators_and_number_words(text, value):
+    from app.agent.compare import face_value as _number
+
+    assert _number(text) == value

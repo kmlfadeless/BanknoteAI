@@ -33,7 +33,7 @@ MAX_MESSAGE_LENGTH = 2000
 ITEM_KINDS = ("banknote", "coin")
 METHODS = ("description", "photo")
 AVAILABLE_METHODS = ("description",)  # identification by photo: later
-PERIODS = {"modern": "Modern (still in use)", "old": "Old", "unknown": "I don't know"}
+PERIODS = {"modern": "Modern (still issued)", "old": "Old", "unknown": "I don't know"}
 
 
 def display_title(title: str | None, kind: str | None) -> str:
@@ -119,7 +119,7 @@ class ChatService:
         messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
-                "found_count": self.found_count(chat_id)}
+                "found_count": self.found_count(chat_id), "card_confirmed": bool(state.get("card_confirmed"))}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
         """A click on "Banknote" or "Coin". Program logic: no LLM call."""
@@ -143,6 +143,31 @@ class ChatService:
             raise ChatStateError("Choose one of the options.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(PERIODS[period])], "period_choice": period},
                          lambda phase: phase == "choose_period", "The chat is not asking about the period right now.")
+
+    def choose_results(self, user_id: str, chat_id: str, numbers: list) -> dict:
+        """Items ticked in the result list and "Choose" clicked. Program logic: no LLM call."""
+        picked = sorted({n for n in numbers if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 99})
+        if not picked:
+            raise ChatStateError("Tick at least one item.")
+        text = "Chosen: " + ", ".join(map(str, picked))
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)], "picked_numbers": picked},
+                         lambda phase: phase == "results", "This list is no longer open for choosing.")
+
+    def answer_card(self, user_id: str, chat_id: str, number: object) -> dict:
+        """The buttons under the card: "Yes, this is mine" (the card's number) or "No, not this one" (0). Program
+        logic: no LLM call."""
+        if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+            raise ChatStateError("Choose one of the buttons.")
+        state = self._state(chat_id)
+        if state.get("card_confirmed"):
+            raise ChatStateError("You have already confirmed it.")
+        kind, several = state.get("item_kind") or "item", len(state.get("selected_item_ids") or []) > 1
+        if number:
+            text = f"Yes, number {number} is my {kind}" if several else f"Yes, this is my {kind}"
+        else:
+            text = "No, none of these" if several else "No, not this one"
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)], "card_answer": number},
+                         lambda phase: phase == "selected", "There is no card to confirm right now.")
 
     def send(self, user_id: str, chat_id: str, text: str) -> dict:
         text = text.strip()[:MAX_MESSAGE_LENGTH]
@@ -182,12 +207,23 @@ class ChatService:
             self._chats.record(chat_id, result, saved, title)
         new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
-                "kind": result.get("item_kind"), "found_count": self.found_count(chat_id)}
+                "kind": result.get("item_kind"), "found_count": self.found_count(chat_id),
+                "card_confirmed": bool(result.get("card_confirmed")),
+                "chat_title": display_title(*self._title_of(user_id, chat_id))}
+
+    def _title_of(self, user_id: str, chat_id: str) -> tuple[str | None, str | None]:
+        chat = self._chats.titles(user_id).get(chat_id) or {}
+        return chat.get("title"), chat.get("item_kind")
 
     def _as_dict(self, chat_id: str, message: BaseMessage) -> dict:
         if isinstance(message, HumanMessage):
             return {"role": "user", "text": str(message.content)}
-        return {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
+        reply = {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
+        if picker := render.result_items(message, self._memory, chat_id):
+            reply["picker"] = picker
+        if card := render.card_view(message, self._memory, chat_id):
+            reply["card"] = card
+        return reply
 
     def _state(self, chat_id: str) -> dict:
         return self._graph.get_state(self._config(chat_id)).values

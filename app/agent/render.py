@@ -32,14 +32,17 @@ def own_line(ref: ResultRef, numbered: bool = True) -> str:
     return f"{f'{ref.number}. ' if numbered else ''}{name} · {source(ref)}"
 
 
-def results_message(refs: list[ResultRef], kind: ItemKind) -> AIMessage:
-    intro = prompts.RESULTS_INTRO.format(count=len(refs), kind=kind)
-    text = "\n".join([intro, *(own_line(r) for r in refs), "", prompts.RESULTS_FOOTER])
-    return _message(text, "results", refs, intro, prompts.RESULTS_FOOTER)
+def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = None,
+                    footer: str | None = None) -> AIMessage:
+    intro = intro or prompts.RESULTS_INTRO.format(count=len(refs), kind=kind)
+    footer = footer or prompts.RESULTS_FOOTER
+    text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
+    return _message(text, "results", refs, intro, footer)
 
 
-def cards_message(refs: list[ResultRef], kind: ItemKind) -> AIMessage:
-    footer = prompts.CARD_FOOTER.format(kind=kind)
+def cards_message(refs: list[ResultRef], kind: ItemKind, ask: bool = True) -> AIMessage:
+    """ask: the customer did not choose it (the search found exactly one item): is it theirs?"""
+    footer = (prompts.CARD_FOOTER if ask else prompts.CARD_FOOTER_CHOSEN).format(kind=kind)
     numbered = len(refs) > 1
     text = "\n\n".join([*(own_line(r, numbered) for r in refs), footer])
     return _message(text, "cards", refs, "", footer)
@@ -81,7 +84,7 @@ def _result_line(ref: ResultRef, item: ItemDetails | None) -> str:
 def _card(ref: ResultRef, item: ItemDetails | None, numbered: bool) -> str:
     if item is None:  # the catalog data has expired: our LLM's description, if there is one
         known = ref.identification
-        about = f"\n- About (AI-generated, not from Numista): {known.description}" if known else ""
+        about = f"\n{known.description}" if known and known.description else ""
         return own_line(ref, numbered) + about
     ids = item.catalog_ids
     catalog = ", ".join(v for v in (ids.numista, ids.pick, ids.krause, *ids.others) if v)
@@ -94,9 +97,71 @@ def _card(ref: ResultRef, item: ItemDetails | None, numbered: bool) -> str:
         f"- Obverse (front): {item.obverse}",
         f"- Reverse (back): {item.reverse}",
     ]
-    if ref.identification:
-        lines.append(f"- About (AI-generated, not from Numista): {ref.identification.description}")
     if ref.side_mismatch:
         lines.append("\nNote: a feature you described is on the other side.")
     lines.append(source(ref))
     return "\n".join(lines)
+
+
+def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) -> dict | None:
+    """A result list for the picker in the browser (tick and "Choose"): intro, footer and one entry per item, with
+    the Numista data (title, country, years, catalog numbers, pictures) while the short-term memory has it,
+    otherwise our own data. Built when shown only: never saved."""
+    view = message.additional_kwargs.get(VIEW_KEY)
+    if not view or view["type"] != "results":
+        return None
+    items = []
+    for ref in (ResultRef(**r) for r in view["refs"]):
+        item = memory.get(chat_id, ref.id)
+        entry = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "ids": "",
+                 "note": "A feature you described is on the other side." if ref.side_mismatch else ""}
+        if item is not None:
+            entry |= {"title": item.title, "country": item.country, "years": item.years,
+                      "images": item.image_urls[:2],
+                      "ids": ", ".join(v for v in (item.catalog_ids.pick, item.catalog_ids.krause) if v)}
+        else:
+            entry |= _own(ref)
+        items.append(entry)
+    return {"intro": view["intro"], "footer": view["footer"] + _expired_note(view, memory, chat_id), "items": items}
+
+
+def card_view(message: BaseMessage, memory: ShortTermMemory, chat_id: str) -> dict | None:
+    """The cards of the chosen items, for the browser: pictures, the details as label / value rows, the source.
+    Numista data while the short-term memory has it, otherwise our own data. Built when shown only: never saved."""
+    view = message.additional_kwargs.get(VIEW_KEY)
+    if not view or view["type"] != "cards":
+        return None
+    cards = []
+    for ref in (ResultRef(**r) for r in view["refs"]):
+        item = memory.get(chat_id, ref.id)
+        card = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "rows": [],
+                "about": "", "note": "A feature you described is on the other side." if ref.side_mismatch else ""}
+        if item is not None:
+            ids = item.catalog_ids
+            catalog = ", ".join(v for v in (ids.pick, ids.krause, *ids.others) if v)
+            rows = [("Country", item.country), ("Years", item.years),
+                    ("Printed" if item.kind == "banknote" else "Minted", item.mintage),
+                    ("Material", item.material), ("Size", item.dimensions), ("Catalog numbers", catalog),
+                    ("Obverse (front)", item.obverse), ("Reverse (back)", item.reverse)]
+            card |= {"title": item.title, "images": item.image_urls[:2],
+                     "rows": [[label, value] for label, value in rows if value and value != "no description"]}
+        else:  # expired: our own data
+            own = _own(ref)
+            known = ref.identification
+            card |= {"title": own["title"], "rows": [[label, value] for label, value in
+                                                     (("Country", own["country"]), ("Years", own["years"])) if value],
+                     "about": known.description if known else ""}
+        cards.append(card)
+    return {"cards": cards, "footer": view["footer"] + _expired_note(view, memory, chat_id)}
+
+
+def _own(ref: ResultRef) -> dict:
+    known = ref.identification
+    if known is None:
+        return {"title": "Catalog item", "country": "", "years": ""}
+    return {"title": known.title, "country": known.country, "years": known.years() or ""}
+
+
+def _expired_note(view: dict, memory: ShortTermMemory, chat_id: str) -> str:
+    expired = any(memory.get(chat_id, ref["id"]) is None for ref in view["refs"])
+    return f"\n\n{prompts.EXPIRED}" if expired else ""

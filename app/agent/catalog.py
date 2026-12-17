@@ -15,6 +15,7 @@ import re
 from typing import Protocol
 
 from app.agent import countries
+from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
 
 
@@ -101,7 +102,7 @@ def match_item(item: ItemDetails, criteria: SearchCriteria) -> MatchInfo:
     for value in (criteria.denomination, criteria.currency, criteria.material, *criteria.other):
         if value and words(str(value)) & general:
             score += 1
-    if years_overlap(item.years, criteria.year_from, criteria.year_to):
+    if years_overlap(item.years, *search_years(criteria.year_from, criteria.year_to, None)):
         score += 1
     matched: set[str] = set()
     mismatch = False

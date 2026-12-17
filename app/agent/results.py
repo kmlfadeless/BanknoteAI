@@ -44,13 +44,14 @@ class StoredResult(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @classmethod
-    def from_ref(cls, chat_id: str, user_id: str, kind: ItemKind, search_no: int, ref: ResultRef) -> StoredResult:
+    def from_ref(cls, chat_id: str, user_id: str, kind: ItemKind, search_no: int, ref: ResultRef,
+                 visible: bool = True) -> StoredResult:
         known = ref.identification
         return cls(chat_id=chat_id, user_id=user_id, kind=kind, search_no=search_no, number=ref.number,
                    item_id=ref.id, numista_id=ref.numista_id, url=ref.url, score=ref.score,
                    side_mismatch=ref.side_mismatch, title=known.title if known else None,
                    years=known.years() if known else None, description=known.description if known else None,
-                   visible=True)
+                   visible=visible)
 
     def found_item(self) -> FoundItem:
         return FoundItem(numista_id=self.numista_id, url=self.url, title=self.title, years=self.years,
@@ -58,8 +59,9 @@ class StoredResult(BaseModel):
 
 
 class ResultsStore(Protocol):
-    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef]) -> None:
-        """A new list shown in the chat: saved, and it becomes the chat's visible outcome."""
+    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef], visible: bool = True) -> None:
+        """A new list shown in the chat: saved, and it becomes the chat's visible outcome. visible=False (a currency
+        overview): saved only; the outcome so far stays, and items become visible when the customer chooses them."""
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:
         """The customer chose these items of the latest list: only they stay visible."""
@@ -98,11 +100,12 @@ class InMemoryResultsStore:
         self.rows: list[StoredResult] = []
         self._lock = threading.Lock()
 
-    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef]) -> None:
+    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef], visible: bool = True) -> None:
         with self._lock:
             search_no = 1 + max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
-            self._update(chat_id, lambda r: {"visible": False, "chosen": False})
-            self.rows += [StoredResult.from_ref(chat_id, user_id, kind, search_no, ref) for ref in refs]
+            if visible:
+                self._update(chat_id, lambda r: {"visible": False, "chosen": False})
+            self.rows += [StoredResult.from_ref(chat_id, user_id, kind, search_no, ref, visible) for ref in refs]
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:
         with self._lock:

@@ -43,7 +43,7 @@ NO_RESULTS = (
     "different, for example another year or what is shown on the other side?"
 )
 
-RESULTS_INTRO = "I found {count} {kind}s that match. Which one is yours? Choose by number (one or several):"
+RESULTS_INTRO = "I found {count} {kind}s that match. Which one is yours? Tick one or several and press **Choose**:"
 
 RESULTS_FOOTER = (
     "You can also stop here: the list is saved in your **Found** list. Not there? Tell me more details and I'll "
@@ -51,11 +51,16 @@ RESULTS_FOOTER = (
 )
 
 CARD_FOOTER = (
-    "Ask me anything about it. Not the right one? Tell me more details and I'll search again. To look for a "
-    "different {kind}, start a new chat."
+    "Is this your {kind}? Confirm it with the buttons, or tell me what is different and I'll search again. You can "
+    "also ask me anything about it."
 )
 
-EXPIRED = "(The catalog details are only kept while the chat is active. Ask about it to see them again.)"
+CARD_FOOTER_CHOSEN = (
+    "Saved in your **Found** list. Ask me anything about it, or tell me what is different and I'll search again."
+)
+
+EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
+           "AI's estimate. Ask about an item to see its catalog details again.)")
 
 WHICH_ITEM = "Which one do you mean? Please answer with the number:"
 
@@ -76,6 +81,10 @@ Rules:
 - describe: details of the item the customer is looking for, also more details after a result ("it also had ...",
   "the year was 1990"). new_search is only for a DIFFERENT item (another country, a coin when the chat is about a
   banknote).
+- overview: the customer asks about a currency or a country's {kind}s in general, to see all its values, not to
+  identify one item they have ("what banknotes did the karbovanets have?", "show me all Zimbabwe dollar notes").
+  Fill criteria_update with the place, currency and years they name. Asking for one specific item ("the highest
+  one", "the 100 note") is describe.
 - reject: the customer says the result is not their item ("no, that's not it", "none of these"). If they add
   details in the same message, fill criteria_update too. Put the numbers of the rejected items in selected_numbers
   if they name some.
@@ -86,9 +95,31 @@ Rules:
   (keep uncertainty, e.g. "Soviet or Russian"). Keep each side separately. claimed_side is the side the customer
   named (obverse = front, reverse = back), "unknown" if none; never correct it, the search checks both sides.
   Inscriptions stay exactly as the customer wrote them. Years: an approximate period as a range ("around 1980":
-  1975-1985, "the 70s": 1970-1979); era "current" if it is the newest one, still in use; "old" if they only say it
+  1975-1985, "the 70s": 1970-1979); era "current" if it is the newest one, still issued today; "old" if they only say it
   is old; "unknown" if they say they don't know when it is from.
 - mentions_defect: the customer asks about misprints, printing errors or other defects."""
+
+OVERVIEW_SYSTEM = """You are an expert in {kind}s (numismatics). The customer wants to see all {kind}s of a currency.
+From what they said and your own knowledge, name the currency: the issuing country, the currency, how catalog titles
+write its name (singular and plural forms, as on the {kind}s' face value, e.g. "Karbovantsiv"), and the years its
+{kind}s were issued (year_to empty if still issued). If they name a country only, take the currency of the period
+they name, or else the current one."""
+
+OVERVIEW_INTRO = "{kinds} of the **{currency}** ({country}, {years}), from the lowest value. Tick any to see details:"
+
+OVERVIEW_FOOTER = (
+    "Is one of them yours? Tick it and press **Choose**, or describe it and I'll look for it. Only the {kinds_lower} "
+    "you choose are saved in your **Found** list."
+)
+
+OVERVIEW_PARTIAL = "Numista has more than {count}: tell me the years you are interested in to see the rest."
+
+OVERVIEW_NEED_PLACE = "Which country's currency would you like to see? For example \"the Ukrainian karbovanets\"."
+
+OVERVIEW_NOTHING = (
+    "I couldn't find {kinds_lower} of that currency in the catalog. Could you tell me the country and roughly the "
+    "years it was used?"
+)
 
 CLARIFY_SYSTEM = """You help a customer find a {kind}. {reason}
 Known: {criteria}
@@ -101,8 +132,10 @@ officially issued {kind}s it most likely is, most likely first, at most 5. Use y
 - Each candidate is looked up in a catalog by its country and its {number} number, so give the number whenever you
   know it (e.g. "{example}"), and leave it empty if you don't: a wrong number finds the wrong item.
 - country: the issuing country's usual English name ("Soviet Union", not "Russia", for a 1961 ruble).
-- Years may be approximate ("approximate_years"); era "current" means the series in circulation today, "old" an
-  older one. Give each candidate's own years of issue.
+- Years may be approximate ("approximate_years"). era "current": only series still issued today (leave year_to
+  empty), not older ones that are merely still legal tender; era "old": only series no longer issued. Give each
+  candidate's own years of issue: for a single year the same year in year_from and year_to; year_to empty only if
+  it is still issued.
 - If the description fits several face values or series, list them as separate candidates.
 If the description fits nothing you know, return an empty list. Misprints and printing defects are not covered."""
 

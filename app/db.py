@@ -166,13 +166,14 @@ class PostgresResultsStore:
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
 
-    def add(self, chat_id: str, user_id: str, kind: str, refs: list[ResultRef]) -> None:
+    def add(self, chat_id: str, user_id: str, kind: str, refs: list[ResultRef], visible: bool = True) -> None:
         with self._pool.connection() as conn, conn.transaction():
             row = conn.execute("SELECT coalesce(max(search_no), 0) + 1 AS n FROM search_results WHERE chat_id = %s",
                                (chat_id,)).fetchone()
-            conn.execute("""UPDATE search_results SET visible = false, chosen = false, updated_at = now()
-                            WHERE chat_id = %s AND visible""", (chat_id,))
-            rows = [StoredResult.from_ref(chat_id, user_id, kind, row["n"], ref) for ref in refs]
+            if visible:
+                conn.execute("""UPDATE search_results SET visible = false, chosen = false, updated_at = now()
+                                WHERE chat_id = %s AND visible""", (chat_id,))
+            rows = [StoredResult.from_ref(chat_id, user_id, kind, row["n"], ref, visible) for ref in refs]
             with conn.cursor() as cursor:
                 cursor.executemany(
                     """INSERT INTO search_results (chat_id, search_no, number, user_id, kind, item_id, numista_id, url,

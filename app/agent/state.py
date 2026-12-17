@@ -29,6 +29,10 @@ class SearchState(TypedDict, total=False):
     criteria: dict  # SearchCriteria: everything the customer said about the item, over all messages
     period_asked: bool  # the Modern / Old / I don't know question was asked (once per chat)
     period_choice: PeriodChoice | None  # a click on one of those buttons (input of that run only)
+    picked_numbers: list[int] | None  # ticked in the result list and "Choose" clicked (input of that run only)
+    card_answer: int | None  # a click under the card: its number ("this is mine") or 0 ("not this one"); input only
+    card_confirmed: bool  # the customer confirmed the card: its buttons are closed
+    overview: bool  # the current list is a currency overview (all values, not limited to MAX_RESULTS_SHOWN)
     clarification_rounds: int
     identifications: list[dict]  # Identification: the LLM's own idea of the item, from the last search
     catalog_hits: list[dict]  # the last lookup: item id, how it was found, which identification (data: memory)
