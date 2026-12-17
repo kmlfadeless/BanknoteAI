@@ -3,136 +3,45 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#1d4a37">
     <title>{% block title %}{{ app_name }}{% endblock %}</title>
-    <style>
-        body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.6;
-               color: #1f2328; max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem; }
-        header a { font-weight: 600; color: inherit; text-decoration: none; }
-        h1 { line-height: 1.2; }
-        h2 { margin-top: 2rem; font-size: 1.25rem; }
-        .updated { color: #59636e; font-size: .9rem; }
-        footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #d1d9e0;
-                 font-size: .9rem; color: #59636e; }
-        footer a { color: inherit; margin-right: 1rem; }
-        header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-        .user { display: flex; align-items: center; gap: .5rem; font-size: .9rem; }
-        .user img { width: 28px; height: 28px; border-radius: 50%; }
-        .user button { font: inherit; background: none; border: 0; padding: 0;
-                       color: #0969da; cursor: pointer; text-decoration: underline; }
-        .button { display: inline-block; padding: .5rem 1rem; border: 1px solid #d1d9e0;
-                  border-radius: 6px; color: inherit; text-decoration: none; font-weight: 500; }
-        .button:hover { background: #f6f8fa; }
-        nav a { margin-left: 1rem; font-size: .9rem; }
-        .chat-head { display: flex; justify-content: space-between; align-items: center; }
-        .chat-actions { display: flex; gap: .5rem; }
-        .choice-picker { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
-        .choice { padding: .5rem 1rem; border: 1px solid #d1d9e0; border-radius: 999px; background: #fff;
-                  cursor: pointer; font: inherit; }
-        .choice:hover { background: #f6f8fa; }
-        .choice small { color: #57606a; }
-        .button.secondary { color: #57606a; font-size: .9rem; }
-        .messages { display: flex; flex-direction: column; gap: .75rem; margin: 1rem 0; }
-        .msg { padding: .6rem .9rem; border-radius: 10px; max-width: 85%; }
-        .msg-user { align-self: flex-end; background: #ddf4ff; }
-        .msg-assistant { align-self: flex-start; background: #f6f8fa; border: 1px solid #d1d9e0; }
-        .msg-pending { color: #59636e; }
-        .msg-error { background: #ffebe9; border-color: #ff8182; }
-        .kind-picker { display: flex; gap: 1rem; justify-content: center; margin: 1rem 0; }
-        [hidden] { display: none !important; }
-        .kind { display: flex; flex-direction: column; align-items: center; gap: .5rem; width: 11rem; padding: 1rem;
-                font: inherit; font-weight: 600; background: #fff; border: 2px solid #d1d9e0; border-radius: 10px;
-                cursor: pointer; }
-        .kind:hover, .kind:focus-visible { border-color: #0969da; background: #f6f8fa; }
-        .kind:disabled { opacity: .5; cursor: wait; }
-        .kind[data-method=photo]:disabled { cursor: not-allowed; }
-        .kind small { font-weight: 400; color: #59636e; }
-        .source { font-size: .85rem; color: #59636e; }
-        .msg-picker { max-width: 100%; width: 100%; box-sizing: border-box; }
-        .msg-picker p { margin: .25rem 0; }
-        .result-list { display: grid; gap: .5rem; margin: .5rem 0; }
-        .result-card { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem; background: #fff;
-                       border: 1px solid #d1d9e0; border-radius: 8px; cursor: pointer; }
-        .result-card:hover { border-color: #0969da; }
-        .result-card:has(input:checked) { border-color: #0969da; background: #ddf4ff; }
-        .result-card:has(input:disabled) { cursor: default; }
-        .result-card input { width: 1.1rem; height: 1.1rem; flex: none; }
-        .result-pictures { display: flex; gap: .25rem; flex: none; }
-        .result-pictures img { height: 4rem; width: auto; max-width: 7rem; object-fit: contain; border-radius: 4px; }
-        .picker-choose { justify-self: start; font: inherit; background: #fff; cursor: pointer; }
-        .picker-choose:disabled { opacity: .5; cursor: default; }
-        .item-card { background: #fff; border: 1px solid #d1d9e0; border-radius: 10px; padding: .9rem 1rem; margin: .5rem 0; }
-        .item-card h3 { margin: 0 0 .5rem; font-size: 1.1rem; }
-        .item-pictures { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
-        .item-pictures img { height: 9rem; width: auto; max-width: 100%; object-fit: contain; border-radius: 6px;
-                             border: 1px solid #d1d9e0; background: #f6f8fa; }
-        .item-rows { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: 0 0 .5rem; }
-        .item-rows dt { color: #59636e; font-size: .9rem; }
-        .item-rows dd { margin: 0; }
-        .item-note { color: #9a6700; font-size: .9rem; }
-        .card-actions { display: flex; gap: .5rem; margin-top: .5rem; }
-        .button.confirm { background: #1f883d; border-color: #1a7f37; color: #fff; }
-        .button.confirm:hover { background: #1a7f37; }
-        @media (max-width: 36rem) { .item-rows { grid-template-columns: 1fr; } .item-rows dd { margin-bottom: .3rem; } }
-        .kind img { width: 8rem; height: 5rem; }
-        .composer { display: flex; gap: .5rem; position: sticky; bottom: 0; background: #fff; padding: .5rem 0; }
-        .composer textarea { flex: 1; font: inherit; padding: .5rem; border: 1px solid #d1d9e0; border-radius: 6px; }
-        .found > li { margin-bottom: 1rem; }
-        .tag { font-size: .8rem; text-transform: uppercase; color: #59636e; margin-right: .5rem; }
-        body.wide { max-width: 72rem; }
-        .chat-layout { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 2rem; align-items: start; }
-        .chat-list { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; }
-        .chat-list ul { list-style: none; margin: .75rem 0 0; padding: 0; }
-        .chat-list li a { display: block; padding: .4rem .6rem; border-radius: 6px; color: inherit;
-                          text-decoration: none; font-size: .9rem; overflow: hidden; text-overflow: ellipsis;
-                          white-space: nowrap; }
-        .chat-list li a:hover { background: #f6f8fa; }
-        .chat-list li { position: relative; }
-        .chat-list li a { padding-right: 1.9rem; }
-        .chat-delete { position: absolute; top: .35rem; right: .3rem; width: 1.5rem; height: 1.5rem; padding: 0;
-                       border: 0; border-radius: 4px; background: none; color: #59636e; font-size: 1.1rem;
-                       line-height: 1; cursor: pointer; opacity: 0; }
-        .chat-list li:hover .chat-delete, .chat-delete:focus-visible, .chat-list li[data-current] .chat-delete { opacity: 1; }
-        .chat-delete:hover { background: #ffebe9; color: #cf222e; }
-        @media (hover: none) { .chat-delete { opacity: 1; } }
-        .chat-list li a[aria-current=page] { background: #ddf4ff; font-weight: 600; }
-        .chat-list time { display: block; font-size: .75rem; color: #59636e; font-weight: 400; }
-        .chat-list .button { display: block; text-align: center; }
-        @media (max-width: 52rem) {
-            .chat-layout { grid-template-columns: 1fr; gap: 1rem; }
-            .chat-list { position: static; max-height: 12rem; border-bottom: 1px solid #d1d9e0; padding-bottom: .5rem; }
-        }
-        .button.danger { color: #cf222e; font-size: .9rem; }
-        .button.danger:hover { background: #ffebe9; }
-        button.button { font: inherit; background: #fff; cursor: pointer; }
-        dialog { border: 1px solid #d1d9e0; border-radius: 10px; padding: 1.25rem; max-width: 28rem; }
-        dialog::backdrop { background: rgba(31, 35, 40, .4); }
-        .dialog-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; margin-top: 1rem; }
-        .found-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; }
-        .link-button { font: inherit; font-size: .85rem; background: none; border: 0; padding: 0; color: #cf222e;
-                       cursor: pointer; text-decoration: underline; }
-        .flash { padding: .75rem 1rem; background: #fff8c5; border: 1px solid #d4a72c;
-                 border-radius: 6px; margin-top: 1rem; }
-    </style>
+    <link rel="icon" href="{{ url_for('static', filename='img/emblem.svg') }}" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
-    <header>
-        <span>
-        <a href="{{ url_for('main.index') }}">{{ app_name }}</a>
-        {% if session.user %}<nav style="display:inline"><a href="{{ url_for('chat.chats') }}">Chats</a><a href="{{ url_for('chat.found') }}">Found</a></nav>{% endif %}
-        </span>
-        {% if session.user %}
-        <form class="user" method="post" action="{{ url_for('auth.logout') }}">
-            {% if session.user.picture %}<img src="{{ session.user.picture }}" alt="" referrerpolicy="no-referrer">{% endif %}
-            <span>{{ session.user.email }}</span>
-            <button type="submit">Sign out</button>
-        </form>
-        {% endif %}
+    <header class="site-header">
+        <div class="page">
+            <div class="header-left">
+                <a class="brand" href="{{ url_for('main.index') }}">
+                    <img src="{{ url_for('static', filename='img/emblem.svg') }}" alt="" width="34" height="34">
+                    {{ app_name }}
+                </a>
+                {% if session.user %}
+                <nav class="site-nav" aria-label="Main">
+                    <a href="{{ url_for('chat.chats') }}" {% if request.blueprint == 'chat' and request.endpoint != 'chat.found' %}aria-current="page"{% endif %}>Chats</a>
+                    <a href="{{ url_for('chat.found') }}" {% if request.endpoint == 'chat.found' %}aria-current="page"{% endif %}>Found</a>
+                </nav>
+                {% endif %}
+            </div>
+            {% if session.user %}
+            <form class="user" method="post" action="{{ url_for('auth.logout') }}">
+                {% if session.user.picture %}<img src="{{ session.user.picture }}" alt="" referrerpolicy="no-referrer">{% endif %}
+                <span>{{ session.user.email }}</span>
+                <button type="submit">Sign out</button>
+            </form>
+            {% endif %}
+        </div>
     </header>
-    {% for message in get_flashed_messages() %}<p class="flash">{{ message }}</p>{% endfor %}
-    <main>{% block content %}{% endblock %}</main>
-    <footer>
-        <a href="{{ url_for('main.privacy') }}">Privacy Policy</a>
-        <a href="{{ url_for('main.terms') }}">Terms of Service</a>
+    <main class="page">
+        {% for message in get_flashed_messages() %}<p class="flash">{{ message }}</p>{% endfor %}
+        {% block content %}{% endblock %}
+    </main>
+    <footer class="site-footer">
+        <div class="page">
+            <span>{{ app_name }} · catalog data from <a href="https://en.numista.com/" target="_blank" rel="noopener noreferrer">Numista</a></span>
+            <a href="{{ url_for('main.privacy') }}">Privacy Policy</a>
+            <a href="{{ url_for('main.terms') }}">Terms of Service</a>
+        </div>
     </footer>
 </body>
 </html>

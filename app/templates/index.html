@@ -1,12 +1,27 @@
 {% extends "base.html" %}
 {% block content %}
+<section class="hero">
+    <img class="emblem" src="{{ url_for('static', filename='img/emblem.svg') }}" alt="">
     {% if session.user %}
-        <h1>Hello {{ session.user.name }}</h1>
-        <p>Describe a banknote or a coin in your own words, and I'll help you find it.</p>
-        <p><a class="button" href="{{ url_for('chat.new_chat') }}">Start a new chat</a>
-           <a class="button" href="{{ url_for('chat.found') }}">Found</a></p>
+    <h1>Welcome back, {{ session.user.name.split(' ')[0] if session.user.name else 'collector' }}</h1>
+    <p>Describe a banknote or a coin in your own words, and I'll find it in the catalog.</p>
+    <div class="actions">
+        <a class="button" href="{{ url_for('chat.new_chat') }}">Start a new chat</a>
+        <a class="button secondary" href="{{ url_for('chat.chats') }}">Your chats</a>
+        <a class="button secondary" href="{{ url_for('chat.found') }}">Found</a>
+    </div>
     {% else %}
-        <h1>Hello world</h1>
-        <p><a class="button" href="{{ url_for('auth.login') }}">Sign in with Google</a></p>
+    <h1>What is this banknote?</h1>
+    <p>Describe a banknote or a coin in your own words: the country, the value, the colours, what is shown on it.
+       I'll find it in the catalog, with its pictures and details.</p>
+    <div class="actions">
+        <a class="button" href="{{ url_for('auth.login') }}">Sign in with Google</a>
+    </div>
     {% endif %}
+</section>
+<section class="steps" aria-label="How it works">
+    <div class="step"><strong>1. Describe it</strong><span>Even one side, roughly the years, or just the country and the colours.</span></div>
+    <div class="step"><strong>2. Pick from the catalog</strong><span>See the matching items with their pictures and tick yours.</span></div>
+    <div class="step"><strong>3. Keep it in Found</strong><span>Everything you identify is saved in your Found list.</span></div>
+</section>
 {% endblock %}
