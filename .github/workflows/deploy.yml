@@ -1,0 +1,144 @@
+# Deployment of the main branch to https://banknote.lozhkin.dev (Contabo VPS)
+#
+#   every push / pull request to main -> build the image and check that the app starts (no secrets)
+#   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
+#
+# The server side (user, forced command, Compose project, nginx, certificate) is the `banknote_app` role of the
+# infrastructure repository (docs/banknote-app.md). The deploy key can only run `/usr/local/bin/banknote-deploy`,
+# which accepts one image digest of ghcr.io/kmlfadeless/banknoteai and the app secrets on stdin.
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/kmlfadeless/banknoteai
+
+jobs:
+  image:
+    name: Build (and push) the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          docker build --pull \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.description=BanknoteAI" \
+            -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:main" .
+
+      # The production settings (read-only file system, uid 10001, no debug): the container must become healthy.
+      - name: Check that the app starts
+        run: |
+          set -euo pipefail
+          docker run -d --name check --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
+            -e FLASK_DEBUG=0 -e SECRET_KEY=ci-only "${IMAGE}:${GITHUB_SHA}"
+          for attempt in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' check)"
+            [ "${status}" = "healthy" ] && { echo "healthy"; docker rm -f check > /dev/null; exit 0; }
+            sleep 2
+          done
+          docker logs check; echo "::error::the container did not become healthy"; exit 1
+
+      - name: Push
+        id: push
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker push "${IMAGE}:${GITHUB_SHA}"
+          docker push "${IMAGE}:main"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${GITHUB_SHA}")"
+          digest="${digest#*@}"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected digest ${digest}"; exit 1; }
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          docker logout ghcr.io
+
+  deploy:
+    name: Deploy to the VPS
+    needs: image
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    # One deployment at a time; a newer run waits instead of cancelling.
+    concurrency:
+      group: banknote-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read # the job token lets the server pull the image once; it expires with this job
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      # Secrets are passed via env (never interpolated into the script), written with mode 0600 and never printed.
+      - name: Configure SSH (deploy key + pinned host key)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [ -n "${DEPLOY_HOST}" ]        || { echo "::error::Variable DEPLOY_HOST is not set"; exit 1; }
+          [ -n "${DEPLOY_SSH_KEY}" ]     || { echo "::error::Secret DEPLOY_SSH_KEY is not set"; exit 1; }
+          [ -n "${DEPLOY_KNOWN_HOSTS}" ] || { echo "::error::Secret DEPLOY_KNOWN_HOSTS is not set"; exit 1; }
+          install -m 700 -d "${HOME}/.ssh"
+          umask 077
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${HOME}/.ssh/deploy_key"
+          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" > "${HOME}/.ssh/known_hosts"
+          ssh-keygen -y -f "${HOME}/.ssh/deploy_key" > /dev/null \
+            || { echo "::error::DEPLOY_SSH_KEY is not a valid unencrypted private key"; exit 1; }
+          ssh-keygen -F "${DEPLOY_HOST}" -f "${HOME}/.ssh/known_hosts" > /dev/null \
+            || { echo "::error::DEPLOY_KNOWN_HOSTS has no entry for DEPLOY_HOST"; exit 1; }
+
+      # The app secrets go to the server on stdin (KEY=value lines); the server stores them root-only.
+      # The Flask SECRET_KEY is generated on the server and never leaves it.
+      - name: Deploy the image
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "${GOOGLE_CLIENT_ID}" ]     || { echo "::error::Secret GOOGLE_CLIENT_ID is not set"; exit 1; }
+          [ -n "${GOOGLE_CLIENT_SECRET}" ] || { echo "::error::Secret GOOGLE_CLIENT_SECRET is not set"; exit 1; }
+          printf 'GHCR_USER=%s\nGHCR_TOKEN=%s\nGOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\n' \
+            "${GITHUB_ACTOR}" "${GHCR_TOKEN}" "${GOOGLE_CLIENT_ID}" "${GOOGLE_CLIENT_SECRET}" \
+            | ssh -i "${HOME}/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
+                "banknote@${DEPLOY_HOST}" "deploy ${DIGEST}"
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6; do
+            code="$(curl -sS -o /dev/null --max-time 20 --resolve "banknote.lozhkin.dev:443:${DEPLOY_HOST}" \
+              -w '%{http_code}' https://banknote.lozhkin.dev/health || true)"
+            echo "https://banknote.lozhkin.dev/health -> HTTP ${code}"
+            [ "${code}" = "200" ] && exit 0
+            sleep 10
+          done
+          echo "::error::the app is not healthy"; exit 1
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f "${HOME}/.ssh/deploy_key"
