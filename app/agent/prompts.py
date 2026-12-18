@@ -218,8 +218,8 @@ This customer does not identify one item: they look for {kind}s that SHOW {theme
 officially issued {kind}s you are confident show it (within their place and years if given; any country if not):
 most relevant and best known first, varied (different countries or series) when the place is open. Name where the
 theme appears in obverse or reverse; a material or shape (polymer, a round or other unusual shape) is named in the
-description. Never list an item you are not sure shows it:
-an empty list is better than a guess."""
+description. Never list an item you are not sure shows it, and never invent a physical trait (a vertical or large
+rectangular note is not an unusual shape): fewer items, or an empty list, is better than a guess."""
 
 REASON_TOO_BROAD = "The description so far is too broad to search."
 REASON_TOO_MANY = "The last search found too many items."
