@@ -1,10 +1,9 @@
-"""Open-licence pictures and museum records beyond Wikimedia Commons: the fallback sources of the picture enrichment
+"""Open-licence pictures and museum records beyond Wikimedia Commons: the museum sources of the picture enrichment
 (app/services/enrichment.py), in this order after Commons:
 
 1. Smithsonian Open Access (`SMITHSONIAN_API_KEY`): CC0 pictures and CC0 museum metadata (the National Numismatic
    Collection first, then the whole Smithsonian if it has nothing);
-2. Europeana (`EUROPEANA_API_KEY`): open-licence pictures; its metadata is CC0;
-3. Openverse (`OPENVERSE_CLIENT_ID` + `OPENVERSE_CLIENT_SECRET`): open-licence pictures only.
+2. Europeana (`EUROPEANA_API_KEY`): open-licence pictures; its metadata is CC0.
 
 A source exists only when its credentials are set (`configured_sources`). What is sent: the same short queries as
 for Commons, made from OUR OWN data only (app/agent/pictures.py `queries`): no Numista data leaves the app. What
@@ -15,7 +14,7 @@ Every source: one short timeout, answers cached in memory for a day, and any err
 answer) gives no finds, never a failed search. Errors are logged by type only: a request URL may carry a key.
 
 The parsers follow the APIs' record structure (Smithsonian Open Access v1.0, Europeana Search API v2 with
-`profile=rich`, Openverse v1); they read every field defensively (a missing or differently shaped field is skipped),
+`profile=rich`); they read every field defensively (a missing or differently shaped field is skipped),
 and only the fields named below are kept. `status(query)` says what the last search of a query returned (raw hits,
 usable records, the error's kind) for the developer log.
 """
@@ -51,8 +50,7 @@ class OpenFind(BaseModel):
 class OpenSource:
     """The shared part: the day-long cache, the timeout and the silent failure. Subclasses read one answer."""
 
-    name = ""  # Picture.source / OpenSourceFact.source key
-    has_facts = False  # museum metadata besides pictures
+    name = ""  # Picture.source key
 
     def __init__(self, timeout: float = TIMEOUT, session: requests.Session | None = None, clock=time.monotonic):
         self._session = session or requests.Session()
@@ -115,7 +113,6 @@ class SmithsonianSource(OpenSource):
 
     API = "https://api.si.edu/openaccess/api/v1.0/search"
     name = "smithsonian"
-    has_facts = True
 
     def __init__(self, api_key: str, **kwargs):
         super().__init__(**kwargs)
@@ -183,7 +180,6 @@ class EuropeanaSource(OpenSource):
     API = "https://api.europeana.eu/record/v2/search.json"
     PAGE = "https://www.europeana.eu/item"
     name = "europeana"
-    has_facts = True
 
     def __init__(self, api_key: str, **kwargs):
         super().__init__(**kwargs)
@@ -224,63 +220,6 @@ class EuropeanaSource(OpenSource):
         return OpenFind(picture=picture, facts=facts)
 
 
-# --- Openverse -----------------------------------------------------------------------------------------------------
-LICENCE_NAMES = {"cc0": "CC0", "pdm": "Public Domain Mark"}
-
-
-class OpenversePictures(OpenSource):
-    """`GET https://api.openverse.org/v1/images/` (pictures that may be used and changed commercially), with a
-    bearer token from `POST /v1/auth_tokens/token/` (client credentials), kept in memory until shortly before it
-    expires. If the token cannot be had, the search goes without one (Openverse allows anonymous searches, with a
-    lower rate limit)."""
-
-    API = "https://api.openverse.org/v1/images/"
-    TOKEN = "https://api.openverse.org/v1/auth_tokens/token/"
-    name = "openverse"
-
-    def __init__(self, client_id: str, client_secret: str, **kwargs):
-        super().__init__(**kwargs)
-        self._client = (client_id, client_secret)
-        self._token: tuple[str, float] | None = None  # (token, expiry on our clock): memory only, never logged
-        self._token_lock = threading.Lock()
-
-    def _bearer(self) -> str:
-        with self._token_lock:
-            if self._token and self._clock() < self._token[1]:
-                return self._token[0]
-            try:
-                response = self._session.post(self.TOKEN, data={
-                    "grant_type": "client_credentials", "client_id": self._client[0],
-                    "client_secret": self._client[1]}, timeout=self._timeout)
-                response.raise_for_status()
-                body = response.json()
-                token, lifetime = str(body["access_token"]), float(body.get("expires_in") or 3600)
-            except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-                log.warning("openverse token failed: %s", _problem(error))
-                return ""
-            self._token = (token, self._clock() + max(60.0, lifetime - 60))
-            return token
-
-    def _search(self, query: str) -> tuple[list[OpenFind], int]:
-        token = self._bearer()
-        body = self._get(self.API, {"q": query[:200], "license_type": "commercial,modification", "page_size": ROWS},
-                         headers={"Authorization": f"Bearer {token}"} if token else None)
-        results = [r for r in body.get("results") or [] if isinstance(r, dict)]
-        return [f for f in (_openverse(r) for r in results) if f], len(results)
-
-
-def _openverse(result: dict) -> OpenFind | None:
-    title, image, page = _text(result.get("title")), _link(result.get("thumbnail")), _link(
-        result.get("foreign_landing_url"))
-    code = _text(result.get("license")).lower()
-    if not (title and image and page and code):
-        return None
-    version = _text(result.get("license_version"))
-    licence = LICENCE_NAMES.get(code) or f"CC {code.upper()}{f' {version}' if version else ''}"
-    return OpenFind(picture=Picture(file=title, image=image, page=page, author=_text(result.get("creator"))[:200],
-                                    licence=licence, side=_side(title), source="openverse"))
-
-
 # --- Helpers and configuration -----------------------------------------------------------------------------------
 def _text(value) -> str:
     return " ".join(str(value).split()) if isinstance(value, (str, int, float)) else ""
@@ -314,6 +253,4 @@ def configured_sources(settings: dict) -> list[OpenSource]:
         found.append(SmithsonianSource(settings["SMITHSONIAN_API_KEY"]))
     if settings.get("EUROPEANA_API_KEY"):
         found.append(EuropeanaSource(settings["EUROPEANA_API_KEY"]))
-    if settings.get("OPENVERSE_CLIENT_ID") and settings.get("OPENVERSE_CLIENT_SECRET"):
-        found.append(OpenversePictures(settings["OPENVERSE_CLIENT_ID"], settings["OPENVERSE_CLIENT_SECRET"]))
     return found

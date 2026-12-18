@@ -15,7 +15,7 @@ which of OUR hypotheses they agree with.
 | browse_currency | catalog (program logic: the currency overview) | yes (needs search_catalog) |
 | get_identification | local | no (QA: our hypothesis for a listed item) |
 | compare_identifications | local | yes |
-| find_pictures | external (Wikimedia Commons; then Smithsonian, Europeana, Openverse if configured) | yes |
+| find_pictures | external (Wikimedia Commons; then Smithsonian, Europeana if configured) | yes |
 | search_theme_knowledge | local | yes |
 | ask_customer | control: the search step asks instead of searching | no |
 | finish_without_catalog | control: the search step stops without a request | no |
@@ -256,7 +256,7 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
                  PhotoArgs, analyze_photo, "readings with confidence", cost="llm", title="Identification by photo",
                  group="Photos", available=lambda deployment: bool(deployment.get("image_recognition"))),
         ToolSpec("find_pictures", "Free-licence pictures from Wikimedia Commons for short search phrases (the "
-                 "enrichment then asks the configured museum and Openverse sources for items without one).",
+                 "enrichment then asks the configured museum sources).",
                  PictureArgs, find_pictures, "pictures with author and licence", cost="external",
                  title="Open-licence pictures (Wikimedia Commons, museums)", group="Pictures", for_model=False),
     ):

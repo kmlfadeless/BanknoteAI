@@ -1,6 +1,6 @@
-"""The fallback open-licence sources after Wikimedia Commons (app/integrations/open_sources.py) and their cascade
-(app/services/enrichment.py): Smithsonian Open Access, Europeana, Openverse. Mocked HTTP and fake sources only: no
-network, no key, no Numista."""
+"""The museum sources after Wikimedia Commons (app/integrations/open_sources.py) and their cascade
+(app/services/enrichment.py): Smithsonian Open Access, Europeana. Mocked HTTP and fake sources only: no network, no
+key, no Numista."""
 
 import json
 import logging
@@ -9,8 +9,7 @@ import pytest
 import requests
 
 from app.agent.schemas import OpenSourceFact, Picture, ResultRef
-from app.integrations.open_sources import (EuropeanaSource, OpenFind, OpenversePictures, SmithsonianSource,
-                                           configured_sources)
+from app.integrations.open_sources import EuropeanaSource, OpenFind, SmithsonianSource, configured_sources
 from tests.test_chats import client, describe  # noqa: F401 (client: a fixture)
 from tests.test_graph import CATALOG_ONLY
 from tests.test_pictures import DEMO_FILES
@@ -139,46 +138,17 @@ def test_a_link_that_is_not_a_web_link_never_reaches_a_page():
     assert SmithsonianSource("k", session=Session(si(row))).search("q") == []
 
 
-# --- Openverse -------------------------------------------------------------------------------------------------------
-OV_RESULT = {"id": "1", "title": "Demo Republic 50 dollars 2010 obverse", "thumbnail": "https://api.openverse.org/t/1",
-             "foreign_landing_url": "https://www.flickr.com/photos/1", "creator": "A. Collector", "license": "by",
-             "license_version": "2.0", "url": "https://live.staticflickr.com/1.jpg"}
-
-
-def test_openverse_gets_a_token_once_and_searches_with_it():
-    session = Session({"access_token": "TOKEN-abc", "expires_in": 36000, "token_type": "Bearer"},
-                      {"results": [OV_RESULT]}, {"results": []})
-    openverse = OpenversePictures("client-id", "client-secret-123", session=session)
-    [found] = openverse.search("Demo Republic banknote")
-    openverse.search("another query")
-    assert len(session.posts) == 1 and session.posts[0]["data"]["grant_type"] == "client_credentials"
-    assert all(g["headers"] == {"Authorization": "Bearer TOKEN-abc"} for g in session.gets)
-    assert session.gets[0]["params"]["license_type"] == "commercial,modification"
-    assert found.facts is None and (found.picture.source, found.picture.licence, found.picture.side) == (
-        "openverse", "CC BY 2.0", "obverse")
-
-
-def test_openverse_searches_without_a_token_if_it_cannot_get_one():
-    session = Session(401, {"results": [dict(OV_RESULT, license="cc0")]})
-    [found] = OpenversePictures("id", "secret", session=session).search("q")
-    assert session.gets[0]["headers"] == {} and found.picture.licence == "CC0"
-
-
 # --- Failures: no finds, never a failed search, never a key in the log --------------------------------------------
 @pytest.mark.parametrize("make", [
-    lambda s: SmithsonianSource("SI-KEY-123456", session=s), lambda s: EuropeanaSource("EU-KEY-123456", session=s),
-    lambda s: OpenversePictures("id", "OV-SECRET-123456", session=s)])
+    lambda s: SmithsonianSource("SI-KEY-123456", session=s), lambda s: EuropeanaSource("EU-KEY-123456", session=s)])
 @pytest.mark.parametrize("failure", [429, requests.Timeout("https://x?api_key=SI-KEY-123456"),
                                      requests.ConnectionError("down"), "not json"])
 def test_errors_and_rate_limits_give_no_finds_and_are_tried_again_later(make, failure, caplog):
-    answers = [failure, failure, failure]
-    if make(Session()).name == "openverse":
-        answers = [{"access_token": "t", "expires_in": 3600}, failure, {"access_token": "t"}, failure]
-    session = Session(*answers)
+    session = Session(failure, failure, failure)
     source = make(session)
     with caplog.at_level(logging.WARNING):
         assert source.search("q") == []
-    assert "KEY-123456" not in caplog.text and "SECRET" not in caplog.text
+    assert "KEY-123456" not in caplog.text
     gets = len(session.gets)
     source.search("q")
     assert len(session.gets) > gets  # an error is not cached
@@ -186,23 +156,22 @@ def test_errors_and_rate_limits_give_no_finds_and_are_tried_again_later(make, fa
 
 def test_a_source_exists_only_with_its_credentials_in_the_fixed_order():
     assert configured_sources({}) == []
-    assert configured_sources({"OPENVERSE_CLIENT_ID": "id"}) == []  # both Openverse credentials are needed
-    every = configured_sources({"OPENVERSE_CLIENT_ID": "i", "OPENVERSE_CLIENT_SECRET": "s",
-                                "EUROPEANA_API_KEY": "e", "SMITHSONIAN_API_KEY": "s"})
-    assert [s.name for s in every] == ["smithsonian", "europeana", "openverse"]
+    assert [s.name for s in configured_sources({"EUROPEANA_API_KEY": "e"})] == ["europeana"]
+    every = configured_sources({"EUROPEANA_API_KEY": "e", "SMITHSONIAN_API_KEY": "s"})
+    assert [s.name for s in every] == ["smithsonian", "europeana"]
 
 
 def test_the_new_credentials_are_redacted_from_logs(monkeypatch):
     from app.services.redaction import redact
-    for name in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY", "OPENVERSE_CLIENT_SECRET"):
+    for name in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY"):
         monkeypatch.setenv(name, f"{name}-value-0123456789")
         assert f"{name}-value-0123456789" not in redact(f"failed with {name}-value-0123456789")
 
 
 # --- The cascade (fake sources, the demo catalog) ---------------------------------------------------------------
 class FakeSource:
-    def __init__(self, name, finds, has_facts=True):
-        self.name, self.has_facts, self.finds, self.queries = name, has_facts, finds, []
+    def __init__(self, name, finds):
+        self.name, self.finds, self.queries = name, finds, []
 
     def search(self, query):
         self.queries.append(query)
@@ -227,7 +196,7 @@ ALL_FACTS = {"years": "2010", "material": "cotton paper", "dimensions": "151 x 7
 
 def cascade_chat(chat):
     """Commons has the 20 dollars; Smithsonian has the 50 (every fact) and the 20 (years only); Europeana has all
-    three; Openverse has the 10."""
+    three."""
     chat.pictures.files = DEMO_FILES
     smithsonian = FakeSource("smithsonian", [
         find("smithsonian", "Demo Republic 50 dollars 2010", **ALL_FACTS),
@@ -236,21 +205,19 @@ def cascade_chat(chat):
         find("europeana", "Demo Republic 50 dollars 2010", years="2009", material="polymer?", notes="Europeana's"),
         find("europeana", "Demo Republic 20 dollars 2003", years="2004", material="paper", dimensions="145 mm"),
         find("europeana", "Demo Republic 10 dollars 2001", years="2001")])
-    openverse = FakeSource("openverse", [find("openverse", "Demo Republic 10 dollars 2005")], has_facts=False)
-    chat.graph_deps.open_sources = [smithsonian, europeana, openverse]
+    chat.graph_deps.open_sources = [smithsonian, europeana]
     describe(chat)
-    return smithsonian, europeana, openverse
+    return smithsonian, europeana
 
 
 def test_both_museums_are_always_asked_and_pictures_keep_their_priority(chat):
-    smithsonian, europeana, openverse = cascade_chat(chat)
+    smithsonian, europeana = cascade_chat(chat)
     by_id = results(chat)
     # Commons supplied the 20's pictures and Smithsonian every fact of the 50: both museums were asked all the same.
     assert smithsonian.queries and europeana.queries
     assert {p.source for p in by_id["N#D2"].pictures} == {""}  # Commons' pictures are never replaced
     assert {p.source for p in by_id["N#D3"].pictures} == {"smithsonian"}  # then the first source that fits
     assert {p.source for p in by_id["N#D1"].pictures} == {"europeana"}
-    assert openverse.queries == []  # every item had a picture before Openverse: never asked
     for numista_id in ("N#D2", "N#D3"):  # a link to each museum's record, also where nothing was missing
         assert [(f.source, f.url.split("/")[2]) for f in by_id[numista_id].open_sources] == [
             ("Smithsonian", "smithsonian.example"), ("Europeana", "europeana.example")]
@@ -262,7 +229,6 @@ def test_both_museums_are_always_asked_and_pictures_keep_their_priority(chat):
         "", "paper", "145 mm")  # Europeana fills only what Smithsonian lacked, never its years
     report = chat.state()["picture_search"]["sources"]
     assert report["smithsonian"]["linked"] == 2 and report["europeana"]["linked"] == 3
-    assert report["openverse"] == {"skipped": "every item has a picture"}
 
 
 def test_the_numista_and_museum_links_are_shown_together(chat, client):
@@ -281,18 +247,6 @@ def test_the_numista_and_museum_links_are_shown_together(chat, client):
     chat.service.mark_mine("user-1", chat.id, twenty["number"])
     page = client.get("/found").get_data(as_text=True)
     assert "Numista · N#D2" in page and all(m["url"] in page for m in twenty["museum"])
-
-
-def test_openverse_is_the_last_resort_and_gives_pictures_only(chat):
-    chat.pictures.files = []
-    openverse = FakeSource("openverse", [find("openverse", "Demo Republic 20 dollars 2003 obverse", side="obverse")],
-                           has_facts=False)
-    empty = FakeSource("smithsonian", [])
-    chat.graph_deps.open_sources = [empty, FakeSource("europeana", []), openverse]
-    describe(chat)
-    by_id = results(chat)
-    assert empty.queries and openverse.queries  # nothing anywhere before: asked in order
-    assert [p.source for p in by_id["N#D2"].pictures] == ["openverse"] and by_id["N#D2"].open_sources == []
 
 
 def test_a_rejected_picture_brings_neither_the_picture_nor_its_museum_facts(chat):
@@ -323,12 +277,12 @@ def test_the_fallback_searches_stay_within_the_turn_budget(chat):
 
     chat.pictures.files = []
     describe(chat)  # no fallback source yet
-    sources = [FakeSource("smithsonian", []), FakeSource("europeana", []), FakeSource("openverse", [], False)]
+    sources = [FakeSource("smithsonian", []), FakeSource("europeana", [])]
     chat.graph_deps.open_sources = sources
-    with budget.opened(budget.TurnBudget(budget.BudgetLimits(open_source_queries=3), user_id="user-1")):
+    with budget.opened(budget.TurnBudget(budget.BudgetLimits(open_source_queries=1), user_id="user-1")):
         update = attach_pictures(chat.graph_deps, chat.state(), chat.id, frozenset({"find_pictures"}))
-    assert sum(len(s.queries) for s in sources) <= 3 and len(sources[0].queries) <= 2
-    assert update["picture_search"]["sources"]["openverse"] == {"skipped": "budget"}
+    assert [len(s.queries) for s in sources] == [1, 0]
+    assert update["picture_search"]["sources"]["europeana"] == {"skipped": "budget"}
 
 
 # --- Saved with the result: Found keeps the museum records; Numista's data stays transient -------------------------
@@ -393,10 +347,10 @@ def test_the_picture_search_reports_each_source_and_the_developer_log_exports_it
     chat.pictures.files = []
     smithsonian = FakeSource("smithsonian", [find("smithsonian", "Demo Republic 20 dollars 2003", years="2003")])
     smithsonian.status = lambda query: {"hits": 7, "records": 1}
-    chat.graph_deps.open_sources = [smithsonian, FailingSource("europeana", []), FakeSource("openverse", [], False)]
+    chat.graph_deps.open_sources = [smithsonian, FailingSource("europeana", [])]
     describe(chat)
     report = chat.state()["picture_search"]
-    assert report["active"] == ["smithsonian", "europeana", "openverse"]
+    assert report["active"] == ["smithsonian", "europeana"]
     asked = len(smithsonian.queries)
     assert report["sources"]["smithsonian"] == {"queries": asked, "hits": 7 * asked, "records": 1, "matched": 1,
                                                 "pictures_for": 1, "linked": 1, "rejected": 0}
@@ -422,3 +376,9 @@ def test_without_queries_each_active_source_says_why_it_was_not_asked(chat):
     with budget.opened(budget.TurnBudget(budget.BudgetLimits(picture_queries=0), user_id="user-1")):
         update = attach_pictures(chat.graph_deps, chat.state(), chat.id, frozenset({"find_pictures"}))
     assert update["picture_search"]["sources"] == {"smithsonian": {"skipped": "no queries"}}
+
+
+def test_a_picture_saved_before_openverse_was_removed_still_loads():
+    old = Picture.model_validate({"file": "t", "image": "https://x.example/1.jpg", "page": "https://x.example/1",
+                                  "source": "openverse"})
+    assert old.source_name == "Openverse"  # rows saved during live testing keep loading with their credit
