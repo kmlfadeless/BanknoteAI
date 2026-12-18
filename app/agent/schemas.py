@@ -194,7 +194,7 @@ class FirstDescription(BaseModel):
     place: str | None = None
     not_place: str | None = None
     bought_in: str | None = None
-    denomination: str | None = Field(None, description="face value as written, e.g. \"100\"")
+    denomination: str | None = Field(None, description="digits and unit, e.g. \"1000000 Mark\"")
     currency: str | None = None
     year_from: int | None = None
     year_to: int | None = None

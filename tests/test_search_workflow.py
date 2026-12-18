@@ -128,3 +128,36 @@ def test_a_thematic_list_keeps_the_models_relevance_order_not_the_face_value():
     links = {"note-1000": 2, "note-50": 1, "note-5": 0, "no-hypothesis": None}
     selection = presentation.select(order, links, SearchMode.THEMATIC_SEARCH)
     assert [r.item_id for r in selection.presented] == ["note-5", "note-50", "note-1000", "no-hypothesis"]
+
+
+# --- The face value contract with the model --------------------------------------------------------------------------
+def test_every_denomination_example_the_model_is_given_parses_to_the_intended_value():
+    import re
+
+    from app.agent import prompts
+    from app.domain.denomination import face_value
+    pairs = re.findall(r'"([^"]+)" -> "([^"]+)"', prompts.DENOMINATION_RULE)
+    intended = {"one million Mark": 1_000_000, "five thousand rubles": 5000, "half a dollar": 0.5,
+                "1/2 kopek": 0.5, "zero euro": 0, "a dollar coin": 1}
+    assert {said for said, _ in pairs} == set(intended)
+    for said, normalized in pairs:
+        assert face_value(normalized) == intended[said], (said, normalized)
+        assert re.match(r"\d", normalized)  # digits first: no word parser needed on our side
+
+
+def test_both_extractions_carry_the_denomination_and_sides_contract():
+    from app.agent import prompts
+    first = prompts.FIRST_DESCRIPTION_SYSTEM.format(kind="coin", denomination_rule=prompts.DENOMINATION_RULE)
+    follow = prompts.ANALYZE_SYSTEM.format(phase="describe", kind="coin", items="", objective="{}", asked="nothing",
+                                           denomination_rule=prompts.DENOMINATION_RULE)
+    assert prompts.DENOMINATION_RULE in first and prompts.DENOMINATION_RULE in follow
+    assert "also when no side is named" in first  # what is shown is kept without a named side
+
+
+def test_a_described_coin_without_a_country_reaches_the_hypotheses(fx):
+    """The live loon failure: the shown objects must reach sides; then no country question blocks the hypotheses."""
+    fx.start("coin", era="modern")
+    fx.say("A golden coloured one dollar coin with a loon swimming on a lake", intent="describe",
+           criteria_update={"denomination": "1 dollar",
+                            "sides": [{"features": ["loon", "lake"], "colors": ["golden"]}]})
+    assert fx.brain.identify_calls == 1 and fx.state()["objective"]["asked"] == []
