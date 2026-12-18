@@ -2,7 +2,7 @@
 
 from app.agent import prompts
 from app.agent.overview import by_face_value, of_currency, years_text
-from app.agent.schemas import CurrencyOverview, ItemDetails
+from app.agent.schemas import CurrencyOverview, ItemDetails, NoteName
 
 DEMO_DOLLAR = CurrencyOverview(country="Demo Republic", currency="Demo Dollar", catalog_words=["Demo Dollars"],
                                year_from=2001, year_to=2015)
@@ -40,13 +40,15 @@ def test_an_overview_is_one_catalog_request_without_the_period_question(chat):
     assert [i["number"] for i in picker["items"]] == [1, 2, 3]
     assert [r["id"] for r in state["results"]] == ["demo-bn-10", "demo-bn-20", "demo-bn-50"]  # by face value
     assert "Demo Dollar" in picker["intro"] and "2001–2015" in picker["intro"]
-    assert chat.service.found("user-1") == []  # nothing chosen yet: not in Found
+    assert not picker["mine_buttons"]  # the whole collection was asked for: no "This is mine"
+    [entry] = chat.service.found("user-1")  # and it is all in Found
+    assert [i.numista_id for i in entry.items] == ["N#D1", "N#D2", "N#D3"]
 
 
-def test_choosing_from_an_overview_shows_the_card_and_saves_only_that(chat):
+def test_saying_one_of_an_overview_is_theirs_keeps_only_that_in_found(chat):
     overview_chat(chat)
-    reply = chat.service.choose_results("user-1", chat.id, [2])
-    assert chat.state()["phase"] == "selected" and reply["card_confirmed"]
+    chat.say("the 20 is mine", intent="select", selected_numbers=[2])
+    assert chat.state()["phase"] == "results"
     [entry] = chat.service.found("user-1")
     assert [i.numista_id for i in entry.items] == ["N#D2"]
 
@@ -64,3 +66,30 @@ def test_an_overview_without_a_place_asks_for_the_country(chat):
     chat.start()
     reply = chat.say("show me all the old banknotes", intent="overview", criteria_update={})
     assert reply["messages"][-1]["text"] == prompts.OVERVIEW_NEED_PLACE
+
+
+NAMED = DEMO_DOLLAR.model_copy(update={"notes": [
+    NoteName(title="10 Demo Dollars 2001 (our AI)", denomination="10 Demo Dollars", year_from=2001, year_to=2005),
+    NoteName(title="20 Demo Dollars 2003 (our AI)", denomination="20 Demo Dollars", year_from=2003),
+    NoteName(title="50 Demo Dollars 2010 (our AI)", denomination="50 Demo Dollars", year_from=2010)]})
+
+
+def test_overview_items_get_our_llms_names_for_found(chat):
+    chat.brain.overview_info = NAMED
+    chat.start()
+    chat.say("what banknotes did the Demo dollar have?", intent="overview", criteria_update=ASKED)
+    assert chat.brain.overview_calls == 1  # the names came with the currency: no second call
+    assert [r["identification"]["title"] for r in chat.state()["results"]] == [n.title for n in NAMED.notes]
+    chat.service.mark_mine("user-1", chat.id, 2)
+    [entry] = chat.service.found("user-1")
+    assert (entry.items[0].title, entry.items[0].years) == ("20 Demo Dollars 2003 (our AI)", "2003")
+
+
+def test_a_search_asks_our_llm_for_names_only_when_a_shown_item_has_none(chat):
+    chat.brain.overview_info = NAMED
+    chat.start()
+    chat.say("Demo Republic dollars", intent="describe", criteria_update={
+        "place": "Demo Republic", "denomination": "Dollar", "currency": "Demo Dollar", "era": "unknown"})
+    state = chat.state()  # found by the description: no LLM identification covers them
+    assert chat.brain.overview_calls == 1 and state["naming"]["named"] == 3
+    assert all(r["identification"] for r in state["results"])

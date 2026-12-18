@@ -127,12 +127,12 @@ def test_details_card_fields_and_no_cache():
     assert item.kind == "coin" and item.country == "Canada" and item.years == "1858-1901"
     assert item.catalog_ids.numista == "N#420" and item.catalog_ids.krause == "KM#2"
     assert item.catalog_ids.others == ["Schön 2"]
-    assert item.mintage == "1858: 1 500 000; 1870 H: 2 800 000; total 4 300 000"
+    assert item.mintage is None  # the issues (printed / minted numbers) would be a second request: not asked
+    assert [path for path, _ in session.calls] == ["/types/420"]  # the card: one request
     assert "VICTORIA DEI GRATIA REGINA. CANADA" in item.obverse
     assert item.currency == "Canadian dollar" and item.dimensions == "15.494 mm, 1.167 g"
-    calls = len(session.calls)
     numista.get("numista-420")
-    assert len(session.calls) > calls  # no cache here (Numista's terms): reuse is the chat's short-term memory
+    assert len(session.calls) == 2  # no cache here (Numista's terms): reuse is the chat's short-term memory
 
 
 def test_issuers_are_matched_to_our_countries_locally_and_kept_short_term():

@@ -78,6 +78,9 @@
         data-kind-url="{{ url_for('chat.choose_kind', chat_id=chat_id) }}"
         data-method-url="{{ url_for('chat.choose_method', chat_id=chat_id) }}"
         data-period-url="{{ url_for('chat.choose_period', chat_id=chat_id) }}"
-        data-choose-url="{{ url_for('chat.choose_results', chat_id=chat_id) }}"
-        data-card-url="{{ url_for('chat.answer_card', chat_id=chat_id) }}"></script>
+        data-mine-url="{{ url_for('chat.mark_mine', chat_id=chat_id) }}"
+        data-details-url="{{ url_for('chat.item_details', chat_id=chat_id) }}"
+        data-no-image="{{ url_for('static', filename='img/no-image.svg') }}"
+        data-figures-url="{{ url_for('chat.printing_figures', chat_id=chat_id) }}"
+        data-progress-url="{{ url_for('chat.progress', chat_id=chat_id) }}"></script>
 {% endblock %}

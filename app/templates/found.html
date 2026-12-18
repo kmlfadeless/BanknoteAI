@@ -7,20 +7,32 @@
 to find a banknote or coin.</p>
 <ol class="found">
 {% for entry in entries %}
-    <li data-chat="{{ entry.chat_id }}">
+    {% set count = entry.items | length %}
+    <li data-chat="{{ entry.chat_id }}" data-kind="{{ entry.kind }}">
         <div class="found-head">
-            <span class="tag">{{ entry.kind }}{% if not entry.exact %} · {{ entry.items | length }} candidates{% endif %}</span>
+            <span class="tag">{% if count > 1 %}{{ count }} {{ entry.kind }}s{% else %}{{ entry.kind }}{% endif %}</span>
             {% if entry.chat_deleted %}<span>{{ entry.title }} <span class="source">(chat deleted)</span></span>
             {% else %}<a href="{{ url_for('chat.show_chat', chat_id=entry.chat_id) }}">{{ entry.title }}</a>{% endif %}
-            <button type="button" class="link-button" data-remove>Remove{% if entry.items | length > 1 %} all{% endif %}</button>
+            {% if count > 1 %}<button type="button" class="link-button" data-remove-all>Remove all</button>{% endif %}
         </div>
         <ul>
         {% for item in entry.items %}
             <li data-numista="{{ item.numista_id }}">
+                <button type="button" class="remove-x" data-remove aria-label="Remove from Found"
+                        title="Remove from Found">×</button>
+                <div class="found-pictures">
+                {% for picture in item.pictures %}
+                    <a href="{{ picture.page }}" target="_blank" rel="noopener noreferrer"><img src="{{ picture.image }}" alt="{{ 'Obverse' if loop.first else 'Reverse' }}" loading="lazy" referrerpolicy="no-referrer"></a>
+                {% else %}
+                    <img class="no-image" src="{{ url_for('static', filename='img/no-image.svg') }}" alt="No image" title="No image">
+                {% endfor %}
+                </div>
+                <div class="found-text">
                 {% if item.title %}<strong>{{ item.title }}</strong>{% if item.years %}, {{ item.years }}{% endif %}
                 {% if item.description %}<br>{{ item.description }}{% endif %}{% else %}<strong>Catalog item</strong>{% endif %}
                 <br><span class="source">Source: {% if item.url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Numista · {{ item.numista_id }}</a>{% else %}Numista · {{ item.numista_id }}{% endif %}</span>
-                {% if entry.items | length > 1 %}<button type="button" class="link-button" data-remove>Remove</button>{% endif %}
+                {% if item.pictures %}<br><small class="picture-credit">Picture{{ 's' if item.pictures | length > 1 }}: {% for picture in item.pictures %}<a href="{{ picture.page }}" target="_blank" rel="noopener noreferrer">Wikimedia Commons</a>{% if picture.author or picture.licence %} ({{ [picture.author, picture.licence] | select | join(', ') }}){% endif %}{{ '; ' if not loop.last }}{% endfor %}</small>{% endif %}
+                </div>
             </li>
         {% endfor %}
         </ul>

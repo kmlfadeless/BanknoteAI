@@ -62,17 +62,17 @@ def test_a_chat_is_saved_per_customer_and_survives_a_restart(pool):
     brain.queue(intent="describe", criteria_update=LIST)
     service.send("user-1", chat_id, "Demo Republic dollars")
     brain.queue(intent="select", selected_numbers=[2])
-    service.send("user-1", chat_id, "number 2")
+    service.send("user-1", chat_id, "number 2 is mine")
 
     restarted = make_service(pool, ScriptedBrain(), ShortTermMemory())  # new process: empty short-term memory
     assert restarted.owns("user-1", chat_id) and not restarted.owns("user-2", chat_id)
     view = restarted.view(chat_id)
-    assert view["phase"] == "selected" and view["kind"] == "banknote"
+    assert view["phase"] == "results" and view["kind"] == "banknote"
     assert [m["role"] for m in view["messages"]] == ["assistant", "user", "assistant", "user", "assistant", "user",
                                                      "assistant", "user", "assistant"]
-    assert "Source: Numista · N#D2" in view["messages"][-1]["text"]
+    assert "N#D2" in view["messages"][-1]["text"]
     [entry] = restarted.found("user-1")
-    assert entry.exact and [i.numista_id for i in entry.items] == ["N#D2"] and restarted.found("user-2") == []
+    assert [i.numista_id for i in entry.items] == ["N#D2"] and restarted.found("user-2") == []
 
     with pool.connection() as conn:
         chat = conn.execute("SELECT * FROM chats WHERE id = %s", (chat_id,)).fetchone()
@@ -115,7 +115,8 @@ def test_no_catalog_data_is_written_to_any_table(pool):
     brain.queue(intent="describe", criteria_update=LIST)
     service.send("user-1", chat_id, "Demo Republic dollars")
     brain.queue(intent="select", selected_numbers=[1, 2, 3])
-    shown = json.dumps(service.send("user-1", chat_id, "all of them"), ensure_ascii=False)
+    service.send("user-1", chat_id, "all of them are mine")
+    shown = json.dumps([service.details(chat_id, n) for n in (1, 2, 3)], ensure_ascii=False)  # "More details"
     assert all(text in shown for text in CATALOG_ONLY)  # the customer sees it
 
     with pool.connection() as conn:

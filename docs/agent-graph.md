@@ -33,7 +33,7 @@ flowchart TD
 
     route -->|off topic| offtopic[reply_off_topic]
     route -->|describe, years typed for the period question;<br/>or more details after a result| merge[merge_criteria<br/><i>local first: find_country, period reader;<br/>the LLM's reading only as fallback</i>]
-    route -->|results / selected: not the right one| reject[reject_results<br/><i>leave out named or chosen items</i>]
+    route -->|results: not the right one| reject[reject_results<br/><i>leave out the named, the marked<br/>or the only item</i>]
     reject -->|with new details| merge
     reject -->|no details| askmore[ask_more_details<br/><i>LLM</i>]
 
@@ -41,23 +41,22 @@ flowchart TD
     merge --> gate{specific<br/>enough?}
     gate -->|too broad and rounds left| clarify[ask_clarification<br/><i>LLM</i>]
     gate -->|specific enough, or out of rounds| identify[identify_item<br/><i>LLM: candidates with<br/>Pick / KM numbers</i>]
-    identify --> search[search_catalog<br/><i>lookups: by number, then country + years,<br/>description last; data to short-term memory</i>]
+    identify --> search[search_catalog<br/><i>one country + years lookup, numbers only if needed,<br/>description last; data to short-term memory</i>]
     search -->|catalog not reachable| searcherr[report_search_error]
     search -->|nothing| none[report_no_results<br/><i>phase = describe</i>]
     search --> compare[compare_results<br/><i>local code: confirms each item,<br/>LLM order, references with N#</i>]
     compare -->|too many and rounds left| clarify
-    compare -->|2 to 8, or too many and out of rounds| list[present_results<br/><i>numbered list with Source: Numista · N#,<br/>saved to Found</i>]
-    compare -->|exactly 1: no choice needed| select
+    compare -->|1 to 8, or too many and out of rounds| names[name_items<br/><i>our own names: LLM identification,<br/>or our LLM's list of the notes</i>]
+    names --> pics[find_pictures<br/><i>Wikimedia Commons, after the lookup;<br/>compared with Numista's picture</i>]
+    pics -->|1 to 8| list[present_results<br/><i>numbered list, More details folded,<br/>Source: Numista · N#; all saved to Found</i>]
 
-    route -->|results: picks one or several| select[select_items]
-    select -->|valid| card[describe_items<br/><i>card per item, Source: Numista · N#,<br/>saved to Found</i>]
-    select -->|invalid number| END
-    route -->|results: question; selected: about one,<br/>all, or answer to 'which one?'| qa[answer_question<br/><i>agent: our own data only</i>]
-    route -->|selected: several chosen, unclear which| which[ask_which_item]
+    route -->|results: 'number 3 is mine'| mine[mark_mine<br/><i>Found keeps only that item</i>]
+    first -->|button This is mine| mine
+    route -->|results: a question about the items<br/>'tell me more about number 3'| qa[answer_question<br/><i>agent: our own data only</i>]
     route -->|a different item| newchat[suggest_new_chat]
     route -->|thanks, done| finish
 
-    askkind & askmethod & askdesc & askperiod & askyears & notenglish & offtopic & askmore & clarify & searcherr & none & list & card & which & qa & newchat & finish --> END([reply])
+    askkind & askmethod & askdesc & askperiod & askyears & notenglish & offtopic & askmore & clarify & searcherr & none & list & mine & qa & newchat & finish --> END([reply])
 ```
 
 The same diagram as a picture: [agent-graph.png](agent-graph.png). The diagram LangGraph draws from the code
@@ -69,10 +68,10 @@ The same diagram as a picture: [agent-graph.png](agent-graph.png). The diagram L
 |---|---|---|
 | `choose_kind` | click **Banknote** or **Coin** (only the buttons; text is refused) | `choose_method` |
 | `choose_method` | click **By description** (**By photo**: shown, disabled until it is built) | `describe` |
-| `describe` | describe; answer clarifying questions | `choose_period`, `results` (list) or `selected` (exactly one found) |
+| `describe` | describe; answer clarifying questions | `choose_period`, `results` |
 | `choose_period` | click **Modern (still issued)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
-| `results` | tick one or several in the list and click **Choose** (no LLM; pictures and Numista data shown from the short-term memory only), or type: pick by number, ask, add details or say "none of these" (search again), stop | `selected`, or again `results` / `describe` |
-| `selected` | ask about one, several or all chosen items; add details or say "not it" (search again), stop | again `results` / `selected` / `describe` after a new search |
+| `results` | open **More details** on any item (one catalog request the first time, no graph run); click **This is mine** (no LLM) or say "number 3 is mine": Found keeps only that; ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
+| `selected` | only in chats from before the list showed every item's details: treated like `results` | |
 
 A **different** item (another country, a coin instead of the banknote) gets "please start a new chat".
 
@@ -85,16 +84,16 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
 | Too broad / too many results: ask more | `specificity()` < 4 or more than 8 results → `ask_clarification`, at most 3 rounds, then search anyway |
-| Exact item, no alternatives: no choice | exactly 1 result → its card right away |
-| List, choose one or several, or stop | `present_results` → `select_items` → `describe_items`; the Found entry is replaced by the chosen item(s) |
-| Several chosen: which one is the question about? | from the message (number, name, year), or "about all"; if unclear, `ask_which_item` lists them and keeps the question |
+| The list is the answer | `present_results` (1 to 8 items) and `present_overview` (all values) save the whole list to Found; every item's details are folded under **More details** |
+| "This one is mine" | the **This is mine** button (`POST /api/chat/<id>/mine`, not shown in a currency overview: the customer asked about the whole collection) or the analyzer's `select` → `mark_mine`: Found keeps only the item(s) named, the list stays. Changing it later works the same way |
+| A question about an item | intent `question` → `answer_question` with the items named (number, name, year) or all of them; Found is unchanged. If unclear, the agent asks which number |
 | Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
 | No misprints / printing defects | `WELCOME` text, and `defect_notice` whenever a message mentions them |
 
 ### Numbers always mean the same item
 
-The result list is numbered once (1–8), and these numbers stay. If the customer chose 1 and 3, the cards are "1." and
-"3.", "which one do you mean?" lists 1 and 3, and "the third" means number 3 from the list. The analyzer sees the
+The result list is numbered once (1–8), and these numbers stay: "the third" means number 3 from the list, also in
+"number 3 is mine" and in questions. The analyzer sees the
 items on screen with their numbers.
 
 ### "Not the right one"
@@ -210,19 +209,52 @@ A bare number without "from", "year" and similar is left to the analyzer: in "10
 value. If the description has no period, `ask_period` asks once per chat with the buttons **Modern (still in
 use)**, **Old** and **I don't know**; the customer can also type the years. **Old** asks for approximate years next.
 
+## Names of our own (`name_items`)
+
+Found keeps our LLM's name for every item, never Numista's title. An item the LLM identification covers has its
+name already. For the others, our LLM lists the currency's notes from its own knowledge (`CurrencyOverview.notes`:
+title, face value, years, Pick / KM) and plain code compares them with the item (same rules as `compare_results`).
+The overview gets that list with the currency (no extra call); a search asks for it only if a shown item has no name.
+"Catalog item" remains only if our LLM does not know the note.
+
+## Pictures: Wikimedia Commons (`app/agent/pictures.py`, tool `find_pictures`)
+
+Numista's pictures may be shown only while the chat's short-term memory has the item; they are never saved. Pictures
+that can be saved (Found) come from Wikimedia Commons (free licences), with their author and licence shown.
+
+- `find_pictures` runs **after** the Numista lookup and the names, only for a list that is shown (not before a
+  "more details, please" question).
+- Queries come from OUR data only: the items' names from our LLM ("karbovanets 1995", "Ukraine banknote 1995"), the
+  overview's currency names, or the customer's words. At most 3 queries, 2 at a time, cached for a day.
+- Matching by file name is local: the item's face value, years within the item's years, the currency (or the country
+  and a word for money); a Pick number decides alone; another country's file never fits.
+- Then the picture itself (`app/agent/picture_check.py`): the Commons picture and Numista's are downloaded into memory,
+  trimmed, reduced to a difference hash (64 bits) and a colour layout, and compared; a Commons picture that looks
+  different is not used. Numista's picture is dropped right after (never saved or logged). Numista's picture host
+  challenges unknown clients (Cloudflare); by the site owner's decision the check sends a browser-like User-Agent
+  ("Mozilla/5.0"). If it is refused anyway, the check says "not checked", pauses for 10 minutes, and the file-name
+  match alone decides. Alike: (shape bits <= 11 and colour <= 0.09) or (bits <= 20 and colour <= 0.05), calibrated
+  on real karbovanets pictures (no other value passed; 22 of 34 same-item pairs did).
+- At most the front and the back. Shown: Commons pictures first; otherwise Numista's while the memory has them.
+  Found: Commons or the "no image" icon.
+- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error`: tried once more after 1 s, then
+  no pictures (never a failed search). Set `COMMONS_USER_AGENT` (app name and a contact).
+
 ## A currency in general (`app/agent/overview.py`)
 
 "What banknotes did the karbovanets have?" is the analyzer's intent `overview` (asking for one item, "the highest
-one", stays `describe`). No period question; the node `currency_overview`:
+one", stays `describe`). No period question:
 
-1. our LLM names the currency (`Brain.overview`): country, name as catalog titles write it (singular and plural),
-   years of issue; the customer's own years win;
-2. **one** Numista request: the country's items of those years (`Catalog.browse`, one page of up to 50);
-3. program logic keeps the items whose title names the currency and sorts them by face value;
+1. `name_currency`: our LLM names the currency (`Brain.overview`): country, name as catalog titles write it
+   (singular and plural), years of issue, and its notes (our own names); the customer's own years win;
+2. `browse_currency`: **one** Numista request: the country's items of those years (one page of up to 50); program
+   logic keeps the items whose title names the currency and sorts them by face value;
+3. `name_items`, `find_pictures`, `present_overview`: names, Commons pictures, the list;
 4. the whole list is shown (not limited to 8), with the tick boxes; it is saved but not in Found: only the items
    the customer chooses go there. A full page (50) says that there are more and asks for the years.
 
-Real runs: the karbovanets: 1 request, 18 banknotes; the euro: 1 request, 13 banknotes.
+Real runs: the karbovanets: 1 request, 20 banknotes, all named by our LLM, 14 with Commons pictures; the euro:
+1 request, 13 banknotes. The LLM call with the notes takes about 20 s (about 3 s without them).
 
 ## Lookup: the LLM decides, Numista confirms (`app/agent/lookup.py`)
 
@@ -232,15 +264,16 @@ description goes to the LLM. Then `search_catalog` looks them up with as few Num
 takes one issuer per request and has no way to fetch several items at once:
 
 1. Candidates far from the customer's period (more than 5 years) are left out, with no request.
-2. **By number:** for every candidate with a Pick / KM number, one request: issuer + catalogue (Pick = 931,
-   KM = 3) + number. The same country and number is asked only once.
-3. **By country and years:** one request per country and period for the candidates without a number, and for an
-   unconfirmed candidate that ranks above everything found so far (the LLM's most likely one was not confirmed).
-   The items are matched to the candidates locally.
+2. **By country and years:** ONE request per country for all its candidates (a page of 50), matched locally.
+   Usually the only request.
+3. **By number:** one request per Pick / KM number, only for a candidate the page did not confirm with its years,
+   and only if the page was full (more items than one page) or the candidate ranks above everything found so far.
 4. **By description:** only if nothing was found, a search with the customer's details.
 
-Lookups return summaries (title, country, years). The full details (2 requests: the item and its yearly printing
-figures) are fetched only for a card the customer opens.
+Lookups return summaries (title, country, years). The full details (1 request) are fetched only when the customer
+opens an item's **More details** (`POST /api/chat/<id>/details` → `ChatService.details`, no graph run, no LLM). The
+yearly printing figures are one more request, made only when the customer clicks "Show printing figures" there
+(`ChatService.printing_figures`). Both stay in the short-term memory with the item.
 
 `compare_results` (`app/agent/compare.py`, plain code) **confirms** each item against its candidate:
 
@@ -262,10 +295,10 @@ Real runs (Gemini and Numista):
 
 | Customer | Numista requests | Result |
 |---|---|---|
-| "A Soviet 1 ruble banknote from 1961" | 1 (was 11 with the description search) | P-222, the card right away |
+| "A Soviet 1 ruble banknote from 1961" | 1 (was 11 with the description search) | P-222, a list of one |
 | "A Soviet 3 rubles banknote, green", **Old**, "around 1960 I think" | 3 | P-223 (1961) and P-219 (1947) |
 | "the current 20 euro note, still in use" | 2 | Europa series first, then the 2002 series |
-| "Canadian 5 cents silver coin with Queen Victoria, late 19th century" | 2 | KM#2, the card right away |
+| "Canadian 5 cents silver coin with Queen Victoria, late 19th century" | 2 | KM#2, a list of one |
 
 ## State (`app/agent/state.py`)
 
@@ -283,7 +316,7 @@ Saved after every step (PostgreSQL), so it holds no Numista data.
 | `catalog_hits` | the last lookup: item id, how it was found, which candidate (their data: short-term memory) |
 | `last_search` | how the last lookup ran: places, era, every query with its hit count, requests used |
 | `results` | `ResultRef` per result, in the order shown (N#, link, number, score, side mismatch, linked identification) |
-| `selected_item_ids` / `rejected_item_ids` | chosen items / "not it" items (left out of later searches) |
+| `selected_item_ids` / `rejected_item_ids` | items marked "mine" / "not it" items (left out of later searches) |
 | `pending_question` | a question kept while asking "which one do you mean?" |
 | `analysis`, `search_failed` | this turn only |
 
@@ -318,21 +351,19 @@ Chats (`/chat` opens the latest one, with the list of all chats beside it):
 - The tests in `tests/test_database.py` run against the compose database, each in its own schema.
 - The app still runs one gunicorn worker, because the short-term memory of Numista data is per process.
 
-## The item card
+## The result list
 
-Shown by `describe_items` as a formatted card in the browser (`render.card_view`, built when shown, never saved):
-- from Numista, while the short-term memory has it: pictures (obverse, reverse), title, country (without the
-  issuer's own period Numista adds to its name: "Zimbabwe (1980-...)" read like the item's years), years,
-  **printed / minted** (per year; several printings of a year are added up), material, size, catalogue numbers,
-  obverse and reverse
-- once it has expired: our LLM's title, country, years ("since 1963" when still issued) and description
-- the side-mismatch note
-- **Source: Numista · N#** with the link
-- the buttons **Yes, this is my banknote** (green; with several cards, one per card) and **No, not this one**:
-  only when the card opened without a choice (the search found exactly one item); items the customer chose from
-  the list are not asked about again. Program logic, no LLM. Yes keeps only that item in Found and closes the
-  buttons; No is the same as "that's not
-  it" (what else do you remember?). Typing works as before.
+Every item of the list, in the browser (`render.result_items`, built when shown, never saved):
+- pictures (Wikimedia Commons first, else Numista's while the short-term memory has them, else the "No image" icon),
+  title, country, years, catalogue numbers, the side-mismatch note, **Source: Numista · N#** with the link
+- **More details** (folded; `render.details`, asked from the server when opened): catalogue numbers, type, series,
+  issuer, ruler, material, size, weight, shape, printer / mint, both sides with their lettering (and translation),
+  watermark, demonetization, comments, and **Show printing figures** (one request on the click). Once the
+  short-term memory has expired, opening it fetches the details again; if the catalog has nothing, our LLM's
+  description
+- **This is mine** (green, not in a currency overview): Found keeps only that item, and a "Yours" badge marks it
+
+Older chats may still show item cards (`render.card_view`): drawn as they were, without buttons.
 
 A banknote type is identified by its **Pick number**, a coin type by its **KM number**, and both by the **Numista
 ID (N#)**. A serial number identifies one single note, not the type.
@@ -366,7 +397,7 @@ the question is about, and a kept question.
 |---|---|
 | buttons, text in another script, fixed replies | none |
 | any other message | 1 (analyzer) |
-| search | +1 (identification); Numista: usually 1 request per candidate, details only for an opened card |
+| search | +1 (identification), +1 (notes list) only if a shown item has no name; Numista: usually 1 request, +1 per item whose More details are opened |
 | clarifying question / "what else do you remember?" | +1 |
 | question about the item(s) | +1 to 5 (agent) |
 

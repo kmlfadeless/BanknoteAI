@@ -43,37 +43,33 @@ NO_RESULTS = (
     "different, for example another year or what is shown on the other side?"
 )
 
-RESULTS_INTRO = "I found {count} {kind}s that match. Which one is yours? Tick one or several and press **Choose**:"
+RESULTS_INTRO = "I found {count} {kind}s that match. Open **More details** on any of them to read more:"
+RESULTS_INTRO_ONE = "I found one {kind} that matches. Open **More details** to read more:"
 
 RESULTS_FOOTER = (
-    "You can also stop here: the list is saved in your **Found** list. Not there? Tell me more details and I'll "
-    "search again."
+    "The whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell "
+    "me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search "
+    "again."
 )
 
-CARD_FOOTER = (
-    "Is this your {kind}? Confirm it with the buttons, or tell me what is different and I'll search again. You can "
-    "also ask me anything about it."
+MINE_SAVED = (
+    "Noted: {names}. Your **Found** list now keeps just that. Ask me anything about it, or tell me if it is not "
+    "right after all."
 )
 
-CARD_FOOTER_CHOSEN = (
-    "Saved in your **Found** list. Ask me anything about it, or tell me what is different and I'll search again."
-)
+WHICH_IS_YOURS = "Which one is yours? Press **This is mine** under it, or tell me its number ({numbers})."
 
 EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
-           "AI's estimate. Ask about an item to see its catalog details again.)")
-
-WHICH_ITEM = "Which one do you mean? Please answer with the number:"
+           "AI's estimate. Open **More details** to see an item's catalog details again.)")
 
 FINISH = "Glad I could help! The result is saved in your **Found** list. Start a new chat to search for another one."
-
-CHOOSE_FROM_LIST = "Please choose by number: {numbers}."
 
 ANALYZE_SYSTEM = """You read one message of a customer in a chat that helps to find a banknote or a coin.
 Classify the message and extract details. Current stage: {phase}. Item kind: {kind}.
 Items on screen (number: our identification): {items}
 
-Stages: describe (we collect the description), results (we showed a numbered list), selected (we showed the
-card(s) of the chosen item(s)).
+Stages: describe (we collect the description), results (we showed a numbered list; the customer can read every
+item's details there).
 
 Rules:
 - not_english: the message is not written in English (inscriptions quoted from the item may be in any language).
@@ -88,9 +84,11 @@ Rules:
 - reject: the customer says the result is not their item ("no, that's not it", "none of these"). If they add
   details in the same message, fill criteria_update too. Put the numbers of the rejected items in selected_numbers
   if they name some.
-- select: the customer picks item(s) by number or name; fill selected_numbers with the numbers shown above.
-- question: about the item(s) on screen. Fill selected_numbers with the items it is about (by number, name, year,
-  ...); refers_to_all if it is about all of them (e.g. a comparison).
+- select: the customer says which listed item is THEIRS, the one they were looking for ("number 3 is mine", "it's
+  the 500 one", "yes, that's it"); fill selected_numbers with its number(s) shown above.
+- question: the customer wants to know more about listed item(s) ("tell me more about number 3", "what is the 1995
+  one made of?", "which is older?") without saying it is theirs. Fill selected_numbers with the items it is about
+  (by number, name, year, ...); refers_to_all if it is about all of them (e.g. a comparison).
 - criteria_update: only details from THIS message. place: the country or region in the customer's own words
   (keep uncertainty, e.g. "Soviet or Russian"). Keep each side separately. claimed_side is the side the customer
   named (obverse = front, reverse = back), "unknown" if none; never correct it, the search checks both sides.
@@ -103,13 +101,18 @@ OVERVIEW_SYSTEM = """You are an expert in {kind}s (numismatics). The customer wa
 From what they said and your own knowledge, name the currency: the issuing country, the currency, how catalog titles
 write its name (singular and plural forms, as on the {kind}s' face value, e.g. "Karbovantsiv"), and the years its
 {kind}s were issued (year_to empty if still issued). If they name a country only, take the currency of the period
-they name, or else the current one."""
+they name, or else the current one.
+Also list its {kind}s (notes): every face value and every issue year (one entry per year printed on it), with the
+Pick (banknotes) or KM (coins) number when you know it. Only list what you are sure was issued."""
 
-OVERVIEW_INTRO = "{kinds} of the **{currency}** ({country}, {years}), from the lowest value. Tick any to see details:"
+OVERVIEW_INTRO = (
+    "{kinds} of the **{currency}** ({country}, {years}), from the lowest value. Open **More details** on any of them "
+    "to read more:"
+)
 
 OVERVIEW_FOOTER = (
-    "Is one of them yours? Tick it and press **Choose**, or describe it and I'll look for it. Only the {kinds_lower} "
-    "you choose are saved in your **Found** list."
+    "The whole collection is saved in your **Found** list. Ask me anything about these {kinds_lower}, or describe "
+    "one and I'll look for it."
 )
 
 OVERVIEW_PARTIAL = "Numista has more than {count}: tell me the years you are interested in to see the rest."
@@ -146,6 +149,7 @@ REASON_REJECTED = "The customer said the search result is not their item; ask wh
 QA_SYSTEM = """You answer the customer's questions about the {kind}(s) found in this chat. You know what each listed
 item is from our own identification (tool get_identification) and your general knowledge. The catalog details
 (Numista: mintage, catalog numbers, side descriptions) are shown to the customer on the card, but you cannot see
-them: for exact figures, refer to the card and the Numista link instead of guessing. Say clearly when something is
+them: for exact figures, refer to its **More details** and the Numista link instead of guessing. If it is unclear
+which listed item the question is about, ask which number they mean. Say clearly when something is
 your general knowledge. We only cover items as officially issued, never misprints or printing defects.
 If the customer wants to look for a different item, tell them to start a new chat. Answer briefly, in English."""

@@ -29,9 +29,7 @@ class SearchState(TypedDict, total=False):
     criteria: dict  # SearchCriteria: everything the customer said about the item, over all messages
     period_asked: bool  # the Modern / Old / I don't know question was asked (once per chat)
     period_choice: PeriodChoice | None  # a click on one of those buttons (input of that run only)
-    picked_numbers: list[int] | None  # ticked in the result list and "Choose" clicked (input of that run only)
-    card_answer: int | None  # a click under the card: its number ("this is mine") or 0 ("not this one"); input only
-    card_confirmed: bool  # the customer confirmed the card: its buttons are closed
+    mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     overview: bool  # the current list is a currency overview (all values, not limited to MAX_RESULTS_SHOWN)
     clarification_rounds: int
     identifications: list[dict]  # Identification: the LLM's own idea of the item, from the last search
@@ -39,11 +37,14 @@ class SearchState(TypedDict, total=False):
     last_search: dict  # how the last search ran: places used, our queries and hit counts (developer log)
     results: list[dict]  # ResultRef, in the order shown (number = position + 1)
     results_saved: bool  # the current results are in the results store (app/agent/results.py)
-    selected_item_ids: list[str]  # chosen from the list
+    selected_item_ids: list[str]  # marked "This is mine" (Found keeps only these)
     rejected_item_ids: list[str]  # "that's not it": left out of later searches in this chat
     pending_question: str | None  # asked while it was unclear which chosen item it is about
     analysis: dict | None  # InputAnalysis of the current message (only used within one turn)
     search_failed: bool  # the catalog could not be reached in this turn
+    picture_search: dict  # the Commons queries of the last list, files found, picture checks (developer log)
+    naming: dict  # how the shown items got our own names (developer log)
+    overview_plan: dict | None  # a currency overview: our LLM's CurrencyOverview, country codes and years
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ an hour), and nothing is logged except our own search parameters. Items are kept
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 import threading
@@ -35,6 +36,7 @@ SEARCH_PAGE_SIZE = 50
 # World Coins). Fixed: Numista's list of 3 000+ catalogues takes half a minute to load.
 CATALOGUES = {"banknote": 931, "coin": 3}
 MINTAGE_YEARS_SHOWN = 8
+COMMENTS_LENGTH = 800  # characters of Numista's comments shown under "More details"
 MAX_ISSUERS_PER_SEARCH = 3  # "Soviet or Russian": one search per country, the named ones first
 LISTS_TTL_SECONDS = 60 * 60  # issuer and object type lists: short-term memory only
 # Top-level object types of Numista; resolved by name from /object_types (147 = Coins per the API documentation).
@@ -104,8 +106,14 @@ class NumistaCatalog:
         data = self._get(f"/types/{type_id}", {"lang": "en"})
         if data is None:
             return None
-        issues = self._get(f"/types/{type_id}/issues", {"lang": "en"}) or []
-        return self._to_details(data, issues)
+        # One request: the issues (only for the printed / minted numbers) would cost a second one.
+        return self._to_details(data, [])
+
+    def figures(self, item_id: str) -> str | None:
+        """The issues (printed / minted per year): one request, only when the customer asks for them."""
+        if not item_id.startswith(ID_PREFIX) or not item_id[len(ID_PREFIX):].isdigit():
+            return None
+        return self._mintage(self._get(f"/types/{item_id[len(ID_PREFIX):]}/issues", {"lang": "en"}) or [])
 
     # --- Numista requests --------------------------------------------------------------------------------------
     def _get(self, path: str, params: dict | None = None) -> Any:
@@ -272,8 +280,37 @@ class NumistaCatalog:
             obverse=self._side(data.get("obverse")), reverse=self._side(data.get("reverse")),
             material=(data.get("composition") or {}).get("text"),
             dimensions=", ".join(d for d in (size, weight) if d) or None,
-            image_urls=[p for p in pictures if p], source_url=data.get("url"),
+            image_urls=[p for p in pictures if p], source_url=data.get("url"), more=self._more(data),
         )
+
+    @staticmethod
+    def _more(data: dict) -> list[list[str]]:
+        """The rest of the item, for "More details" on the card (shown only, short-term memory)."""
+        def text(value) -> str:
+            return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", str(value or "")))).strip()
+
+        def names(entries) -> str:
+            return ", ".join(text(e.get("name")) for e in entries or [] if isinstance(e, dict) and e.get("name"))
+
+        size = " × ".join(f"{s}" for s in (data.get("size"), data.get("size2")) if s)
+        demonetized = data.get("demonetization") or {}
+        rows = [
+            ("Type", text(data.get("type"))), ("Series", text(data.get("series"))),
+            ("Issued by", text((data.get("issuing_entity") or {}).get("name"))), ("Ruler", names(data.get("ruler"))),
+            ("Material", text((data.get("composition") or {}).get("text"))),
+            ("Size", f"{size} mm" if size else ""), ("Weight", f"{data['weight']} g" if data.get("weight") else ""),
+            ("Shape", text(data.get("shape"))), ("Technique", text((data.get("technique") or {}).get("text"))),
+            ("Printer" if data.get("printers") else "Mint", names(data.get("printers") or data.get("mints"))),
+        ]
+        for name, side in (("Obverse", data.get("obverse")), ("Reverse", data.get("reverse"))):
+            side = side or {}
+            rows += [(name, text(side.get("description"))), (f"{name} lettering", text(side.get("lettering"))),
+                     (f"{name} lettering (translation)", text(side.get("lettering_translation")))]
+        rows += [("Watermark", text((data.get("watermark") or {}).get("description"))),
+                 ("Demonetized", text(demonetized.get("demonetization_date")) or "yes"
+                  if demonetized.get("is_demonetized") else ""),
+                 ("Comments", text(data.get("comments"))[:COMMENTS_LENGTH])]
+        return [[label, value] for label, value in rows if value]
 
     @staticmethod
     def _side(side: dict | None) -> str:

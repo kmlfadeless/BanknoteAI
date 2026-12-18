@@ -119,41 +119,40 @@ def test_broad_description_gets_clarifying_questions_until_the_limit(chat):
         assert texts(reply)[0].startswith(f"clarification {round_}")
     # Out of rounds: searches with what it has (purple matches one demo banknote -> its card).
     assert "50 Demo Dollars" in texts(chat.say("that's all I know", intent="describe"))[0]
-    assert chat.state()["phase"] == "selected"
+    assert chat.state()["phase"] == "results"
 
 
-def test_exact_single_result_goes_straight_to_the_card(chat):
+def test_an_exact_single_result_is_a_list_of_one_in_found(chat):
     chat.start()
-    card = texts(chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED))[0]
-    assert card.startswith("**20 Demo Dollars (Demo Republic)**") and "- Printed: 2003: 500 000" in card
-    assert "Source: Numista · N#D2" in card
-    assert chat.state()["phase"] == "selected"
+    text = texts(chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED))[0]
+    assert text.startswith(prompts.RESULTS_INTRO_ONE.format(kind="banknote")) and "Printed" not in text
+    assert "Source: Numista · N#D2" in text and chat.state()["phase"] == "results"
     [entry] = chat.store.list_for_user("user-1")
-    assert entry.exact and entry.items[0].numista_id == "N#D2"
+    assert not entry.exact and entry.items[0].numista_id == "N#D2"  # in Found; not yet marked as theirs
 
 
-def test_list_numbers_choice_and_attribution(chat):
+def test_saying_which_ones_are_theirs_narrows_found(chat):
     assert listed(chat).count("Source: Numista · N#D") == 3
-    cards = texts(chat.say("1 and 3", intent="select", selected_numbers=[1, 3]))[0]
-    assert "1. **10 Demo Dollars" in cards and "3. **50 Demo Dollars" in cards
-    assert cards.count("Source: Numista · N#D") == 2
+    reply = texts(chat.say("1 and 3 are mine", intent="select", selected_numbers=[1, 3]))[0]
+    names = "number 1 (Numista · N#D1), number 3 (Numista · N#D3)"
+    assert reply == prompts.MINE_SAVED.format(names=names, kind="banknote") and chat.state()["phase"] == "results"
+    [entry] = chat.store.list_for_user("user-1")
+    assert numistas(entry.items) == ["N#D1", "N#D3"]
 
 
 def test_invalid_number_asks_again(chat):
     listed(chat)
     assert texts(chat.say("number 7", intent="select", selected_numbers=[7])) == [
-        prompts.CHOOSE_FROM_LIST.format(numbers="1, 2, 3")]
+        prompts.WHICH_IS_YOURS.format(numbers="1, 2, 3")]
 
 
-def test_unclear_question_about_several_asks_which_one_then_answers_it(chat):
+def test_a_question_about_a_listed_item_is_answered_without_marking_it(chat):
     listed(chat)
-    chat.say(intent="select", selected_numbers=[1, 3])
-    reply = texts(chat.say("how many were printed?", intent="question"))[0]
-    assert reply.startswith(prompts.WHICH_ITEM) and "\n3. " in reply and "\n2. " not in reply
-    assert texts(chat.say("the third", intent="select", selected_numbers=[3])) == ["qa answer"]
+    assert texts(chat.say("tell me more about number 3", intent="question", selected_numbers=[3])) == ["qa answer"]
     context = chat.qa.contexts[-1]
-    assert context.focus_numbers == (3,) and context.question == "how many were printed?"
-    assert chat.state()["pending_question"] is None
+    assert context.focus_numbers == (3,) and context.numbers == (1, 2, 3) and context.selected_numbers == ()
+    [entry] = chat.store.list_for_user("user-1")
+    assert len(entry.items) == 3 and not entry.exact  # Found unchanged
 
 
 def test_question_naming_one_of_several_or_about_all_is_answered_directly(chat):
@@ -194,7 +193,7 @@ def test_more_details_after_the_card_search_again(chat):
     chat.say(intent="describe", criteria_update=DETAILED)
     reply = chat.say("actually it was 50 and purple", intent="describe",
                      criteria_update={"denomination": "50", "year_from": 2010, "sides": [{"colors": ["purple"]}]})
-    assert "50 Demo Dollars" in texts(reply)[0] and chat.state()["selected_item_ids"] == ["demo-bn-50"]
+    assert "50 Demo Dollars" in texts(reply)[0] and [r["id"] for r in chat.state()["results"]] == ["demo-bn-50"]
 
 
 def test_new_search_and_finish(chat):
@@ -243,27 +242,38 @@ OUR_50 = Identification(
     year_from=2010, pick="P-D3", description="A purple polymer note.", obverse="castle")
 
 
-def test_a_candidate_with_a_number_is_looked_up_exactly_and_shown_directly(chat):
+def test_a_candidate_is_confirmed_by_the_one_country_lookup_and_shown_directly(chat):
     chat.brain.identifications = [OUR_50]
     chat.start()
-    card = texts(chat.say(intent="describe", criteria_update=LIST))[0]
-    assert card.startswith("**50 Demo Dollars (Demo Republic)**") and chat.state()["phase"] == "selected"
+    text = texts(chat.say(intent="describe", criteria_update=LIST))[0]
+    assert "**50 Demo Dollars (Demo Republic)**" in text and chat.state()["phase"] == "results"
     [ref] = chat.state()["results"]
-    assert ref["found_by"] == "catalogue number" and "same Pick number" in ref["reasons"]
-    assert chat.state()["last_search"]["queries"] == [{"catalog": "demo", "number": "P-D3", "hits": 1}]
+    assert ref["found_by"] == "country and years" and "same Pick number" in ref["reasons"]
+    [query] = chat.state()["last_search"]["queries"]
+    assert "number" not in query  # one request: the country's items of the candidate's years, matched locally
     [entry] = chat.store.list_for_user("user-1")
     assert entry.items[0].title == "50 Demo Dollars 2010 (our AI)" and entry.items[0].numista_id == "N#D3"
 
 
-def test_a_wrong_number_is_dropped_and_the_country_lookup_takes_over(chat):
-    # The LLM means the 20 dollars but gives the 50's number: the face value does not confirm it.
+def test_a_wrong_number_costs_no_request_when_the_country_lookup_confirms_the_candidate(chat):
+    # The LLM means the 20 dollars but gives the 50's number: the country lookup finds the 20 by value and years.
     chat.brain.identifications = [OUR_50.model_copy(update={"title": "20 Demo Dollars (our AI)", "denomination": "20",
                                                             "year_from": 2003})]
     chat.start()
     chat.say(intent="describe", criteria_update=LIST)
     [ref] = chat.state()["results"]
     assert ref["id"] == "demo-bn-20" and ref["found_by"] == "country and years"
-    assert [q.get("number") for q in chat.state()["last_search"]["queries"]] == ["P-D3", None]
+    assert [q.get("number") for q in chat.state()["last_search"]["queries"]] == [None]
+
+
+def test_a_candidate_the_country_lookup_misses_is_looked_up_by_its_number(chat):
+    # The LLM's years are wrong (1990): the country's items of those years do not include it; its Pick finds it.
+    chat.brain.identifications = [OUR_50.model_copy(update={"year_from": 1990, "year_to": 1990})]
+    chat.start()
+    chat.say(intent="describe", criteria_update=LIST)
+    [ref] = chat.state()["results"]
+    assert ref["id"] == "demo-bn-50" and ref["found_by"] == "catalogue number"
+    assert [q.get("number") for q in chat.state()["last_search"]["queries"]] == [None, "P-D3"]
 
 
 def test_candidates_of_one_country_share_one_lookup_and_keep_the_llm_order(chat):
@@ -288,10 +298,11 @@ def test_catalog_data_is_never_saved_and_never_sent_to_the_llm(chat):
     listed(chat)
     chat.say(intent="select", selected_numbers=[2, 3])
     chat.say("which one is older?", intent="question", refers_to_all=True)
+    details = [chat.service.details(chat.id, n) for n in (1, 2, 3)]  # "More details" opened
     state = chat.state()
     saved = json.dumps({k: v for k, v in state.items() if k != "messages"}, ensure_ascii=False)
     saved += json.dumps([[str(m.content), m.additional_kwargs] for m in state["messages"]], ensure_ascii=False)
-    shown = json.dumps(chat.service.history(chat.id), ensure_ascii=False)
+    shown = json.dumps([chat.service.history(chat.id), details], ensure_ascii=False)
     to_llm = json.dumps(chat.brain.seen, ensure_ascii=False) + str(chat.qa.contexts)
     to_llm += json.dumps([str(m.content) for p in chat.qa.payloads for m in p["messages"]], ensure_ascii=False)
     for text in CATALOG_ONLY:
@@ -309,16 +320,21 @@ def test_after_the_short_term_memory_expires_only_our_data_is_shown(chat):
     assert "Demo eagle" not in card and "Source: Numista · N#D2" in card and prompts.EXPIRED in card
 
 
-def test_after_expiry_the_card_still_shows_our_llm_description(chat):
+def test_after_expiry_the_list_shows_our_llm_name_and_details_are_fetched_again(chat):
     chat.brain.identifications = [Identification(
         title="20 Demo Dollars 2003 (our AI)", country="Demo Republic", denomination="20", currency="Demo Dollar",
         year_from=2003, pick="P-D2", description="A red note with an eagle (our AI).", obverse="eagle")]
     chat.start()
     chat.say(intent="describe", criteria_update=DETAILED)
     chat.clock.now += 3601
-    card = chat.service.history(chat.id)[-1]["text"]
-    assert "Source: Numista · N#D2" in card and "A red note with an eagle (our AI)." in card
-    assert "Printed" not in card
+    text = chat.service.history(chat.id)[-1]["text"]
+    assert "Source: Numista · N#D2" in text and "20 Demo Dollars 2003 (our AI)" in text and "Printed" not in text
+    details = chat.service.details(chat.id, 1)  # opened after the hour: asked from the catalog again
+    assert "Obverse" in dict(details["more"]) and not details["expired"]
+    chat.catalog.get = lambda item_id: None  # the catalog has nothing: our LLM's description
+    chat.clock.now += 3601
+    details = chat.service.details(chat.id, 1)
+    assert details["about"] == "A red note with an eagle (our AI)." and details["expired"]
 
 
 # --- Results: all kept, Found shows the visible ones --------------------------------------------------------------
@@ -350,7 +366,7 @@ def test_a_new_search_hides_the_earlier_broader_list(chat):
     chat.say("it had an eagle", intent="describe", criteria_update=DETAILED)  # narrower -> one card
     rows = chat.store.of_chat(chat.id)
     assert [r.search_no for r in rows] == [1, 1, 1, 2]
-    assert [r.visible for r in rows] == [False, False, False, True] and rows[-1].chosen
+    assert [r.visible for r in rows] == [False, False, False, True] and not rows[-1].chosen
     [entry] = chat.store.list_for_user("user-1")
     assert numistas(entry.items) == ["N#D2"]
     # The chat still shows the earlier list.
@@ -453,11 +469,12 @@ def test_details_are_fetched_only_for_the_card_that_is_opened(chat, monkeypatch)
                                                             "pick": None, "year_from": None}) for v in ("20", "10")]
     listed(chat)
     assert fetched == []  # the list: summaries from one lookup
-    card = texts(chat.say("number 1", intent="select", selected_numbers=[1]))[0]
-    assert fetched == ["demo-bn-20"] and "Demo eagle, red" in card
+    details = chat.service.details(chat.id, 1)  # "More details" opened: one request
+    assert fetched == ["demo-bn-20"] and "Demo eagle, red" in json.dumps(details["more"])
+    assert chat.service.details(chat.id, 1) == details and fetched == ["demo-bn-20"]  # kept in the memory
 
 
-def test_candidates_outside_the_period_cost_no_request_and_numbers_are_asked_once(chat):
+def test_candidates_outside_the_period_cost_no_request_and_a_confirmed_number_is_not_asked(chat):
     twice = OUR_50.model_copy(update={"title": "50 Demo Dollars again (our AI)"})
     too_old = OUR_50.model_copy(update={"title": "50 Demo Dollars 1950 (our AI)", "pick": "P-D9", "year_from": 1950,
                                     "year_to": 1950})
@@ -465,19 +482,20 @@ def test_candidates_outside_the_period_cost_no_request_and_numbers_are_asked_onc
     chat.start()
     chat.say(intent="describe", criteria_update={**LIST, "era": None, "year_from": 2008, "year_to": 2012})
     queries = chat.state()["last_search"]["queries"]
-    assert [q.get("number") for q in queries if "hits" in q] == ["P-D3"]
+    assert [q.get("number") for q in queries if "hits" in q] == [None]  # one country lookup confirmed both
     assert any(q.get("reason") == "outside the customer's period" for q in queries)
 
 
-def test_an_unconfirmed_top_candidate_gets_the_country_lookup(chat):
-    # The LLM's most likely candidate has a number that finds nothing; the second one is confirmed by its number.
+def test_candidates_with_and_without_a_working_number_share_one_country_lookup(chat):
+    # The LLM's most likely candidate has a number that finds nothing; the country lookup confirms both.
     wrong = OUR_50.model_copy(update={"title": "10 Demo Dollars (our AI)", "denomination": "10", "pick": "P-D77",
                                       "year_from": 2001})
     chat.brain.identifications = [wrong, OUR_50]
     listed(chat)
     results = chat.state()["results"]
     assert [(r["id"], r["found_by"]) for r in results] == [("demo-bn-10", "country and years"),
-                                                           ("demo-bn-50", "catalogue number")]
+                                                           ("demo-bn-50", "country and years")]
+    assert len(chat.state()["last_search"]["queries"]) == 1
 
 
 # --- Era and the result picker -------------------------------------------------------------------------------------
@@ -496,33 +514,35 @@ def test_modern_leaves_out_series_no_longer_issued_and_old_the_recent_ones():
     assert _fits_period(ended_1957, SearchCriteria(era="unknown"), 2026)
 
 
-def test_the_result_list_comes_with_a_picker_and_choosing_needs_no_llm(chat):
+def test_the_list_has_mine_buttons_and_marking_needs_no_llm(chat):
     chat.start()
     reply = chat.say(intent="describe", criteria_update=LIST)
     picker = reply["messages"][-1]["picker"]
-    assert [i["number"] for i in picker["items"]] == [1, 2, 3] and "Choose" in picker["intro"]
-    assert all(i["numista_id"].startswith("N#") for i in picker["items"])
+    assert [i["number"] for i in picker["items"]] == [1, 2, 3] and "More details" in picker["intro"]
+    assert picker["mine_buttons"] and all(i["numista_id"].startswith("N#") for i in picker["items"])
     calls = len(chat.brain.seen)
-    reply = chat.service.choose_results("user-1", chat.id, [2])  # no analysis queued: an LLM call would fail
-    assert len(chat.brain.seen) == calls and chat.state()["phase"] == "selected"
-    assert chat.state()["selected_item_ids"] == ["demo-bn-20"] and "picker" not in reply["messages"][-1]
-    assert chat.chats.messages[chat.id][-2] == ("user", "Chosen: 2")
+    reply = chat.service.mark_mine("user-1", chat.id, 2)  # no analysis queued: an LLM call would fail
+    assert len(chat.brain.seen) == calls and chat.state()["phase"] == "results"
+    assert chat.state()["selected_item_ids"] == ["demo-bn-20"] and texts(reply)[-1].startswith("Noted: number 2")
+    assert reply["mine"] == [2] and chat.service.view(chat.id)["mine"] == [2]
+    assert chat.chats.messages[chat.id][-2] == ("user", "Number 2 is my banknote")
+    assert numistas(chat.store.list_for_user("user-1")[0].items) == ["N#D2"]
+    chat.service.mark_mine("user-1", chat.id, 3)  # changed their mind
+    assert numistas(chat.store.list_for_user("user-1")[0].items) == ["N#D3"]
 
 
-def test_choosing_from_the_list_is_only_possible_while_it_is_open(chat):
-    from app.agent.service import ChatStateError
-
+def test_mine_and_details_only_for_an_item_of_the_open_list(chat):
     chat.start()
     with pytest.raises(ChatStateError):
-        chat.service.choose_results("user-1", chat.id, [1])  # no list yet
-    chat.say(intent="describe", criteria_update=LIST)
-    for bad in ([], [0], ["1"], [True]):
-        with pytest.raises(ChatStateError):
-            chat.service.choose_results("user-1", chat.id, bad)
-    chat.service.choose_results("user-1", chat.id, [1, 3, 3])
-    assert chat.state()["selected_item_ids"] == ["demo-bn-10", "demo-bn-50"]
+        chat.service.mark_mine("user-1", chat.id, 1)  # no list yet
     with pytest.raises(ChatStateError):
-        chat.service.choose_results("user-1", chat.id, [2])  # the card is shown: the list is closed
+        chat.service.details(chat.id, 1)
+    chat.say(intent="describe", criteria_update=LIST)
+    for bad in (0, 7, "1", True, None):
+        with pytest.raises(ChatStateError):
+            chat.service.mark_mine("user-1", chat.id, bad)
+        with pytest.raises(ChatStateError):
+            chat.service.details(chat.id, bad)
 
 
 def test_the_picker_shows_numista_data_only_while_the_memory_has_it(chat):
@@ -544,71 +564,27 @@ def test_llm_years_without_an_end_mean_still_issued():
     assert OUR_50.model_copy(update={"year_from": None, "year_to": None}).years() is None
 
 
-# --- The card: formatted, with "Yes, this is mine" / "No, not this one" --------------------------------------------
-def test_the_card_comes_formatted_with_rows_and_without_an_ai_label(chat):
+# --- "More details" ------------------------------------------------------------------------------------------------
+def test_more_details_come_formatted_without_an_ai_label(chat):
     chat.start()
     reply = chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)
-    [card] = reply["messages"][-1]["card"]["cards"]
-    assert card["title"].startswith("20 Demo Dollars") and card["numista_id"] == "N#D2"
-    rows = dict(card["rows"])
-    assert rows["Country"] == "Demo Republic" and rows["Years"] and "Obverse (front)" in rows
-    assert "AI-generated" not in reply["messages"][-1]["text"] and not card["about"]
-    assert not reply["card_confirmed"] and "Confirm it with the buttons" in reply["messages"][-1]["card"]["footer"]
+    assert "AI-generated" not in reply["messages"][-1]["text"] and "card" not in reply["messages"][-1]
+    details = chat.service.details(chat.id, 1)
+    assert "Obverse" in dict(details["more"]) and details["figures"] is None  # figures asked only on a click
+    assert not details["about"] and not details["expired"]
 
 
-def test_yes_this_is_mine_confirms_without_the_llm_and_closes_the_buttons(chat):
-    from app.agent.service import ChatStateError
-
-    chat.start()
-    chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)  # one item: its card
-    calls = len(chat.brain.seen)
-    reply = chat.service.answer_card("user-1", chat.id, 1)  # no analysis queued: an LLM call would fail
-    assert len(chat.brain.seen) == calls and reply["card_confirmed"] and "Found" in texts(reply)[-1]
-    assert chat.chats.messages[chat.id][-2] == ("user", "Yes, this is my banknote")
-    assert [i.numista_id for i in chat.service.found("user-1")[0].items] == ["N#D2"]
-    assert chat.service.view(chat.id)["card_confirmed"]
-    with pytest.raises(ChatStateError):
-        chat.service.answer_card("user-1", chat.id, 2)
-
-
-def test_no_not_this_one_asks_what_is_different(chat):
+def test_not_this_one_about_a_single_result_leaves_it_out(chat):
     chat.start()
     chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)
-    reply = chat.service.answer_card("user-1", chat.id, 0)
-    assert chat.state()["rejected_item_ids"] == ["demo-bn-20"] and chat.brain.last_reason == prompts.REASON_REJECTED
-    assert chat.chats.messages[chat.id][-2] == ("user", "No, not this one") and not reply["card_confirmed"]
-
-
-def test_card_buttons_only_work_on_a_card(chat):
-    from app.agent.service import ChatStateError
-
-    listed(chat)
-    for bad in (1, -1, "1", True, None):
-        with pytest.raises(ChatStateError):
-            chat.service.answer_card("user-1", chat.id, bad)
+    chat.say("no, not this one", intent="reject")
+    assert chat.state()["rejected_item_ids"] == ["demo-bn-20"] and chat.store.list_for_user("user-1") == []
 
 
 def test_every_reply_carries_the_chat_title(chat):
     chat.start()
     reply = chat.say("Demo Republic dollars", intent="describe", criteria_update=LIST)
     assert reply["chat_title"] == "Demo Republic dollars"
-
-
-def test_items_chosen_from_the_list_are_not_asked_about_again(chat):
-    listed(chat)
-    reply = chat.service.choose_results("user-1", chat.id, [1, 2, 3])
-    view = reply["messages"][-1]["card"]
-    assert reply["card_confirmed"] and len(view["cards"]) == 3  # the choice is the answer: no buttons
-    assert view["footer"].startswith("Saved in your **Found** list") and "Confirm" not in view["footer"]
-    with pytest.raises(ChatStateError):
-        chat.service.answer_card("user-1", chat.id, 1)
-    assert len(chat.service.found("user-1")[0].items) == 3
-
-
-def test_a_single_item_found_after_more_details_is_still_asked_about(chat):
-    listed(chat)  # a list is open; the customer adds details instead of choosing
-    reply = chat.say("red, with an eagle", intent="describe", criteria_update=DETAILED)
-    assert not reply["card_confirmed"] and "Confirm it with the buttons" in reply["messages"][-1]["card"]["footer"]
 
 
 def test_until_1996_browses_the_candidates_years_not_only_1996():
@@ -624,3 +600,22 @@ def test_until_1996_browses_the_candidates_years_not_only_1996():
     assert _years(until, [million, half], 2026) == (1989, 1996)  # within the customer's period
     assert _years(SearchCriteria(), [million, half], 2026) == (1989, 2001)  # no period: the candidates' years
     assert _years(SearchCriteria(year_from=1961, year_to=1961), [OUR_50], 2026) == (1961, 1961)  # outside: theirs
+
+
+def test_printing_figures_are_asked_only_on_a_click_and_once(chat):
+    from app.agent.service import ChatStateError
+
+    asked = []
+    figures = chat.catalog.figures
+    chat.catalog.figures = lambda item_id: asked.append(item_id) or figures(item_id)
+    chat.start()
+    chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED)
+    assert asked == []  # the list does not ask for them
+    first = chat.service.printing_figures(chat.id, 1)
+    assert asked == ["demo-bn-20"] and first["figures"]
+    assert chat.service.printing_figures(chat.id, 1) == first and asked == ["demo-bn-20"]  # kept in memory
+    assert chat.service.details(chat.id, 1)["figures"] == first["figures"]
+    saved = json.dumps({k: v for k, v in chat.state().items() if k != "messages"}, default=str)
+    assert first["figures"] not in saved  # Numista data: never in the saved state
+    with pytest.raises(ChatStateError):
+        chat.service.printing_figures(chat.id, 7)

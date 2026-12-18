@@ -20,7 +20,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, Field
 
-from app.agent.schemas import FoundEntry, FoundItem, ItemKind, ResultRef
+from app.agent.schemas import FoundEntry, FoundItem, ItemKind, Picture, ResultRef
 
 
 class StoredResult(BaseModel):
@@ -39,6 +39,7 @@ class StoredResult(BaseModel):
     title: str | None = None  # from our LLM identification (None: only the N# is known)
     years: str | None = None
     description: str | None = None
+    pictures: list[Picture] = Field(default_factory=list)  # Wikimedia Commons only (never Numista's)
     visible: bool = False
     chosen: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -51,11 +52,11 @@ class StoredResult(BaseModel):
                    item_id=ref.id, numista_id=ref.numista_id, url=ref.url, score=ref.score,
                    side_mismatch=ref.side_mismatch, title=known.title if known else None,
                    years=known.years() if known else None, description=known.description if known else None,
-                   visible=visible)
+                   pictures=ref.pictures, visible=visible)
 
     def found_item(self) -> FoundItem:
         return FoundItem(numista_id=self.numista_id, url=self.url, title=self.title, years=self.years,
-                         description=self.description)
+                         description=self.description, pictures=self.pictures)
 
 
 class ResultsStore(Protocol):
