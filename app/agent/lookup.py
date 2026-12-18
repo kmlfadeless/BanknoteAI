@@ -1,33 +1,36 @@
-"""From our LLM's candidates to catalog items, with as few Numista requests as possible (local code, no LLM).
+"""From the customer's criteria and our model's hypotheses to catalog items: ONE catalog request per turn.
 
-0. Candidates whose years are far from the customer's period are left out (no request).
-1. ONE request per country for all its candidates together: the country's items of the candidates' years (a page of
-   50), matched to the candidates locally (face value, years, country). Usually this is the only request.
-2. A Pick (banknote) or KM (coin) number lookup, one request each, only for a candidate the page did not confirm
-   with its years, and only if the page was full (the country has more items in those years) or the candidate is
-   more likely than everything found so far. The same number is asked once.
-3. Only if neither finds anything (or the LLM named nothing): a search by the customer's description.
+Planning is local and free (no request): every sensible lookup becomes a `Plan`, ranked by how much one request
+is likely to cover:
+1. a catalogue number the CUSTOMER gave, with a known country (direct lookup);
+2. one page of a country's items in the right years, for ALL hypotheses of that country at once (grouped by issuer
+   and compatible years): usually the most informative single request;
+3. a catalogue number our model suggested (a hypothesis: only for a candidate no page covers);
+4. a search by the customer's description.
+Only the first plan is executed (one /types request; metadata lists are separate, cached, and budgeted). The others
+are kept as `deferred` plans: the customer can explicitly ask for "one more search" (exactly one more request).
+There is no automatic second query, per-candidate lookup, base-number retry, second country or pagination.
 
-Every item found for a candidate is confirmed by the local comparison (app/agent/compare.py): same face value,
-country, years. A number that points to something else (the LLM was wrong) is dropped, not shown.
-Numista has no way to fetch several items or several countries in one request, so this is the minimum.
+Items found are summaries. Local code links them to the hypotheses (app/agent/compare.py) and ranks them by
+independent evidence (app/services/evaluation.py).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 
 from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
 from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
+from app.domain.denomination import face_value
 
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
 BY_NUMBER, BY_COUNTRY, BY_DESCRIPTION = "catalogue number", "country and years", "description"
-BROWSE_PAGE = 50  # Numista's page: a full page means the country has more items in those years
+BROWSE_PAGE = 50  # Numista's page size
 
 # (text, year_from, year_to) -> our country codes: the local country finder.
 Resolve = Callable[[str, int | None, int | None], list[str]]
@@ -37,64 +40,123 @@ Resolve = Callable[[str, int | None, int | None], list[str]]
 class Hit:
     item: ItemDetails  # Numista data: short-term memory only
     found_by: str
-    identification: int | None  # index of the candidate it belongs to
+    identification: int | None  # index of the hypothesis it belongs to
 
 
-def find_items(catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
-               criteria: SearchCriteria, resolve: Resolve, trace: list[dict], limit: int = 24) -> list[Hit]:
-    hits: dict[str, Hit] = {}
+@dataclass
+class Plan:
+    """One possible catalog request, in our own data only (our country codes, years, numbers)."""
+
+    method: str  # BY_NUMBER | BY_COUNTRY | BY_DESCRIPTION
+    source: str  # customer | hypothesis | description
+    codes: list[str] = field(default_factory=list)
+    country: str = ""  # the place in words (hypothesis / customer), when no code is known
+    year_from: int | None = None
+    year_to: int | None = None
+    number: str | None = None
+    members: list[int] = field(default_factory=list)  # hypothesis indexes it covers
+
+    def key(self) -> tuple:
+        return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
+                self.year_to, self.number)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: SearchCriteria,
+                  resolve: Resolve, trace: list[dict]) -> list[Plan]:
+    """All sensible single-request lookups, best first, without duplicates. No request is sent."""
+    plans: list[Plan] = []
     open_candidates: list[tuple[int, list[str]]] = []
     for index, candidate in enumerate(candidates[:MAX_CANDIDATES]):
         if not _fits_period(candidate, criteria):
             trace.append({"skipped": candidate.title, "reason": "outside the customer's period"})
             continue
-        open_candidates.append((index, resolve(candidate.country, candidate.year_from, candidate.year_to)
-                                or criteria.countries))
+        codes = resolve(candidate.country, candidate.year_from, candidate.year_to) or criteria.countries
+        codes = [c for c in codes if c not in criteria.excluded_countries]
+        if not codes and criteria.excluded_countries and resolve(candidate.country, None, None):
+            trace.append({"skipped": candidate.title, "reason": "a country the customer ruled out"})
+            continue
+        open_candidates.append((index, codes))
 
-    # 1. One request per country, for all its candidates together; matched locally.
+    # 1. The customer's own catalogue number, with a country.
+    number = catalog_number(criteria.catalog_number)
+    if number and (criteria.countries or open_candidates):
+        codes = criteria.countries or open_candidates[0][1]
+        plans.append(Plan(BY_NUMBER, "customer", codes=list(codes), number=number,
+                          year_from=criteria.year_from, year_to=criteria.year_to))
+
+    # 2. One page per country for all its hypotheses; the country with most hypotheses (then the likeliest) first.
     groups: dict[tuple, list[tuple[int, list[str]]]] = {}
     for index, codes in open_candidates:
         groups.setdefault(_group(candidates[index], codes), []).append((index, codes))
-    full_pages: set[tuple] = set()  # the country has more items in those years than one page shows
-    sure: set[int] = set()  # candidates confirmed with their years (or Pick number), not only the face value
-    for key, members in groups.items():
+    ranked_groups = sorted(groups.values(), key=lambda members: (-len(members), members[0][0]))
+    for members in ranked_groups:
         indexes = [index for index, _ in members]
         year_from, year_to = _years(criteria, [candidates[i] for i in indexes])
-        page = catalog.browse(kind, members[0][1], candidates[indexes[0]].country, year_from, year_to, trace)
-        if len(page) >= BROWSE_PAGE:
-            full_pages.add(key)
-        for item in page:
-            [comparison] = comparator.compare([candidates[i] for i in indexes], [item])
-            if comparison.identification is None:
-                continue
-            index = indexes[comparison.identification]
-            hits.setdefault(item.id, Hit(item, BY_COUNTRY, index))
-            if {"years overlap", "same Pick number", "same KM number"} & set(comparison.reasons):
-                sure.add(index)
+        plans.append(Plan(BY_COUNTRY, "hypothesis", codes=list(members[0][1]), country=candidates[indexes[0]].country,
+                          year_from=year_from, year_to=year_to, members=indexes))
 
-    # 2. Pick / KM numbers: only for candidates the page did not confirm, if the page was cut off (full) or the
-    #    candidate is more likely than everything found so far. The same number is asked once.
-    first_found = min((h.identification for h in hits.values()), default=MAX_CANDIDATES)
-    asked: dict[tuple, list[ItemDetails]] = {}
+    # 3. Our model's numbers: hypotheses, one request each, only as explicit further options.
     for index, codes in open_candidates:
         candidate = candidates[index]
-        number = candidate.pick if kind == "banknote" else candidate.km
-        if index in sure or not catalog_number(number):
-            continue
-        if _group(candidate, codes) not in full_pages and index > first_found:
-            continue
-        key = (tuple(codes), candidate.country.lower() if not codes else "", catalog_number(number))
-        if key not in asked:
-            asked[key] = catalog.find_by_number(kind, codes, candidate.country, number, trace)
-        for item in asked[key]:
-            if _confirms(comparator, candidate, item):
-                hits.setdefault(item.id, Hit(item, BY_NUMBER, index))
+        suggested = catalog_number(candidate.pick if kind == "banknote" else candidate.km)
+        if suggested:
+            plans.append(Plan(BY_NUMBER, "hypothesis", codes=list(codes), country=candidate.country, number=suggested,
+                              year_from=candidate.year_from, year_to=candidate.year_to, members=[index]))
 
-    # 3. Only if nothing was found (or the LLM named nothing): a search by the customer's description.
-    if not hits:
-        for item in catalog.search(kind, criteria, limit, trace):
-            hits.setdefault(item.id, Hit(item, BY_DESCRIPTION, None))
-    return list(hits.values())
+    # 4. The customer's description: the last resort, always possible.
+    plans.append(Plan(BY_DESCRIPTION, "description", codes=list(criteria.countries)))
+
+    unique: dict[tuple, Plan] = {}
+    for plan in plans:
+        unique.setdefault(plan.key(), plan)
+    return list(unique.values())
+
+
+def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
+            criteria: SearchCriteria, trace: list[dict], limit: int = 24) -> list[Hit]:
+    """Exactly one catalog lookup (the catalog adapter sends at most one /types request per call)."""
+    trace.append({"plan": plan.method, "source": plan.source, "countries": plan.codes, "years": [plan.year_from,
+                                                                                               plan.year_to],
+                  **({"number": plan.number} if plan.number else {})})
+    members = [candidates[i] for i in plan.members if i < len(candidates)]
+    if plan.method == BY_DESCRIPTION:
+        return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace)]
+    if plan.method == BY_NUMBER:
+        found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
+        return _linked(found, BY_NUMBER, plan, members, comparator, criteria)
+    page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace)
+    return _linked(page, BY_COUNTRY, plan, members, comparator, criteria)
+
+
+def _linked(items: list[ItemDetails], found_by: str, plan: Plan, members: list[Identification],
+            comparator: Comparator, criteria: SearchCriteria) -> list[Hit]:
+    """Items that agree with one of the plan's hypotheses (local comparison), or with the face value the customer
+    gave. A customer's number lookup keeps everything it returned (ranking decides)."""
+    wanted = face_value(criteria.denomination)
+    hits = []
+    for item in items:
+        link = None
+        if members:
+            [comparison] = comparator.compare(members, [item])
+            if comparison.identification is not None:
+                link = plan.members[comparison.identification]
+        fits_customer = wanted is not None and face_value(item.denomination) == wanted
+        if link is not None or fits_customer or plan.source == "customer":
+            hits.append(Hit(item, found_by, link))
+    return hits
+
+
+def find_items(catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
+               criteria: SearchCriteria, resolve: Resolve, trace: list[dict], limit: int = 24) -> list[Hit]:
+    """Plan, then execute only the best plan (one request). Further plans are in the trace as `deferred`."""
+    plans = plan_searches(kind, candidates, criteria, resolve, trace)
+    if not plans:
+        return []
+    trace.append({"deferred": len(plans) - 1})
+    return execute(plans[0], catalog, comparator, kind, candidates, criteria, trace, limit)
 
 
 def _group(candidate: Identification, codes: list[str]) -> tuple:
@@ -116,16 +178,6 @@ def _fits_period(candidate: Identification, criteria: SearchCriteria, this_year:
     low, high = search_years(criteria.year_from, criteria.year_to, None, this_year)  # one end only: open
     c_low, c_high = candidate.year_from or candidate.year_to, candidate.last_year(this_year)  # no end: still issued
     return c_low <= high + PERIOD_TOLERANCE and c_high >= low - PERIOD_TOLERANCE
-
-
-def _confirms(comparator: Comparator, candidate: Identification, item: ItemDetails) -> bool:
-    return _best(comparator, [candidate], item) is not None
-
-
-def _best(comparator: Comparator, candidates: list[Identification], item: ItemDetails) -> int | None:
-    """The candidate the item agrees with (above the threshold), if any."""
-    [comparison] = comparator.compare(candidates, [item])
-    return comparison.identification
 
 
 def _years(criteria: SearchCriteria, candidates: list[Identification],

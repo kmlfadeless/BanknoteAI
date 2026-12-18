@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 
-from app.agent.compare import face_value
+from app.domain.denomination import face_value
 from app.agent.schemas import ItemDetails
 
 PAGE_SIZE = 50  # Numista's largest page: one request
@@ -23,11 +23,13 @@ def _stems(names: list[str]) -> set[str]:
 
 
 def of_currency(items: list[ItemDetails], names: list[str]) -> list[ItemDetails]:
-    """The items whose title names the currency; all of them if none does (the names did not fit the catalog's)."""
+    """The items whose title names the currency. None if no name fits: never the whole page instead (that would
+    show an unrelated collection); the caller reports "unresolved" and asks."""
     stems = _stems(names)
-    matching = [item for item in items
-                if stems & {w[:STEM_LENGTH] for w in re.findall(r"[^\W\d_]+", f"{item.title} {item.currency}".lower())}]
-    return matching or items
+    if not stems:
+        return []
+    return [item for item in items
+            if stems & {w[:STEM_LENGTH] for w in re.findall(r"[^\W\d_]+", f"{item.title} {item.currency}".lower())}]
 
 
 def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:

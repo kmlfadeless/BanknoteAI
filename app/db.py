@@ -74,6 +74,29 @@ CREATE TABLE IF NOT EXISTS search_results (      -- every result shown in a chat
 );
 CREATE INDEX IF NOT EXISTS search_results_found ON search_results (user_id) WHERE visible;
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS pictures jsonb NOT NULL DEFAULT '[]';
+
+-- Catalog request allowance (app/services/quota.py): aggregate counters only, no catalog content.
+CREATE TABLE IF NOT EXISTS api_quota (
+    provider    text NOT NULL,
+    period      text NOT NULL,                   -- "2026-12"
+    used        integer NOT NULL DEFAULT 0,      -- attempts reserved by this app (sent or not answered)
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (provider, period)
+);
+CREATE TABLE IF NOT EXISTS api_quota_user (
+    provider    text NOT NULL,
+    user_id     text NOT NULL,
+    day         text NOT NULL,                   -- "2026-12-18"
+    used        integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, user_id, day)
+);
+CREATE TABLE IF NOT EXISTS api_quota_family (
+    provider    text NOT NULL,
+    period      text NOT NULL,
+    family      text NOT NULL,                   -- search | metadata | details | figures
+    used        integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, period, family)
+);
 """
 
 

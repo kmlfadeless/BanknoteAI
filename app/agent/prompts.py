@@ -102,8 +102,8 @@ From what they said and your own knowledge, name the currency: the issuing count
 write its name (singular and plural forms, as on the {kind}s' face value, e.g. "Karbovantsiv"), and the years its
 {kind}s were issued (year_to empty if still issued). If they name a country only, take the currency of the period
 they name, or else the current one.
-Also list its {kind}s (notes): every face value and every issue year (one entry per year printed on it), with the
-Pick (banknotes) or KM (coins) number when you know it. Only list what you are sure was issued."""
+Also list its main {kind}s (notes): each face value with the year(s) printed on it (at most 30 entries), with the
+Pick (banknotes) or KM (coins) number only when you are sure. Only list what you are sure was issued."""
 
 OVERVIEW_INTRO = (
     "{kinds} of the **{currency}** ({country}, {years}), from the lowest value. Open **More details** on any of them "
@@ -115,7 +115,31 @@ OVERVIEW_FOOTER = (
     "one and I'll look for it."
 )
 
-OVERVIEW_PARTIAL = "Numista has more than {count}: tell me the years you are interested in to see the rest."
+OVERVIEW_PARTIAL = ("This is one page of the catalog: it has more for these years. Tell me the years you are "
+                    "interested in to see others.")
+
+OVERVIEW_ONE_PAGE = "This is one page of the catalog; there may be more. Tell me a narrower period to see others."
+
+CATALOG_PAUSED = (
+    "Catalog lookups are paused right now (our request allowance is used up or the catalog asked us to slow down). "
+    "I can still help with what I know: ask about the currency or the item, and try a catalog search later."
+)
+
+CATALOG_BUDGET = (
+    "I have used this message's catalog lookup. Press **One more search** to look once more, or tell me more details."
+)
+
+MORE_SEARCH_OFFER = (
+    "Not there? I can do **one more catalog search** with another country or catalogue number I considered: press "
+    "**One more search**."
+)
+
+NO_MORE_SEARCHES = (
+    "I have no other catalog search to try for this description. Tell me more details (country, value, years or "
+    "what is shown) and I'll search again."
+)
+
+RESULTS_WEAK = "None of these fits everything you described: check the details, or tell me what is different."
 
 OVERVIEW_NEED_PLACE = "Which country's currency would you like to see? For example \"the Ukrainian karbovanets\"."
 

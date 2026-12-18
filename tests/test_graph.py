@@ -248,8 +248,9 @@ def test_a_candidate_is_confirmed_by_the_one_country_lookup_and_shown_directly(c
     text = texts(chat.say(intent="describe", criteria_update=LIST))[0]
     assert "**50 Demo Dollars (Demo Republic)**" in text and chat.state()["phase"] == "results"
     [ref] = chat.state()["results"]
-    assert ref["found_by"] == "country and years" and "same Pick number" in ref["reasons"]
-    [query] = chat.state()["last_search"]["queries"]
+    assert ref["found_by"] == "country and years" and ref["confidence"] in ("strong", "tentative")
+    assert "reasons" not in ref and "score" not in ref  # catalog-derived evidence stays in short-term memory
+    [query] = [q for q in chat.state()["last_search"]["queries"] if "hits" in q]
     assert "number" not in query  # one request: the country's items of the candidate's years, matched locally
     [entry] = chat.store.list_for_user("user-1")
     assert entry.items[0].title == "50 Demo Dollars 2010 (our AI)" and entry.items[0].numista_id == "N#D3"
@@ -263,17 +264,22 @@ def test_a_wrong_number_costs_no_request_when_the_country_lookup_confirms_the_ca
     chat.say(intent="describe", criteria_update=LIST)
     [ref] = chat.state()["results"]
     assert ref["id"] == "demo-bn-20" and ref["found_by"] == "country and years"
-    assert [q.get("number") for q in chat.state()["last_search"]["queries"]] == [None]
+    assert [q.get("number") for q in chat.state()["last_search"]["queries"] if "hits" in q] == [None]
 
 
-def test_a_candidate_the_country_lookup_misses_is_looked_up_by_its_number(chat):
-    # The LLM's years are wrong (1990): the country's items of those years do not include it; its Pick finds it.
+def test_a_candidate_the_country_lookup_misses_is_offered_as_one_more_search_by_its_number(chat):
+    # The LLM's years are wrong (1990): the country's items of those years do not include it. No automatic second
+    # request: the customer is offered one more search, which looks it up by its Pick number.
     chat.brain.identifications = [OUR_50.model_copy(update={"year_from": 1990, "year_to": 1990})]
     chat.start()
-    chat.say(intent="describe", criteria_update=LIST)
+    reply = chat.say(intent="describe", criteria_update=LIST)
+    assert prompts.MORE_SEARCH_OFFER in texts(reply)[0] and reply["more_search"]
+    assert [q.get("number") for q in chat.state()["last_search"]["queries"] if "hits" in q] == [None]
+    more = chat.service.more_search("user-1", chat.id)
     [ref] = chat.state()["results"]
     assert ref["id"] == "demo-bn-50" and ref["found_by"] == "catalogue number"
-    assert [q.get("number") for q in chat.state()["last_search"]["queries"]] == [None, "P-D3"]
+    assert [q.get("number") for q in chat.state()["last_search"]["queries"] if "hits" in q] == ["3"]  # normalized
+    assert more["messages"][-1]["picker"]["items"][0]["numista_id"] == "N#D3"
 
 
 def test_candidates_of_one_country_share_one_lookup_and_keep_the_llm_order(chat):
@@ -281,7 +287,7 @@ def test_candidates_of_one_country_share_one_lookup_and_keep_the_llm_order(chat)
                                       "year_from": None}) for v in ("20", "10")]
     chat.brain.identifications = ours
     listed(chat)
-    assert len(chat.state()["last_search"]["queries"]) == 1  # one request for both candidates
+    assert len([q for q in chat.state()["last_search"]["queries"] if "hits" in q]) == 1  # one request for both
     results = chat.state()["results"]
     assert [r["id"] for r in results] == ["demo-bn-20", "demo-bn-10"]  # the LLM's most likely first
     [entry] = chat.store.list_for_user("user-1")
@@ -495,7 +501,7 @@ def test_candidates_with_and_without_a_working_number_share_one_country_lookup(c
     results = chat.state()["results"]
     assert [(r["id"], r["found_by"]) for r in results] == [("demo-bn-10", "country and years"),
                                                            ("demo-bn-50", "country and years")]
-    assert len(chat.state()["last_search"]["queries"]) == 1
+    assert len([q for q in chat.state()["last_search"]["queries"] if "hits" in q]) == 1
 
 
 # --- Era and the result picker -------------------------------------------------------------------------------------
@@ -619,3 +625,16 @@ def test_printing_figures_are_asked_only_on_a_click_and_once(chat):
     assert first["figures"] not in saved  # Numista data: never in the saved state
     with pytest.raises(ChatStateError):
         chat.service.printing_figures(chat.id, 7)
+
+
+def test_every_catalog_call_of_a_turn_runs_inside_that_turns_budget(chat, monkeypatch):
+    from app.agent.catalog import DemoCatalog
+    # The metered transport refuses without a budget: the graph's nodes must see the one ChatService opened.
+    from app.services import budget
+
+    seen = []
+    real = DemoCatalog.search
+    monkeypatch.setattr(DemoCatalog, "search", lambda self, *a, **k: seen.append(budget.current()) or real(self, *a, **k))
+    listed(chat)
+    assert seen and all(b is not None and b.limits.catalog_search == 1 for b in seen)
+    assert budget.current() is None  # closed after the turn

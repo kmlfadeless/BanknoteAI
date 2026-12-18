@@ -31,9 +31,11 @@ def test_the_log_shows_every_turn_and_the_steps_that_ran(chat):
     changes = {s["node"]: s.get("changes", {}) for s in search["steps"]}
     assert changes["analyze_input"]["analysis"]["intent"] == "describe"
     assert changes["merge_criteria"]["criteria"]["place_text"] == "Demo Republic"
-    assert changes["search_catalog"]["last_search"]["queries"] == [{"catalog": "demo", "description search": True, "hits": 3}]
+    queries = changes["search_catalog"]["last_search"]["queries"]
+    assert [q for q in queries if "hits" in q] == [{"catalog": "demo", "description search": True, "hits": 3}]
+    assert queries[0]["plan"] == "description"
     ref = changes["compare_results"]["results"][0]
-    assert {"numista_id", "url", "score", "match_score", "agreement", "reasons"} <= set(ref)
+    assert {"numista_id", "url", "found_by", "confidence"} <= set(ref) and "score" not in ref
     assert search["replies"][0].count("N#D") == 3
     # The results table with visibility, and the thresholds the run used.
     assert [(r["search_no"], r["visible"]) for r in log["results"]] == [(1, False)] * 3 + [(2, True)]

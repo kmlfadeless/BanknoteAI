@@ -3,7 +3,8 @@
 import pytest
 
 from app.agent.catalog import DemoCatalog
-from app.agent.compare import AGREEMENT_THRESHOLD, LocalComparator, catalog_number
+from app.agent.catalog import catalog_number
+from app.agent.compare import AGREEMENT_THRESHOLD, LocalComparator
 from app.agent.schemas import Identification
 
 catalog = DemoCatalog()
@@ -50,10 +51,10 @@ def test_a_different_face_value_is_never_linked():
 @pytest.mark.parametrize("text, value", [
     ("1000000", 1e6), ("1,000,000 Karbovantsiv", 1e6), ("1 000 000 Karbovantsiv", 1e6), ("1.000.000 Mark", 1e6),
     ("1 000 000", 1e6), ("500,000", 5e5), ("10 Trillion Dollars", 1e13), ("10000000000000", 1e13),
-    ("1 Ruble 1961", 1), ("20 Demo Dollars", 20), ("0.5 Dollar", 0.5), ("2,5 Euro", 2.5), ("1/2 Penny", 1),
+    ("1 Ruble 1961", 1), ("20 Demo Dollars", 20), ("0.5 Dollar", 0.5), ("2,5 Euro", 2.5), ("1/2 Penny", 0.5),
     ("5 Million Mark", 5e6), ("Dollar", None), (None, None),
 ])
 def test_face_values_are_read_with_separators_and_number_words(text, value):
-    from app.agent.compare import face_value as _number
+    from app.domain.denomination import face_value as _number
 
     assert _number(text) == value

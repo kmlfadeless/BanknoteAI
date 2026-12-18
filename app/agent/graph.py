@@ -22,7 +22,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
 from app.agent import countries, lookup, overview, pictures, prompts, render
-from app.agent.catalog import Catalog, CatalogError, match_item, numista_url
+from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain
 from app.agent.memory import ShortTermMemory
@@ -38,6 +38,7 @@ from app.agent.schemas import (
     ResultRef,
     SearchCriteria,
 )
+from app.services import evaluation
 from app.agent.state import (
     MAX_CLARIFICATION_ROUNDS,
     MAX_RESULTS_SHOWN,
@@ -105,6 +106,16 @@ def _on_screen(state: SearchState) -> dict[int, ResultRef]:
 def _with_match(fetched: ItemDetails, known: ItemDetails | None) -> ItemDetails:
     """Keep the local match score of the search when the full details are fetched later."""
     return fetched.model_copy(update={"match": known.match}) if known else fetched
+
+
+def unavailable_reply(error: CatalogError) -> str:
+    """Our own message for a catalog that cannot be used now (never the raw exception)."""
+    reason = getattr(error, "reason", "")
+    if reason.startswith("quota_") or reason == "rate_limited":
+        return prompts.CATALOG_PAUSED
+    if reason.startswith("budget_"):
+        return prompts.CATALOG_BUDGET
+    return prompts.SEARCH_FAILED
 
 
 def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
@@ -226,8 +237,17 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {"identifications": [i.model_dump() for i in found]}
 
     def search_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """Numista lookups for our LLM's candidates (app/agent/lookup.py), the description search as the last
-        resort. The data goes to the chat's short-term memory; the state only gets item ids and how they were found."""
+        """ONE catalog lookup per turn (app/agent/lookup.py): the best plan for our model's hypotheses and the
+        customer's criteria; the other plans are kept for an explicit "one more search". The data goes to the
+        chat's short-term memory; the state only gets item ids, how they were found and our plans."""
+        return run_search(state, runtime, cursor=0)
+
+    def search_more(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The customer asked for one more search: the next deferred plan (the turn's budget allows one)."""
+        cursor = state.get("plan_cursor", 0) + 1
+        return run_search(state, runtime, cursor=cursor) | {"more_search": None}
+
+    def run_search(state: SearchState, runtime: Runtime[ChatContext], cursor: int) -> dict:
         criteria = _criteria(state)
         candidates = [Identification(**i) for i in state.get("identifications", [])]
         place_from = "customer"
@@ -242,57 +262,71 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                        "countries": criteria.countries, "related_countries": criteria.related_countries,
                        "regions": criteria.regions, "place_text": criteria.place_text, "era": criteria.era,
                        "queries": trace}
+        if cursor == 0:
+            plans = lookup.plan_searches(state["item_kind"], candidates, criteria, country_codes, trace)
+        else:
+            plans = [lookup.Plan(**p) for p in state.get("search_plans", [])]
+        if cursor >= len(plans):
+            return {"search_failed": False, "catalog_hits": [], "plan_cursor": cursor,
+                    "last_search": last_search | {"requests": 0, "plans": len(plans), "no_plan_left": True}}
         try:
-            hits = lookup.find_items(deps.catalog, deps.comparator, state["item_kind"], candidates, criteria,
-                                     country_codes, trace, SEARCH_LIMIT)
+            hits = lookup.execute(plans[cursor], deps.catalog, deps.comparator, state["item_kind"], candidates,
+                                  criteria, trace, SEARCH_LIMIT)
         except CatalogError as error:
-            return {"search_failed": True, "last_search": last_search | {"error": type(error).__name__}}
+            return {"search_failed": True, "search_error": unavailable_reply(error), "plan_cursor": cursor,
+                    "search_plans": [p.to_dict() for p in plans],
+                    "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
         rejected = set(state.get("rejected_item_ids", []))
-        kept = [h for h in hits if h.item.id not in rejected]
+        excluded = set(criteria.excluded_countries)
+        kept = [h for h in hits if h.item.id not in rejected
+                and countries.identify_issuer(h.item.country) not in excluded]
         deps.memory.put(runtime.context.chat_id, [h.item for h in kept])
         found_by: dict[str, int] = {}
         for hit in kept:
             found_by[hit.found_by] = found_by.get(hit.found_by, 0) + 1
         return {"catalog_hits": [{"id": h.item.id, "found_by": h.found_by, "identification": h.identification}
                                  for h in kept],
-                "last_search": last_search | {"requests": len([q for q in trace if "hits" in q]),
-                                              "found_by": found_by, "left_out_as_rejected": len(hits) - len(kept)}}
+                "search_plans": [p.to_dict() for p in plans], "plan_cursor": cursor, "search_error": None,
+                "last_search": last_search | {"requests": len([q for q in trace if "hits" in q]), "plans": len(plans),
+                                              "plan": cursor, "found_by": found_by,
+                                              "left_out": len(hits) - len(kept)}}
 
     def compare_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """Local confirmation and ranking (no LLM call). An item found for a candidate is compared with that
-        candidate; one found by the description with all of them. Order: the LLM's most likely candidate first,
-        then the stronger agreement and the closer match with the customer's description."""
+        """Local ranking by independent evidence (no LLM call, app/services/evaluation.py): the customer's criteria
+        first, our model's hypotheses only on what the customer did not state, the model's order as a tie-breaker.
+        The evidence stays with the record in short-term memory; the state gets the coarse confidence only."""
         candidates = [Identification(**i) for i in state.get("identifications", [])]
-        criteria = _criteria(state)
-        ranked = []
-        for hit in state.get("catalog_hits", []):
-            item = deps.memory.get(runtime.context.chat_id, hit["id"])
+        criteria, chat_id = _criteria(state), runtime.context.chat_id
+        entries, links, found = [], {}, {}
+        for position, hit in enumerate(state.get("catalog_hits", [])):
+            item = deps.memory.get(chat_id, hit["id"])
             if item is None:
                 continue
-            item = item.model_copy(update={"match": match_item(item, criteria)})
             index = hit["identification"]
             pool = [candidates[index]] if index is not None and index < len(candidates) else candidates
             [comparison] = deps.comparator.compare(pool, [item]) if pool else [None]
             linked = None
             if comparison is not None and comparison.identification is not None:
                 linked = index if index is not None else comparison.identification
-            score = comparison.rank_score(item.match.score) if comparison else item.match.score
-            ranked.append((linked if linked is not None else len(candidates), -score, item, comparison, linked,
-                           hit["found_by"]))
-        ranked.sort(key=lambda r: (r[0], r[1]))
+            links[item.id], found[item.id] = linked, hit["found_by"]
+            prior = linked if linked is not None else len(candidates) + position
+            entries.append((item, linked, prior))
+        ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"])
+        items = {item.id: item for item, _, _ in entries}
+        revision = state.get("result_revision", 0) + 1
         refs = []
-        for number, (_, negative_score, item, comparison, linked, found_by) in enumerate(ranked[:SEARCH_LIMIT], 1):
+        for number, r in enumerate(ranked[:SEARCH_LIMIT], 1):
+            item = items[r.item_id]
+            deps.memory.put(chat_id, [item.model_copy(update={"match": evaluation.match_info(r)})])
             numista_id = item.catalog_ids.numista or item.id
+            linked = links[item.id]
             refs.append(ResultRef(
                 id=item.id, number=number, kind=item.kind, numista_id=numista_id,
-                url=numista_url(numista_id, item.kind), score=-negative_score,
-                side_mismatch=item.match.side_mismatch,
+                url=numista_url(numista_id, item.kind),
                 identification=candidates[linked] if linked is not None else None,
-                match_score=item.match.score, agreement=comparison.agreement if comparison else 0.0,
-                reasons=comparison.reasons if comparison else [], matched_sides=list(item.match.matched_sides),
-                found_by=found_by,
-            ))
-        return {"results": [r.model_dump() for r in refs], "results_saved": False, "overview": False}
+                found_by=found[item.id], confidence=r.confidence, revision=revision))
+        return {"results": [r.model_dump() for r in refs], "results_saved": False, "overview": False,
+                "search_outcome": outcome, "result_revision": revision}
 
     def name_items(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """Every shown item gets a name of our own (saved in Found instead of Numista's title): an item the LLM
@@ -376,7 +410,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         try:
             items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
         except CatalogError as error:
-            return {"search_failed": True, "last_search": last_search | {"error": type(error).__name__}}
+            return {"search_failed": True, "search_error": unavailable_reply(error),
+                    "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
         names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
                  *([criteria.currency] if criteria.currency else [])]
         rejected = set(state.get("rejected_item_ids", []))
@@ -386,12 +421,15 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return {"search_failed": False, "last_search": last_search, "catalog_hits": []}
         deps.memory.put(runtime.context.chat_id, kept)
         refs = []
+        revision = state.get("result_revision", 0) + 1
         for number, item in enumerate(kept, 1):
             numista_id = item.catalog_ids.numista or item.id
             refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
-                                  url=numista_url(numista_id, item.kind), found_by="currency overview"))
+                                  url=numista_url(numista_id, item.kind), found_by="currency overview",
+                                  revision=revision))
         return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
-                "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True}
+                "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True,
+                "result_revision": revision}
 
     def report_no_overview(state: SearchState) -> dict:
         return _say(prompts.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
@@ -409,25 +447,43 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             currency=(info.currency if info else _criteria(state).currency) or "currency",
             country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to))
         footer = prompts.OVERVIEW_FOOTER.format(kinds_lower=f"{kind}s")
-        if state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE:
-            footer += " " + prompts.OVERVIEW_PARTIAL.format(count=state["last_search"]["found"])
-        message = render.results_message(refs, kind, intro, footer, mine_buttons=False)
-        return {"messages": [message], "phase": "results",
+        # Honest coverage: one page. "More" only when the catalog's own total says so; otherwise unknown.
+        coverage = next((q.get("coverage") for q in state.get("last_search", {}).get("queries", []) if "hits" in q),
+                        "unknown")
+        if coverage == "partial":
+            footer += " " + prompts.OVERVIEW_PARTIAL
+        elif coverage == "unknown" and state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE:
+            footer += " " + prompts.OVERVIEW_ONE_PAGE
+        message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
+                                         revision=state.get("result_revision", 0))
+        return {"messages": [message], "phase": "results", "published_revision": state.get("result_revision", 0),
                 "results_saved": True, "selected_item_ids": [], "identifications": [], "catalog_hits": []}
 
     def report_search_error(state: SearchState) -> dict:
-        return _say(prompts.SEARCH_FAILED)
+        return _say(state.get("search_error") or prompts.SEARCH_FAILED)
 
     def report_no_results(state: SearchState) -> dict:
-        return {**_say(prompts.NO_RESULTS.format(kind=state["item_kind"])), "phase": "describe"}
+        if state.get("last_search", {}).get("no_plan_left"):
+            return _say(prompts.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
+        text = prompts.NO_RESULTS.format(kind=state["item_kind"])
+        if more_plans(state):
+            text += "\n\n" + prompts.MORE_SEARCH_OFFER
+        return {**_say(text), "phase": "describe" if state.get("phase") not in AFTER_RESULTS else state["phase"]}
 
     def present_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The list: every item with its details folded ("More details", fetched when opened). The whole list is
         the answer and goes to Found; "This is mine" (a button or a message) narrows Found to that item."""
         refs = list(shown(state).values())
         save_results(state, runtime, refs)
-        return {"messages": [render.results_message(refs, state["item_kind"])], "phase": "results",
-                "selected_item_ids": [], "results_saved": True}
+        footer = prompts.RESULTS_FOOTER
+        if state.get("search_outcome") == "weak":
+            footer = prompts.RESULTS_WEAK + "\n\n" + footer
+        if more_plans(state):
+            footer += "\n\n" + prompts.MORE_SEARCH_OFFER
+        message = render.results_message(refs, state["item_kind"], footer=footer,
+                                         revision=state.get("result_revision", 0), more_search=more_plans(state))
+        return {"messages": [message], "phase": "results", "selected_item_ids": [], "results_saved": True,
+                "published_revision": state.get("result_revision", 0)}
 
     def mark_mine(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """"This is mine": a button (program logic, no LLM) or a message ("number 3 is mine"). Found keeps only
@@ -470,6 +526,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def finish(state: SearchState) -> dict:
         return _say(prompts.FINISH)
 
+    def more_plans(state: SearchState) -> bool:
+        return state.get("plan_cursor", 0) + 1 < len(state.get("search_plans", []))
+
     # --- Routing ---------------------------------------------------------------------------------------------
     def route_start(state: SearchState) -> str:
         """No input yet: greet and offer the buttons. A button click: program logic. Text: checked, then the LLM.
@@ -484,6 +543,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "set_period"
         if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
             return "mark_mine"  # the "This is mine" button
+        if state.get("more_search"):
+            return "search_more"  # the "one more search" button: exactly one more lookup
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
 
     def route_after_analysis(state: SearchState) -> str:
@@ -553,8 +614,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                reply_off_topic, ask_clarification,
                ask_more_details, report_search_error, report_no_results, present_results, mark_mine,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
-    steps = (set_item_kind, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results, identify_item,
-             search_catalog, compare_results, name_items, find_pictures, name_currency, browse_currency)
+    steps = (set_item_kind, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results,
+             identify_item, search_catalog, search_more, compare_results, name_items, find_pictures, name_currency,
+             browse_currency)
     for node in (*steps, *replies):
         graph.add_node(node.__name__, node)
 
@@ -562,7 +624,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                       "mark_mine", "answer_question", "suggest_new_chat", "finish"]
     graph.add_conditional_edges(
         START, route_start,
-        ["ask_item_kind", "set_item_kind", "set_method", "set_period", "mark_mine", "analyze_input", "reply_not_english"])
+        ["ask_item_kind", "set_item_kind", "set_method", "set_period", "mark_mine", "search_more", "analyze_input",
+         "reply_not_english"])
     graph.add_edge("set_item_kind", "ask_method")
     graph.add_edge("set_method", "ask_description")
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
@@ -572,8 +635,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                                                       "ask_clarification"])
     graph.add_conditional_edges("set_period", route_after_period, ["ask_years", "identify_item", "ask_clarification"])
     graph.add_edge("identify_item", "search_catalog")
-    graph.add_conditional_edges("search_catalog", route_after_search,
-                                ["report_search_error", "report_no_results", "compare_results"])
+    for search_node in ("search_catalog", "search_more"):
+        graph.add_conditional_edges(search_node, route_after_search,
+                                    ["report_search_error", "report_no_results", "compare_results"])
     graph.add_conditional_edges("compare_results", route_after_compare, ["ask_clarification", "name_items"])
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
     graph.add_edge("name_items", "find_pictures")

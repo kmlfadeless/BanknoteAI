@@ -164,8 +164,21 @@ def mark_mine(chat_id):
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
-    number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
-    return _run(lambda: service.mark_mine(session["user"]["id"], chat_id, number))
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.mark_mine(session["user"]["id"], chat_id, body.get("number"), body.get("revision")))
+
+
+@bp.route("/api/chat/<chat_id>/more", methods=["POST"])
+@login_required
+def more_search(chat_id):
+    """"One more search" under a list ({"revision": 3}): exactly one more catalog request."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.more_search(session["user"]["id"], chat_id, body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/details", methods=["POST"])
@@ -178,7 +191,7 @@ def item_details(chat_id):
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
     number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
-    return _run(lambda: service.details(chat_id, number))
+    return _run(lambda: service.details(chat_id, number, session["user"]["id"]))
 
 
 @bp.route("/api/chat/<chat_id>/progress")
@@ -201,7 +214,7 @@ def printing_figures(chat_id):
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
     number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
-    return _run(lambda: service.printing_figures(chat_id, number))
+    return _run(lambda: service.printing_figures(chat_id, number, session["user"]["id"]))
 
 
 def _json_field(name: str) -> str:

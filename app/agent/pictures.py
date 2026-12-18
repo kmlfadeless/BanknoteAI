@@ -24,7 +24,7 @@ import requests
 
 from app.agent import countries
 from app.agent.catalog import base_number, catalog_number
-from app.agent.compare import MULTIPLIERS, face_value
+from app.domain.denomination import MULTIPLIERS, face_value
 from app.agent.schemas import CurrencyOverview, Identification, ItemDetails, ItemKind, Picture, SearchCriteria
 
 log = logging.getLogger(__name__)

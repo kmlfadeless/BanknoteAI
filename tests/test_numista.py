@@ -5,6 +5,9 @@ import pytest
 from app.agent.catalog import CatalogError
 from app.agent.numista import NumistaCatalog
 from app.agent.schemas import SearchCriteria, SideDescription
+from app.services import budget
+from app.services.budget import BudgetLimits, NoActiveBudget, TurnBudget
+from app.services.quota import InMemoryQuota, QuotaPolicy
 
 TYPE_420 = {
     "id": 420, "url": "https://en.numista.com/420", "title": "5 Cents - Victoria",
@@ -45,9 +48,11 @@ class FakeSession:
     def __init__(self, search_results=None):
         self.headers = {}
         self.calls = []
+        self.redirects = []
         self.search_results = search_results if search_results is not None else [[hit(TYPE_420), hit(TYPE_419)]]
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, allow_redirects=True):
+        self.redirects.append(allow_redirects)
         path = url.removeprefix("https://api.numista.com/v3")
         self.calls.append((path, dict(params or {})))
         if path == "/object_types":
@@ -69,38 +74,57 @@ class FakeSession:
         return FakeResponse(404, {"error_message": "not found"})
 
 
-def catalog(session):
-    return NumistaCatalog("test-key", session=session)
+def catalog(session, quota=None):
+    return NumistaCatalog("test-key", session=session, quota=quota)
 
 
-def test_description_search_uses_issuer_years_and_kind_and_fetches_no_details():
+@pytest.fixture(autouse=True)
+def turn():
+    """Every catalog call needs an open turn budget; this one is generous (the budget tests open their own)."""
+    limits = BudgetLimits(catalog_search=20, catalog_metadata=20, catalog_details=20, catalog_figures=20)
+    with budget.opened(TurnBudget(limits)) as opened:
+        yield opened
+
+
+def test_description_search_is_one_request_by_issuer_and_years_and_fetches_no_details():
     session = FakeSession()
     criteria = SearchCriteria(countries=["ca"], denomination="5", currency="Cents", year_from=1858, year_to=1901,
                               sides=[SideDescription(claimed_side="reverse", features=["laurel wreath"])])
     results = catalog(session).search("coin", criteria, limit=5, trace=[])
-    params = next(p for path, p in session.calls if path == "/types")
+    [params] = [p for path, p in session.calls if path == "/types"]
     assert params["issuer"] == "canada" and params["date"] == "1858-1901" and params["object_type"] == 147
-    assert params["q"] == "5 Cents"
-    assert results[0].id == "numista-420"
+    assert "q" not in params  # a known issuer: its page for the years, ranked locally (no narrow text first)
+    assert results[0].id == "numista-420" and results[0].record == "summary"
+    assert results[0].denomination == "5" and not results[0].obverse  # summary: face value from the title only
     assert not [path for path, _ in session.calls if path.startswith("/types/")]  # details only for a card
     assert session.headers["Numista-API-Key"] == "test-key"
 
 
-def test_number_lookup_is_one_request_with_catalogue_number_and_issuer():
+def test_without_a_known_issuer_the_description_is_the_text_query():
+    session = FakeSession(search_results=[[hit(TYPE_420)]])
+    catalog(session).search("coin", SearchCriteria(denomination="5", currency="Cents"), limit=5)
+    [params] = [p for path, p in session.calls if path == "/types"]
+    assert params["q"] == "5 Cents" and "issuer" not in params
+
+
+def test_number_lookup_is_one_request_and_never_copies_the_number_onto_the_hit():
     session = FakeSession(search_results=[[hit(TYPE_420)]])
     trace = []
     [item] = catalog(session).find_by_number("coin", ["ca"], "Canada", "KM#2", trace)
     params = [p for path, p in session.calls if path == "/types"]
     assert params == [{"lang": "en", "count": 50, "object_type": 147, "catalogue": 3, "issuer": "canada", "number": "2"}]
-    assert item.id == "numista-420" and item.catalog_ids.krause == "KM#2" and not item.short_description
-    assert trace == [{"query": {k: v for k, v in params[0].items() if k != "lang"}, "hits": 1}]
+    assert item.id == "numista-420" and not item.short_description
+    assert item.catalog_ids.krause is None and item.requested_number == "2"  # asked, not verified
+    # The trace: our parameters (our country code), never Numista's issuer code or object type id.
+    assert trace == [{"query": {"number": "2", "count": 50, "countries": ["ca"]}, "hits": 1, "coverage": "complete",
+                      "total": 1}]
 
 
-def test_number_variant_retries_without_the_letter():
+def test_a_number_variant_is_looked_up_exactly_once():
     session = FakeSession(search_results=[[], [hit(TYPE_420)]])
-    catalog(session).find_by_number("banknote", ["ca"], "Canada", "P-222a", [])
+    assert catalog(session).find_by_number("banknote", ["ca"], "Canada", "P-222a", []) == []
     numbers = [(p["catalogue"], p["number"]) for path, p in session.calls if path == "/types"]
-    assert numbers == [(931, "222a"), (931, "222")]
+    assert numbers == [(931, "222a")]  # no hidden retry with "222": that is another note
 
 
 def test_browse_is_one_request_per_country_and_needs_a_country():
@@ -109,37 +133,34 @@ def test_browse_is_one_request_per_country_and_needs_a_country():
     [params] = [p for path, p in session.calls if path == "/types"]
     assert params["issuer"] == "canada" and params["date"] == "1858-1910" and "q" not in params
     assert [i.id for i in items] == ["numista-420", "numista-419"]
-    assert catalog(FakeSession()).browse("coin", [], "", None, None, []) == []
+    empty = FakeSession()
+    assert catalog(empty).browse("coin", [], "", None, None, []) == [] and empty.calls == []
 
 
-def test_text_too_narrow_retries_with_issuer_only():
+def test_a_search_sends_one_request_even_when_nothing_is_found():
     session = FakeSession(search_results=[[], [hit(TYPE_420)]])
-    results = catalog(session).search("coin", SearchCriteria(countries=["ca"], denomination="7 Shillings"), limit=5)
-    searches = [p for path, p in session.calls if path == "/types"]
-    assert "q" in searches[0] and "q" not in searches[1]
-    assert [r.id for r in results] == ["numista-420"]
+    assert catalog(session).search("coin", SearchCriteria(countries=["ca"], denomination="7 Shillings"), limit=5) == []
+    assert len([p for path, p in session.calls if path == "/types"]) == 1
 
 
 def test_details_card_fields_and_no_cache():
     session = FakeSession()
     numista = catalog(session)
     item = numista.get("numista-420")
-    assert item.kind == "coin" and item.country == "Canada" and item.years == "1858-1901"
+    assert item.kind == "coin" and item.country == "Canada" and item.years == "1858-1901" and item.record == "full"
     assert item.catalog_ids.numista == "N#420" and item.catalog_ids.krause == "KM#2"
     assert item.catalog_ids.others == ["Schön 2"]
     assert item.mintage is None  # the issues (printed / minted numbers) would be a second request: not asked
     assert [path for path, _ in session.calls] == ["/types/420"]  # the card: one request
     assert "VICTORIA DEI GRATIA REGINA. CANADA" in item.obverse
     assert item.currency == "Canadian dollar" and item.dimensions == "15.494 mm, 1.167 g"
-    numista.get("numista-420")
-    assert len(session.calls) == 2  # no cache here (Numista's terms): reuse is the chat's short-term memory
 
 
 def test_issuers_are_matched_to_our_countries_locally_and_kept_short_term():
     session = FakeSession(search_results=[[hit(TYPE_420)], [hit(TYPE_420)]])
     numista = catalog(session)
     numista.search("coin", SearchCriteria(countries=["ca"]), limit=5)
-    numista.search("coin", SearchCriteria(countries=["ca"]), limit=5)
+    numista.search("coin", SearchCriteria(countries=["ca"], year_from=1900), limit=5)
     assert [path for path, _ in session.calls].count("/issuers") == 1
 
 
@@ -151,17 +172,105 @@ def test_region_without_country_filters_issuers_locally():
     assert [r.id for r in found] == ["numista-420"]
 
 
+def test_the_issuer_is_chosen_by_the_search_period():
+    # Two Numista issuers for one country: the search period picks the one whose years overlap it.
+    issuers = {"de": [{"code": "old-issuer", "level": 1, "years": (1871, 1948), "named": True},
+                      {"code": "new-issuer", "level": 1, "years": (1990, None), "named": True}]}
+    assert NumistaCatalog._issuer_of("de", issuers, {}, 1995, 2000) == "new-issuer"
+    assert NumistaCatalog._issuer_of("de", issuers, {}, 1923, 1923) == "old-issuer"
+
+
 def test_unknown_ids_and_errors():
     numista = catalog(FakeSession())
     assert numista.get("numista-999") is None
     assert numista.get("demo-bn-10") is None
 
     class QuotaSession(FakeSession):
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, allow_redirects=True):
+            self.calls.append(url)
             return FakeResponse(429, {"error_message": "quota"})
 
-    with pytest.raises(CatalogError, match="quota"):
-        catalog(QuotaSession()).get("numista-420")
+    session = QuotaSession()
+    numista = catalog(session)
+    with pytest.raises(CatalogError) as error:
+        numista.get("numista-420")
+    assert error.value.reason == "rate_limited"
+    with pytest.raises(CatalogError):  # paused after a 429: nothing more is sent
+        numista.get("numista-419")
+    assert len(session.calls) == 1
+
+
+# --- The metered transport: budgets, quota, no retries ---------------------------------------------------------
+def test_no_request_without_an_open_turn_budget():
+    session = FakeSession()
+    numista = catalog(session)
+    with budget.opened(None):
+        with pytest.raises(NoActiveBudget):
+            numista.get("numista-420")
+    assert session.calls == []
+
+
+def test_one_search_per_turn_and_details_need_their_own_budget():
+    session = FakeSession(search_results=[[hit(TYPE_420)], [hit(TYPE_419)]])
+    numista = catalog(session)
+    with budget.opened(TurnBudget(BudgetLimits())):
+        numista.browse("coin", ["ca"], "Canada", 1858, 1910, [])
+        with pytest.raises(CatalogError) as error:  # a second search in the same turn
+            numista.browse("coin", ["ca"], "Canada", 1900, 1910, [])
+        assert error.value.reason == "budget_catalog_search"
+        with pytest.raises(CatalogError):  # details are not part of a search turn
+            numista.get("numista-420")
+    assert [path for path, _ in session.calls].count("/types") == 1
+    with budget.opened(TurnBudget(BudgetLimits().for_details())):
+        assert numista.get("numista-420").id == "numista-420"
+
+
+def test_identical_requests_in_one_turn_are_sent_once():
+    session = FakeSession()
+    numista = catalog(session)
+    assert numista.get("numista-420").id == numista.get("numista-420").id
+    assert [path for path, _ in session.calls] == ["/types/420"]
+
+
+def test_the_quota_refuses_before_anything_is_sent():
+    session = FakeSession()
+    quota = InMemoryQuota(QuotaPolicy(monthly_limit=101, safety_reserve=100, user_daily_limit=40))
+    numista = catalog(session, quota)
+    numista.get("numista-420")
+    with pytest.raises(CatalogError) as error:
+        numista.get("numista-419")
+    assert error.value.reason == "quota_monthly" and [p for p, _ in session.calls] == ["/types/420"]
+
+
+def test_the_usage_offset_counts_requests_used_elsewhere():
+    from app.services.quota import period_of
+    from datetime import UTC, datetime
+
+    period = period_of(datetime.now(UTC))
+    policy = QuotaPolicy.from_settings("2000", "100", "40", f"{period}:1900")
+    assert policy.usable(period) == 0
+    with pytest.raises(ValueError):
+        QuotaPolicy.from_settings("2000", "100", "40", "300")
+
+
+def test_timeouts_and_errors_are_not_retried():
+    import requests
+
+    class Broken(FakeSession):
+        def get(self, url, params=None, timeout=None, allow_redirects=True):
+            self.calls.append(url)
+            raise requests.Timeout("slow")
+
+    session = Broken()
+    with pytest.raises(CatalogError) as error:
+        catalog(session).get("numista-420")
+    assert error.value.reason == "timeout" and len(session.calls) == 1
+
+
+def test_redirects_are_never_followed():
+    session = FakeSession()
+    catalog(session).get("numista-420")
+    assert session.redirects == [False]
 
 
 def test_several_printings_in_one_year_are_added_up():
