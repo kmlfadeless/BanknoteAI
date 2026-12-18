@@ -32,7 +32,9 @@ flowchart TD
     analyze --> route{route by phase<br/>and turn intent}
     route -->|off topic| offtopic[reply_off_topic]
     route -->|describe / refine / correct / relax /<br/>change mode; any text while describing| merge[merge_criteria<br/><i>local place and period readers, then<br/>dialogue.apply_turn: objective, statuses, themes;<br/>dialogue.decide: the next step</i>]
-    route -->|not the right one| reject[reject_results] -->|details| merge
+    route -->|not the right one<br/>(named items, or the whole list)| reject[reject_results] -->|details| merge
+    route -->|select / question / compare / more<br/>that also state details| note[note_details<br/><i>details applied first,<br/>then the message's own intent</i>]
+    note -->|more, with a material change| decision
     reject -->|no details| askmore[ask_more_details]
     route -->|show more results| considered[show_considered<br/><i>rest of the same page, no request</i>]
     route -->|show more, page used up| more
@@ -88,12 +90,18 @@ last and never changes the mode or drops a theme.
 **One structured reading per message.** The analyzer (one LLM call) gets the message, the recent history, what we
 know so far (the objective and the criteria, our own data) and the fields our last question asked about, and returns
 a typed `InputAnalysis`: new or corrected values, `place` (the issuer only), `bought_in`, `not_place`,
-`unknown_fields`, `unrestricted_fields`, `removed_features`, `excluded_features`, `answers_last_question`, the period
-as years or an era, and the proposed mode. It reports only what the message changes: anything it leaves out stays.
-Local code (`merge_criteria`, `dialogue.apply_turn`) validates and applies it:
+`unknown_fields`, `unrestricted_fields`, `uncertain_fields`, `preferred_fields`, `removed_features`,
+`excluded_features`, `answers_last_question`, `category` (a special kind of item, never a place), the period as years
+or an era, and the proposed mode. It reports only what the message changes: anything it leaves out stays. A message
+that selects, asks, compares or asks for more AND states details keeps them (`note_details`), without reading a
+place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) validates and applies it:
 - countries come from the local country finder on the analyzer's `place` (a misspelling corrected locally); when the
   reading names no place, no purchase place and no exclusion, the finder also reads the customer's own words;
-- years are checked (impossible years dropped, a reversed range turned round); a new period replaces the old one;
+- the customer's place wording is kept next to the codes (`place_words`: historical context for our model); a region
+  that contains the named issuer restricts it instead of replacing it;
+- every structured answer is read leniently (schemas.py): a face value given as a number (0.5, 0) is a value, years
+  are checked (impossible years dropped, a reversed range turned round), unknown field names are left out; a new
+  period replaces the old one, a corrected amount without a unit keeps the earlier unit;
 - safeguards: the commonest bare replies ("any", "I don't know", exact whole message) answer the last question even
   when the analyzer misreads them, and a short answer (at most four words) never removes a theme, never relaxes a
   field we did not ask about that has a value, and never switches the mode.
@@ -103,7 +111,10 @@ periods were removed, because they competed with the analyzer and needed special
 Each field (country, denomination, period, theme, colors, currency, catalog number, material) has a status:
 unspecified, unknown, unrestricted ("any"), required, preferred, excluded or uncertain ("probably Russian"). A new
 value replaces an earlier status ("Actually Belarusian"); "forget the cow" removes a theme; "but not electric trains"
-excludes one (directional matching: "electric trains" is not "trains"). The questions asked are recorded, so the
+excludes one (directional matching: "electric trains" is not "trains"). Uncertain and preferred values stay as hints
+(`SearchObjective.soft_fields`): the ranking counts a match but never a difference as a contradiction. "Actually I
+don't know the year" withdraws the value (unknown). Rejected items stay out of later searches; one comes back only
+when a fact it was rejected under is later corrected, and the list says so. The questions asked are recorded, so the
 same field is never asked twice in one mode. Older chats get an objective built from their criteria
 (`objective_from_legacy`).
 

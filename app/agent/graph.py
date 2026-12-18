@@ -44,6 +44,7 @@ from app.agent.schemas import (
     ResultRef,
     SearchCriteria,
 )
+from app.domain.denomination import face_value
 from app.domain.objective import ConstraintStatus, SearchMode, SearchObjective
 from app.knowledge.retriever import search_knowledge
 from app.services import dialogue, search_flow
@@ -54,6 +55,9 @@ from app.tools.registry import ToolRegistry
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, ChatContext, SearchState
 
 AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
+# Intents after a list whose own step does not apply details: details the message also states are kept first.
+# ("new_search" details belong to another item, a new chat; "finish" ends the search.)
+KEEPS_DETAILS = ("select", "question", "compare", "request_more_results")
 
 
 @dataclass
@@ -257,14 +261,16 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def reply_off_topic(state: SearchState) -> dict:
         return _say(prompts.OFF_TOPIC.format(target=state["item_kind"]))
 
-    def merge_criteria(state: SearchState) -> dict:
+    def apply_message(state: SearchState, scan_text: bool = True) -> tuple[dict, dialogue.TurnResult]:
         """Applies the analyzer's typed reading of the message (what is the issuer, where it was bought, what is ruled
         out, the period), validated by local code: countries come from our country finder, years are checked. Then
-        updates the search objective (app/services/dialogue.py) and chooses the next step."""
+        updates the search objective (app/services/dialogue.py) and chooses the next step. scan_text: a place the
+        reading left out may be taken from the customer's words (not for a question or a selection: a country they
+        ask about is not a fact they state)."""
         analysis = _analysis(state)
         update = analysis.criteria_update or CriteriaUpdate()
         before = _criteria(state)
-        criteria = before.merged(update)
+        criteria = before.merged(update, correction=analysis.intent == "correct")
         text = _last_customer_text(state)
         if update.year_from or update.year_to or update.era:  # a new period replaces the earlier one
             year_from, year_to = valid_years(update.year_from, update.year_to)
@@ -278,7 +284,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             places = find_places(update.place, criteria)
             if not (places["countries"] or places["regions"]):
                 places = fuzzy_place(update.place, criteria) or places
-        elif not (update.bought_in or update.not_place):  # safeguard: a country name the reading left out
+        elif scan_text and not (update.bought_in or update.not_place):  # safeguard: a country the reading left out
             places = find_places(text, criteria)
             if not (places["countries"] or places["regions"]):
                 places = fuzzy_place(text, criteria) or places  # "Ukrane"
@@ -289,7 +295,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         kept_out = [c for c in dict.fromkeys([*criteria.excluded_countries, *excluded]) if c not in places["countries"]]
         criteria = criteria.model_copy(update={"excluded_countries": kept_out})
         if places["countries"] or places["regions"]:
-            criteria = criteria.with_place(places["countries"], places["related_countries"], places["regions"], None)
+            codes, related, regions = places["countries"], places["related_countries"], places["regions"]
+            words = update.place or (criteria.place_words if codes == criteria.countries else None)
+            if not codes and criteria.countries and all(countries.in_regions(c, regions) for c in criteria.countries):
+                # "used in Europe" after "German": a geographic restriction next to the issuer, not a new place.
+                codes, related = criteria.countries, criteria.related_countries
+                words = "; ".join(w for w in dict.fromkeys((criteria.place_words, update.place)) if w) or None
+            criteria = criteria.with_place(codes, related, regions, None, words)
         elif update and update.place:  # not a place we know (a fantasy name, a typo): kept as the customer said it
             criteria = criteria.with_place([], [], [], update.place)
         elif criteria.countries:  # no new place: the related countries may change with new years
@@ -306,24 +318,46 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                   "dialogue": {"intent": analysis.intent, "proposed_mode": str(proposed) if proposed else None,
                                "turn": turn.changes, "decision": decision.to_dict(),
                                "statuses": dialogue.statuses(objective, criteria)}}
+        if any(turn.changes.get(k) for k in ("added", "removed", "relaxed", "unknown", "withdrawn", "softened",
+                                             "themes_added", "themes_removed", "themes_excluded")):
+            result["identifications"] = []  # hypotheses from the facts before a change never outlive them
+        return result, turn
+
+    def merge_criteria(state: SearchState) -> dict:
+        """The message describes, refines or corrects the search: apply it, then the policy's next step."""
+        result, _ = apply_message(state)
         if state["phase"] in ("choose_period", "choose_era"):  # typed instead of clicking
             result["phase"] = "describe"
-        if state["phase"] in AFTER_RESULTS and decision.action != "acknowledge":  # a fresh list follows
+        if state["phase"] in AFTER_RESULTS and result["dialogue"]["decision"]["action"] != "acknowledge":
+            result |= {"selected_item_ids": [], "pending_question": None}  # a fresh list follows
+        return result
+
+    def note_details(state: SearchState) -> dict:
+        """A message after a list that selects, asks, compares or asks for more AND states details ("number 2 is
+        close, but mine is 50"): the details are kept (they are never lost to the routing), then the message's own
+        intent is handled. Only "more results" with a material change searches again with them."""
+        result, turn = apply_message(state, scan_text=False)
+        research = _analysis(state).intent == "request_more_results" and turn.material
+        result["dialogue"] |= {"kept_for": _analysis(state).intent, "search_again": research}
+        if research:
             result |= {"selected_item_ids": [], "pending_question": None}
-        if any(turn.changes.get(k) for k in ("added", "removed", "relaxed", "unknown", "themes_added",
-                                             "themes_removed", "themes_excluded")):
-            result["identifications"] = []  # hypotheses from the facts before a change never outlive them
         return result
 
     def reject_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """Leaves out the items named, or the ones marked "mine". "None of these" about the whole list rejects nothing:
-        the new details decide (the customer may be wrong about an item that matches them)."""
+        """Leaves out the items named, the ones marked "mine", or the whole list when the customer rejects all of it
+        (refers_to_all). A vague "not it" about several items rejects none of them: the new details decide.
+        Each rejection keeps the facts it was made under (search_flow.still_rejected: a later correction of one of
+        them may justify showing the item again, with a note)."""
         screen = _on_screen(state)
-        named = [screen[n].id for n in _analysis(state).selected_numbers if n in screen]
+        analysis = _analysis(state)
+        named = [screen[n].id for n in analysis.selected_numbers if n in screen]
         alone = [ref.id for ref in screen.values()] if len(screen) == 1 else []  # "not this one": the only result
-        rejected = named or list(state.get("selected_item_ids", [])) or alone  # or the one(s) marked "mine"
+        everything = [ref.id for ref in screen.values()] if analysis.refers_to_all else []
+        rejected = named or everything or list(state.get("selected_item_ids", [])) or alone
         deps.store.hide(runtime.context.chat_id, rejected)
-        return {"rejected_item_ids": [*state.get("rejected_item_ids", []), *rejected],
+        basis = search_flow.rejection_basis(_criteria(state))
+        return {"rejected_item_ids": list(dict.fromkeys([*state.get("rejected_item_ids", []), *rejected])),
+                "rejected_under": {**(state.get("rejected_under") or {}), **{i: basis for i in rejected}},
                 "selected_item_ids": [], "pending_question": None}
 
     def ask_more_details(state: SearchState) -> dict:
@@ -465,8 +499,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             year_from, year_to = info.year_from or info.year_to, info.year_to or this_year
         else:
             year_from, year_to = None, None
-        country = (info.country if info else "") or criteria.place_text or ""
-        codes = criteria.countries or (country_codes(country, year_from, year_to) if country else [])
+        # The customer's own place wins over our model's reading of it (a historical issuer is never replaced by a
+        # modern successor the model named); the model's country only when the customer named none.
+        customer_place = criteria.place_text or criteria.place_words or ""
+        country = (info.country if info else "") or customer_place
+        codes = criteria.countries or (country_codes(customer_place, year_from, year_to) if customer_place else []) \
+            or (country_codes(info.country, year_from, year_to) if info and info.country else [])
         if not (codes or country):
             return {**_say(prompts.OVERVIEW_NEED_PLACE), "overview_plan": None}
         return {"overview_plan": {"info": info.model_dump() if info else None, "country": country, "codes": codes,
@@ -493,8 +531,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                     "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
         names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
                  *([criteria.currency] if criteria.currency else [])]
-        rejected = set(state.get("rejected_item_ids", []))
+        rejected = search_flow.still_rejected(state, criteria)
         kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
+        if criteria.denomination and face_value(criteria.denomination) is not None \
+                and "denomination" not in objective_of(state).soft_fields():
+            # A face value the customer named narrows the overview to it (an empty result says so honestly).
+            kept = overview.of_value(kept, criteria.denomination)
+            last_search["value_filter"] = criteria.denomination
         coverage = next((q.get("coverage") for q in trace if "hits" in q), "unknown")
         last_search |= {"requests": len([q for q in trace if "hits" in q]), "found": len(items), "kept": len(kept),
                         "page_coverage": coverage}
@@ -683,6 +726,19 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "reply_off_topic"
         if phase in ("describe", "choose_period", "choose_era"):  # the period or description typed, no click
             return "merge_criteria"
+        update = analysis.criteria_update
+        if analysis.intent in KEEPS_DETAILS and update is not None and update.states_something():
+            return "note_details"  # the details first, then the message's own intent (route_after_note)
+        return route_intent(state)
+
+    def route_after_note(state: SearchState) -> str:
+        if (state.get("dialogue") or {}).get("search_again"):
+            return route_on_decision(state)  # "more, but the 50 ones": a new search with the new details
+        return route_intent(state)
+
+    def route_intent(state: SearchState) -> str:
+        """After a list: the message's intent decides (details it states were applied first: note_details)."""
+        analysis = _analysis(state)
         if analysis.intent == "request_more_results":  # the rest of the page first (free), else one more search
             return "show_considered" if state.get("considered") else (
                 "search_more" if plans_left(state) else "merge_criteria")
@@ -751,16 +807,16 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
                present_results, mark_mine, show_considered,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
-    steps = (set_item_kind, set_era, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results,
+    steps = (set_item_kind, set_era, set_method, set_period, analyze_input, defect_notice, merge_criteria, note_details,
+             reject_results,
              identify_item, search_catalog, search_more, compare_results, name_items, find_pictures, name_currency,
              browse_currency)
     for node in (*steps, *replies):
         graph.add_node(node.__name__, node)
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
-                      "mark_mine", "answer_question", "suggest_new_chat", "finish", "show_considered", "search_more"]
-    decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
-               "identify_item"]
+                      "mark_mine", "answer_question", "suggest_new_chat", "finish", "show_considered", "search_more",
+                      "note_details"]
     graph.add_conditional_edges(
         START, route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "set_period", "mark_mine", "search_more",
@@ -770,6 +826,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_edge("set_method", "ask_description")
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
+    decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
+               "identify_item"]
+    graph.add_conditional_edges("note_details", route_after_note,
+                                ["mark_mine", "answer_question", "show_considered", "search_more", "merge_criteria",
+                                 *decided])
     graph.add_conditional_edges("reject_results", route_after_reject, ["merge_criteria", "ask_more_details"])
     graph.add_conditional_edges("merge_criteria", route_on_decision, decided)
     graph.add_conditional_edges("set_period", route_after_period, decided)

@@ -11,25 +11,32 @@ from __future__ import annotations
 import math
 import re
 
-from app.domain.denomination import item_value
+from app.domain.denomination import face_value, fold, item_value, names_meet, same_unit, unit_of, unit_of_record
 from app.agent.schemas import ItemDetails
 
 PAGE_SIZE = 50  # Numista's largest page: one request
-STEM_LENGTH = 6  # "Karbovanets", "Karbovantsi", "Karbovantsiv" share "karbov"
 
 
-def _stems(names: list[str]) -> set[str]:
-    return {w[:STEM_LENGTH] for name in names for w in re.findall(r"[^\W\d_]+", name.lower()) if len(w) >= 3}
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[^\W\d_]+", fold(text)) if len(w) >= 3}
 
 
 def of_currency(items: list[ItemDetails], names: list[str]) -> list[ItemDetails]:
-    """The items whose title names the currency. None if no name fits: never the whole page instead (that would
-    show an unrelated collection); the caller reports "unresolved" and asks."""
-    stems = _stems(names)
-    if not stems:
+    """The items whose title names the currency, in any spelling or grammatical form (denomination.same_name: our
+    LLM's catalog words and the customer's name, compared without diacritics). None if no name fits: never the whole
+    page instead (that would show an unrelated collection); the caller reports "unresolved" and asks."""
+    wanted = {w for name in names for w in _words(name)}
+    if not wanted:
         return []
-    return [item for item in items
-            if stems & {w[:STEM_LENGTH] for w in re.findall(r"[^\W\d_]+", f"{item.title} {item.currency}".lower())}]
+    return [item for item in items if names_meet(wanted, _words(f"{item.title} {item.currency}"))]
+
+
+def of_value(items: list[ItemDetails], denomination: str) -> list[ItemDetails]:
+    """The items of the face value the customer named: the same amount, and not a unit that differs (50 kopeks are
+    not 50 rubles; an unknown unit is no contradiction)."""
+    value, unit = face_value(denomination), unit_of(denomination)
+    return [item for item in items if item_value(item.denomination, item.title) == value
+            and same_unit(unit, unit_of_record(item.denomination, item.title)) is not False]
 
 
 def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:
