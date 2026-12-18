@@ -7,6 +7,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
 
 from app.agent import devlog
 from app.agent.service import ChatStateError
+from app.tools.settings import SettingsRefused
 
 bp = Blueprint("chat", __name__)
 
@@ -190,8 +191,8 @@ def item_details(chat_id):
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
-    number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
-    return _run(lambda: service.details(chat_id, number, session["user"]["id"]))
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.details(chat_id, body.get("number"), session["user"]["id"], body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/progress")
@@ -213,8 +214,9 @@ def printing_figures(chat_id):
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
-    number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
-    return _run(lambda: service.printing_figures(chat_id, number, session["user"]["id"]))
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.printing_figures(chat_id, body.get("number"), session["user"]["id"],
+                                                 body.get("revision")))
 
 
 def _json_field(name: str) -> str:
@@ -234,3 +236,29 @@ def found():
     service = _service()
     entries = service.found(session["user"]["id"]) if service else []
     return render_template("found.html", entries=entries)
+
+
+@bp.route("/settings/search")
+@login_required
+def search_settings():
+    """Search settings: the customer's tool switches (app/tools/settings.py). Changes apply from the next message."""
+    service = _service()
+    if service is None or service.tool_settings is None:
+        return render_template("chat_unavailable.html"), 503
+    return render_template("search_settings.html", view=service.tool_settings.view(session["user"]["id"]))
+
+
+@bp.route("/api/settings/search", methods=["POST"])
+@login_required
+def save_search_settings():
+    """{"changes": {"search_issuer_knowledge": false, "local_only": true}}: only switchable tools, true / false."""
+    service = _service()
+    if service is None or service.tool_settings is None:
+        return jsonify(error="The assistant is not configured."), 503
+    changes = (request.get_json(silent=True) or {}).get("changes") if request.is_json else None
+    if not isinstance(changes, dict):
+        return jsonify(error="Nothing to change."), 400
+    try:
+        return jsonify(service.tool_settings.update(session["user"]["id"], changes))
+    except SettingsRefused as error:
+        return jsonify(error=str(error)), 400

@@ -46,6 +46,16 @@ class QAContext:
     facts: dict[int, dict[str, Any]] = field(default_factory=dict)  # number -> N# and our identification
     focus_numbers: tuple[int, ...] = ()  # the item(s) the current question is about (empty: not narrowed down)
     question: str | None = None  # the question, when it was asked earlier ("which one do you mean?")
+    # From the server (never from the model): who asks, in which chat and phase, with which tools switched on.
+    user_id: str = ""
+    chat_id: str = ""
+    phase: str = "results"
+    enabled_tools: frozenset[str] | None = None
+
+    def index(self) -> dict[int, dict[str, Any]]:
+        """The short item index for the system prompt: number, N# and our title. Details: tools, on demand."""
+        return {n: {"numista_id": f.get("numista_id"), "our_title": (f.get("our_identification") or {}).get("title")}
+                for n, f in self.facts.items()}
 
 
 class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
@@ -63,7 +73,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
     ) -> ModelResponse:
         context: QAContext = request.runtime.context
         system = prompts.QA_SYSTEM.format(kind=context.kind)
-        system += "\n\nItems of this chat by number (JSON):\n" + json.dumps(context.facts, ensure_ascii=False)
+        system += "\n\nItems of this chat by number (JSON):\n" + json.dumps(context.index(), ensure_ascii=False)
         if context.selected_numbers:
             system += f"\nThe customer chose: {', '.join(map(str, context.selected_numbers))}."
         if context.focus_numbers:
@@ -89,8 +99,10 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
     ) -> ToolMessage | Command:
         call = request.tool_call
         context: QAContext = request.runtime.context
-        number = call["args"].get("number")
-        if number is not None and number not in context.numbers:
+        asked = [call["args"].get("number")] + list(call["args"].get("numbers") or [])
+        outside = [n for n in asked if n is not None and n not in context.numbers]
+        if outside:
+            number = outside[0]
             return ToolMessage(
                 content=f"Item {number} is not part of this chat. Allowed: {', '.join(map(str, context.numbers))}.",
                 tool_call_id=call["id"], name=call["name"], status="error",

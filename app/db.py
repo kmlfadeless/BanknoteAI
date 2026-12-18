@@ -97,6 +97,15 @@ CREATE TABLE IF NOT EXISTS api_quota_family (
     used        integer NOT NULL DEFAULT 0,
     PRIMARY KEY (provider, period, family)
 );
+
+-- The customer's tool switches ("Search settings", app/tools/settings.py).
+CREATE TABLE IF NOT EXISTS user_tool_settings (
+    user_id     text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    tool        text NOT NULL,
+    enabled     boolean NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, tool)
+);
 """
 
 

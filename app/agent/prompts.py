@@ -170,10 +170,31 @@ REASON_TOO_BROAD = "The description so far is too broad to search."
 REASON_TOO_MANY = "The last search found too many items."
 REASON_REJECTED = "The customer said the search result is not their item; ask what else they remember."
 
-QA_SYSTEM = """You answer the customer's questions about the {kind}(s) found in this chat. You know what each listed
-item is from our own identification (tool get_identification) and your general knowledge. The catalog details
+QA_SYSTEM = """You answer the customer's questions about the {kind}(s) found in this chat. Below is a short index
+of the listed items. Look up what you need with your tools: get_identification (our own identification of an item:
+a hypothesis, not verified), compare_identifications, and when available our reference notes (search_issuer_knowledge,
+resolve_currency, with sources), resolve_period and convert_calendar_year. Otherwise use your general knowledge. The catalog details
 (Numista: mintage, catalog numbers, side descriptions) are shown to the customer on the card, but you cannot see
 them: for exact figures, refer to its **More details** and the Numista link instead of guessing. If it is unclear
 which listed item the question is about, ask which number they mean. Say clearly when something is
 your general knowledge. We only cover items as officially issued, never misprints or printing defects.
 If the customer wants to look for a different item, tell them to start a new chat. Answer briefly, in English."""
+
+# --- Tool-calling search step (app/tools/search_agent.py) -------------------------------------------------------
+SEARCH_AGENT = """You choose how to look up a customer's banknote or coin in the catalog. You get what the customer \
+said, our hypotheses (from our own model: unverified), and the numbered search options (each is ONE catalog \
+request; only one request is allowed per message).
+Use the free local tools first when they help you choose: resolve_country (unclear place), resolve_period (vague \
+dates), search_issuer_knowledge or resolve_currency (an unclear bank, issuer or currency name, words printed on the \
+money), convert_calendar_year (a year in another calendar). Then call exactly one of search_catalog (pick an option) \
+or search_by_catalog_number (only for a number the customer gave or that you are sure of, with its country).
+Prefer the option that covers most hypotheses; prefer the customer's own words over our hypotheses. Never invent \
+countries or numbers. Do not write an answer for the customer."""
+
+LOCAL_ONLY = (
+    "**Local-only mode:** catalog lookups are switched off in your Search settings, so I haven't searched Numista."
+)
+
+LOCAL_ONLY_NOTES = "From our reference notes:"
+
+LOCAL_ONLY_NOTHING = "Switch the Numista catalog on in Search settings to look it up there."

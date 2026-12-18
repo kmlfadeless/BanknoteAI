@@ -46,7 +46,7 @@ class SearchState(TypedDict, total=False):
     naming: dict  # how the shown items got our own names (developer log)
     overview_plan: dict | None  # a currency overview: our LLM's CurrencyOverview, country codes and years
     search_plans: list[dict]  # lookup.Plan: every single-request lookup planned for the current criteria (ours)
-    plan_cursor: int  # the plan executed last; the next ones are offered as "one more search"
+    plans_done: list[int]  # plans executed for these criteria; the others are offered as "one more search"
     more_search: bool | None  # the "one more search" button (input of that run only)
     search_outcome: str  # strong | tentative | ambiguous | weak | empty (coarse, from the local ranking)
     search_error: str | None  # our own message for a catalog that could not be used in this turn
@@ -60,6 +60,8 @@ class ChatContext:
 
     user_id: str
     chat_id: str
+    # The customer's tool switches (app/tools/settings.py), from the server; None: the defaults (tests, old runs).
+    tools: frozenset[str] | None = None
 
 
 # Tuning of the dialogue.
