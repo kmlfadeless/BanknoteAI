@@ -32,7 +32,7 @@ from app.agent.pictures import CommonsPictures
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.domain.images import DisabledImageAnalyzer, ImageAnalyzer, ImageUnavailable, analyzer_for
-from app.services import budget, models, usage
+from app.services import budget, models, search_flow, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import InMemoryQuota, PostgresQuota, Quota, QuotaPolicy
@@ -277,9 +277,12 @@ class ChatService:
             except CatalogError:
                 fetched = None  # our own data and the N# link
             if fetched is not None:
-                item = fetched.model_copy(update={"match": item.match}) if item else fetched
-                self._memory.put(chat_id, [item])
-        return render.details(ref, item)
+                item = fetched
+        if item is None:
+            return render.details(ref, None)
+        item, note = search_flow.recheck(item, ref, state)  # the transient match; the list stays as published
+        self._memory.put(chat_id, [item])
+        return render.details(ref, item) | {"check": note}
 
     def printing_figures(self, chat_id: str, number: object, user_id: str | None = None,
                          revision: object = None) -> dict:

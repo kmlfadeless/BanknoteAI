@@ -89,19 +89,30 @@ def _expansion(query: str, theme: ThemeEntry, how: str) -> Expansion:
                      matched_by=how)
 
 
+def fits_years(low: int | None, high: int | None, year_from: int | None, year_to: int | None) -> bool:
+    """Does a note's period (low-high, open ends allowed) overlap the customer's? No period on either side: yes."""
+    if not (year_from or year_to) or not (low or high):
+        return True
+    return (low or -10**4) <= (year_to or 10**4) and (high or 10**4) >= (year_from or -10**4)
+
+
 def motifs(theme_ids: list[str], places: list[str] | None = None, year_from: int | None = None,
-           year_to: int | None = None, limit: int = 6) -> list[dict]:
-    """Sourced reference notes of items showing ALL the themes; the customer's places and years first."""
+           year_to: int | None = None, limit: int = 6, excluded_places: list[str] | None = None,
+           excluded_themes: list[str] | None = None, alternatives: bool = False) -> list[dict]:
+    """Sourced reference notes of items showing ALL the themes, never one of an excluded place or theme.
+    By default only notes that fit the customer's places AND years (what a customer may be shown as an answer);
+    alternatives=True adds the others after them, each labelled by fits_place / fits_years."""
     wanted = set(theme_ids)
     found = []
     for record in _motifs():
         if not wanted or not wanted <= set(record.themes):
             continue
+        if set(record.places) & set(excluded_places or ()) or set(record.themes) & set(excluded_themes or ()):
+            continue
         place_fit = not places or bool(set(places) & set(record.places))
-        low, high = record.year_from, record.year_to
-        years_fit = not (year_from or year_to) or not (low or high) or (
-            (low or -10**4) <= (year_to or 10**4) and (high or 10**4) >= (year_from or -10**4))
-        found.append((not place_fit, not years_fit, record))
+        years_fit = fits_years(record.year_from, record.year_to, year_from, year_to)
+        if alternatives or (place_fit and years_fit):
+            found.append((not place_fit, not years_fit, record))
     found.sort(key=lambda f: (f[0], f[1]))
     return [{"id": r.id, "title": r.title, "places": r.places, "years": [r.year_from, r.year_to],
              "denomination": r.denomination, "currency": r.currency, "themes": r.themes, "text": r.text,
