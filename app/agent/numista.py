@@ -78,9 +78,12 @@ class NumistaCatalog:
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
                year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
-        issuer = next(iter(self._issuer_codes(codes, country_name, year_from, year_to)), None)
-        if issuer is None and ZERO_EURO_CODE in codes:
-            # The zero euro souvenir notes have no issuer of that name: the same ONE request, by their face value.
+        zero_euro = ZERO_EURO_CODE in codes  # its notes of all countries: the country is filtered locally
+        issuer = next(iter(self._issuer_codes([ZERO_EURO_CODE] if zero_euro else codes, country_name, year_from,
+                                              year_to)), None)
+        if issuer is None and zero_euro:
+            # The zero euro souvenir notes have no issuer of that name: the same ONE request, by their face value
+            # (never the page of a country named next to them, "zero euro notes of Ukraine").
             params = self._base_params(kind) | {"q": "0 euro", "order": "relevance"} | self._date(year_from, year_to)
             return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
         if issuer is None:
@@ -98,6 +101,8 @@ class NumistaCatalog:
         params = self._base_params(kind) | self._date(year_from, year_to)
         query = " ".join(v for v in (criteria.denomination, criteria.currency) if v)
         codes = [*criteria.countries, *criteria.related_countries]
+        if ZERO_EURO_CODE in codes:  # zero euro notes (of a country): their issuer, else their face value as text
+            codes, query = [ZERO_EURO_CODE], "0 euro"
         issuers = self._issuer_codes(codes, criteria.place_text, year_from, year_to)
         if issuers:
             scoped = params | {"issuer": issuers[0]}
