@@ -43,11 +43,31 @@ def describe_criteria(criteria: SearchCriteria) -> str:
 
 
 class LlmBrain:
-    def __init__(self, model: BaseChatModel) -> None:
-        self._model = model
-        self._analyzer = model.with_structured_output(InputAnalysis)
-        self._identifier = model.with_structured_output(Identifications)
-        self._overview = model.with_structured_output(CurrencyOverview)
+    """`model`: one chat model, or a ModelPool (app/services/models.py) that gives each role the model chosen for
+    this run (the customer's allowed choice, else the role default)."""
+
+    def __init__(self, model) -> None:
+        self._source = model
+
+    def _for(self, role: str, schema=None):
+        model = self._source.for_role(role) if hasattr(self._source, "for_role") else self._source
+        return model.with_structured_output(schema) if schema else model
+
+    @property
+    def _model(self):
+        return self._for("clarification")
+
+    @property
+    def _analyzer(self):
+        return self._for("analysis", InputAnalysis)
+
+    @property
+    def _identifier(self):
+        return self._for("identification", Identifications)
+
+    @property
+    def _overview(self):
+        return self._for("overview", CurrencyOverview)
 
     def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str) -> InputAnalysis:
         system = SystemMessage(prompts.ANALYZE_SYSTEM.format(phase=phase, kind=kind or "not chosen yet",
@@ -93,6 +113,8 @@ def create_chat_model(api_key: str, model: str, base_url: str) -> BaseChatModel:
 
     return ChatOpenAI(
         model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=2,
+        # OpenRouter usage accounting: the call's cost comes back with its token counts (app/services/usage.py).
+        extra_body={"usage": {"include": True}},
         # Optional OpenRouter attribution headers: the app's public name and address.
         default_headers={"HTTP-Referer": "https://banknote.lozhkin.dev", "X-Title": "BanknoteAI"},
     )

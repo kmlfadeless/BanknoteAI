@@ -52,6 +52,7 @@ class SearchState(TypedDict, total=False):
     search_error: str | None  # our own message for a catalog that could not be used in this turn
     result_revision: int  # increases with every new result list (draft)
     published_revision: int  # the list the customer sees: card actions must name it
+    pictures_revision: int  # the list whose Commons pictures were searched (lazy enrichment: once per list)
 
 
 @dataclass(frozen=True)

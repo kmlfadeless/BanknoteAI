@@ -175,7 +175,32 @@
     }
     list.appendChild(div);
     pickers.push(div);
+    if (active) enrichPictures(div, picker.revision);
     return div;
+  }
+
+  // Commons pictures arrive after the list is on screen. A newer list makes the answer stale: ignored.
+  async function enrichPictures(div, revision) {
+    if (!script.dataset.picturesUrl) return;
+    let data;
+    try {
+      data = await postJson(script.dataset.picturesUrl, { revision });
+    } catch {
+      return; // the list keeps the catalog's pictures
+    }
+    if (pickers[pickers.length - 1] !== div || data.revision !== revision) return;
+    Object.entries(data.items || {}).forEach(([number, item]) => {
+      const card = div.querySelector(`.result-card[data-number="${number}"]`);
+      if (!card || !item.images) return;
+      const box = card.querySelector(".result-pictures");
+      box.replaceChildren(...item.images.map((src, i) => picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i])));
+      const about = card.querySelector(".result-about");
+      if (item.credits && !about.querySelector(".picture-credit")) {
+        const source = about.querySelector(".source");
+        about.insertBefore(credits(item.credits), source);
+        about.insertBefore(document.createElement("br"), source);
+      }
+    });
   }
 
   // "One more search" under a reply without a list (nothing found): exactly one more catalog request.
@@ -193,6 +218,27 @@
     });
     actions.appendChild(more);
     after.appendChild(actions);
+  }
+
+  // What the reply cost: model calls, tokens, price (when known; "about" for an estimate), catalog requests.
+  function addUsage(after, usage) {
+    if (!after || !usage) return;
+    const parts = [];
+    if (usage.model_calls) parts.push(`${usage.model_calls} AI call${usage.model_calls > 1 ? "s" : ""}`);
+    const tokens = (usage.tokens_in || 0) + (usage.tokens_out || 0);
+    if (tokens) parts.push(`${tokens.toLocaleString("en")} tokens`);
+    if (usage.cost_usd != null) {
+      const about = usage.cost_source === "provider" && usage.cost_complete ? "" : "about ";
+      parts.push(`${about}$${usage.cost_usd.toFixed(4)}`);
+    } else if (usage.model_calls) {
+      parts.push("price unknown");
+    }
+    if (usage.catalog_requests) parts.push(`${usage.catalog_requests} catalog request${usage.catalog_requests > 1 ? "s" : ""}`);
+    if (!parts.length) return;
+    const line = document.createElement("small");
+    line.className = "usage-line";
+    line.textContent = parts.join(" · ");
+    after.appendChild(line);
   }
 
   // The item(s) marked as theirs: a badge on them, the others lose theirs.
@@ -449,6 +495,7 @@
       kind = data.kind || kind;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
       if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
+      if (data.usage) addUsage(added[added.length - 1], data.usage.message);
       first = following ? added[0] : null;
       if (done) done();
       if (pickers.length) markMine(pickers[pickers.length - 1], data.mine || []);

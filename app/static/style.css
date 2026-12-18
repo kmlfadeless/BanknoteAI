@@ -301,3 +301,6 @@ html { scroll-padding-top: calc(var(--header-h) + 3.5rem); }
 .setting small { color: var(--muted); }
 .setting.is-off strong { color: var(--muted); }
 .setting-note { color: #9a5b13 !important; }
+
+.usage-line { display: block; margin-top: .35rem; color: var(--muted); font-size: .75rem; }
+details.settings-card summary { cursor: pointer; }

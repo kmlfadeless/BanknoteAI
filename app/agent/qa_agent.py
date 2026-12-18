@@ -36,8 +36,9 @@ class QAAgent:
     def invoke(self, payload: dict, context: QAContext):
         tool_context = self.tool_context(context)
         tools = self._registry.as_langchain(tool_context, QA_TOOLS)
+        model = self._model.for_role("qa") if hasattr(self._model, "for_role") else self._model
         agent = create_agent(
-            self._model,
+            model,
             tools=tools,
             middleware=[
                 BanknoteQAMiddleware(),

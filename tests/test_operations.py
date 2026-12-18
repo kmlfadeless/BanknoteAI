@@ -1,0 +1,104 @@
+"""Usage and cost reporting, model choice, help, and the lifecycle of short-term memory."""
+
+from uuid import uuid4
+
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
+
+from app.agent.memory import ShortTermMemory
+from app.agent.schemas import ItemDetails
+from app.services import models, usage
+
+
+def finished(recorder, node, model, tokens=(100, 20), cost=None):
+    run = uuid4()
+    recorder.on_chat_model_start({"kwargs": {"model_name": model}}, [[]], run_id=run,
+                                 metadata={"langgraph_node": node, "ls_model_name": model})
+    message = AIMessage("x", usage_metadata={"input_tokens": tokens[0], "output_tokens": tokens[1],
+                                             "total_tokens": sum(tokens)},
+                        response_metadata={"token_usage": {"cost": cost}} if cost is not None else {})
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]), run_id=run)
+
+
+def test_usage_per_role_with_honest_cost_sources():
+    prices = usage.PriceTable.parse("model-b=1.0/4.0", version="2026-12-18")
+    recorder = usage.UsageRecorder(prices)
+    finished(recorder, "analyze_input", "model-a", cost=0.0021)  # reported by the provider
+    finished(recorder, "answer_question", "model-b", tokens=(1000, 500))  # price table: 0.001 + 0.002
+    turn = {"used": {"catalog_search": 1, "catalog_metadata": 2, "tool_calls": 3, "picture_queries": 2},
+            "events": [{"family": "search", "outcome": "reused"}], "seconds": 1.5}
+    summary = recorder.summary(turn)
+    assert summary["by_role"]["analysis"]["calls"] == 1 and summary["by_role"]["qa"]["tokens_in"] == 1000
+    assert summary["cost_usd"] == pytest.approx(0.0051) and summary["cost_source"] == "price_table+provider"
+    assert summary["cost_complete"] and summary["price_table"] == "2026-12-18" and summary["currency"] == "USD"
+    assert summary["catalog_requests"] == {"search": 1, "metadata": 2} and summary["catalog_reused"] == 1
+    finished(recorder, "identify_item", "model-c")  # no cost anywhere: unknown, total incomplete
+    assert not recorder.summary(turn)["cost_complete"]
+
+
+def test_chat_totals_and_the_page_shows_them(chat):
+    chat.start()
+    reply = chat.say(intent="describe", criteria_update={"place": "Demo Republic", "denomination": "Dollar",
+                                                          "currency": "Demo Dollar", "era": "unknown"})
+    assert reply["usage"]["message"]["currency"] == "USD" and reply["usage"]["chat"]["messages"] >= 1
+    assert chat.service.usage_of(chat.id)["messages"] == reply["usage"]["chat"]["messages"]
+    chat.service.delete_chat("user-1", chat.id, keep_found=False)
+    assert chat.service.usage_of(chat.id) == {}
+
+
+def test_models_come_from_the_allowlist_with_role_fallbacks():
+    choices = models.parse_choices("small/model|Small|structured;big/model|Big|tools,structured", "default/model")
+    assert [c.id for c in choices] == ["default/model", "small/model", "big/model"]
+    made = []
+    pool = models.ModelPool(lambda model_id: made.append(model_id) or model_id, choices, "default/model",
+                            {"qa": "big/model"})
+    assert pool.for_role("analysis") == "default/model" and pool.for_role("qa") == "big/model"
+    with models.selected("small/model"):
+        assert pool.for_role("analysis") == "small/model"
+        assert pool.for_role("search") == "default/model"  # no tool calling: the role default
+    with models.selected("evil/model"):  # not allowed: ignored
+        assert pool.for_role("analysis") == "default/model"
+    assert made.count("default/model") == 1  # created once
+
+
+def test_the_customer_chooses_an_allowed_model(chat, client):
+    from app.agent.service import ChatStateError
+
+    choices = models.parse_choices("small/model|Small|structured", "default/model")
+    chat.service.models = models.ModelPool(lambda m: m, choices, "default/model")
+    with pytest.raises(ChatStateError):
+        chat.service.choose_model("user-1", "not/allowed")
+    assert client.post("/api/settings/model", json={"model": "not/allowed"}).status_code == 400
+    assert client.post("/api/settings/model", json={"model": "small/model"}).get_json()["chosen"] == "small/model"
+    assert chat.service.model_of("user-1") == "small/model" and chat.service.model_of("user-2") is None
+
+
+def test_help_and_usage_pages(chat, client):
+    page = client.get("/help").get_data(as_text=True)
+    assert "Local-only mode" in page and "Source: Numista" in page and "coming soon" in page
+    assert client.get(f"/api/chat/{chat.id}/usage").status_code == 200
+    assert client.get("/api/chat/someone-elses/usage").status_code == 404
+
+
+def test_short_term_memory_is_bounded_and_expires_on_schedule(monkeypatch):
+    from app.agent import memory as module
+
+    now = [0.0]
+    store = ShortTermMemory(ttl_seconds=10, clock=lambda: now[0])
+    monkeypatch.setattr(module, "MAX_CHATS", 2)
+    monkeypatch.setattr(module, "MAX_ITEMS_PER_CHAT", 3)
+    item = ItemDetails(id="x", kind="banknote", title="t", country="c", years="1", denomination="1", currency="",
+                       short_description="", obverse="", reverse="")
+    store.put("a", [item.model_copy(update={"id": f"i{n}"}) for n in range(5)])
+    assert store.stats()["items"] == 3 and store.get("a", "i0") is None and store.get("a", "i4")
+    now[0] = 1
+    store.put("b", [item])
+    now[0] = 2
+    store.put("c", [item])  # three chats: the least recently used ("a") goes
+    assert store.stats()["chats"] == 2 and store.get("a", "i4") is None
+    now[0] = 20
+    assert store.purge() == 0  # expired by the schedule, without anyone reading
+
+
+from tests.test_chats import client  # noqa: E402,F401  (the logged-in page client)
