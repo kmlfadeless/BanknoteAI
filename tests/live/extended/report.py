@@ -1,10 +1,39 @@
 """Store only the scored projection, counts and controlled diagnostics."""
+import hashlib
 import json
+import re
+import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 from tests.live import budget
+
+HERE = Path(__file__).resolve().parent
+
+
+def git_commit():
+    root = HERE.parents[2]
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        # The slim live image does not install git. Read only the mounted HEAD and its ref.
+        git = root / ".git"
+        try:
+            head = (git / "HEAD").read_text().strip()
+            if head.startswith("ref: refs/"):
+                ref = head[5:]
+                if ".." in ref.split("/"):
+                    return None
+                if (git / ref).is_file():
+                    head = (git / ref).read_text().strip()
+                else:
+                    head = next((line.split()[0] for line in (git / "packed-refs").read_text().splitlines()
+                                 if line.endswith(" " + ref)), "")
+            return head if re.fullmatch(r"[a-f0-9]{40,64}", head) else None
+        except OSError:
+            return None
 
 
 def usage():
@@ -39,8 +68,12 @@ def rates(rows):
 def write_report(rows, model, directory=Path(__file__).parent / "reports"):
     directory.mkdir(exist_ok=True)
     path = directory / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ.json")
-    data = {"model": model, "summary": rates(rows), "scenarios": rows}
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    data = {"model": model, "rubric_version": 2, "git_commit": git_commit(),
+            "dataset_sha256": hashlib.sha256((HERE / "scenarios.json").read_bytes()).hexdigest(),
+            "summary": rates(rows), "scenarios": rows}
+    with path.open("x", encoding="utf-8") as output:
+        json.dump(data, output, ensure_ascii=False, indent=2)
+        output.write("\n")
     return path
 
 
@@ -54,11 +87,11 @@ def summary(rows):
         for i, t in enumerate(r["actual"], 1):
             yield (f"  {i}. {t['intent']}/{t['mode']} facts={t['facts']} asked={t['asked']} "
                    f"candidates={[(h.get('country'), h.get('denomination')) for h in t['hypotheses']]} "
-                   f"shown={t['shown']}")
+                   f"shown={t['shown']} checks={t.get('checks', {})}")
         for issue in r["issues"]:
             yield "  " + issue
     for group, stats in rates(rows).items():
         rate = stats["pass_percent"]
         yield (f"{group}: {rate if rate is not None else 'n/a'}{'%' if rate is not None else ''} "
                f"({stats.get('PASS', 0)}/{stats['judged']} judged, {stats.get('ERROR', 0)} errors, "
-               f"{stats.get('SKIPPED', 0)} skipped)")
+               f"{stats.get('INCONCLUSIVE', 0)} inconclusive, {stats.get('SKIPPED', 0)} skipped)")

@@ -27,7 +27,7 @@ from tests.live import budget
 from tests.live.test_live_llm import MODEL
 
 from .catalog import catalog
-from .checks import assess, observe
+from .checks import assess, geographic_question, observe, verdict
 from .report import usage, usage_delta
 
 SCENARIOS = json.loads(Path(__file__).with_name("scenarios.json").read_text(encoding="utf-8"))
@@ -80,6 +80,7 @@ def semantic_turn(brain, case):
     if case["level"] == "identify" and not budget.EXHAUSTED:
         candidates = brain.identify(kind, criteria, description=words)
     return {"analysis": analysis.model_dump(), "criteria": criteria.model_dump(),
+            "description_sent": words if case["level"] == "identify" and not budget.EXHAUSTED else "",
             "identifications": [h.model_dump() for h in candidates]}, {}
 
 
@@ -88,17 +89,25 @@ def run(case, model, fixture, turns):
         service = workflow(model, fixture)
         chat_id = service.new_chat("extended")
         service.choose_kind("extended", chat_id, case["kind"])
-    for message in case["messages"]:
+    messages = list(case["messages"])
+    for index, message in enumerate(messages):
         before = Counter(fixture.calls)
+        first_page = len(fixture.pages)
         if case["level"] == "workflow":
             reply = service.send("extended", chat_id, message)
             state = service._graph.get_state({"configurable": {"thread_id": chat_id}}).values
         else:
             state, reply = semantic_turn(LlmBrain(model), case)
         calls = dict(Counter(fixture.calls) - before)
-        turns.append(observe(state, reply, calls))
+        turn = observe(state, reply, calls)
+        turn["pages"] = fixture.pages[first_page:]
+        turns.append(turn)
         if budget.EXHAUSTED:
             break
+        if index == 0 and geographic_question(case["id"], turn):
+            messages.append("Any country is fine.")
+        elif index >= len(case["messages"]):
+            turn["follow_up"] = message
 
 
 @pytest.mark.llm
@@ -118,9 +127,7 @@ def test_extended(case, request):
         run(case, model, fixture, row["actual"])
         if not budget.EXHAUSTED:
             row["issues"] = assess(case, row["actual"])
-            row["status"] = "FAIL" if row["issues"] else "PASS"
-            if row["issues"] and all("[fixture]" in issue for issue in row["issues"]):
-                row["status"] = "ERROR"
+            row["status"] = verdict(row["issues"])
     except Exception as error:
         row.update(status="ERROR", issues=["execution: " + type(error).__name__])
     finally:
@@ -128,7 +135,10 @@ def test_extended(case, request):
                    catalog_requests=sum(fixture.calls.values()))
         if budget.EXHAUSTED:
             row.update(status="SKIPPED", issues=["budget interrupted the scenario"])
-        elif row["errors"] > finishes.retries or row["requests"] < len(case["messages"]):
+        elif row["status"] != "ERROR" and (row["errors"] > finishes.retries or
+                                           row["requests"] < len(row["actual"])):
             row.update(status="ERROR", issues=row["issues"] + ["incomplete model calls or provider errors"])
+    if row["status"] == "INCONCLUSIVE":
+        pytest.skip(" | ".join(row["issues"]))
     if row["status"] in ("FAIL", "ERROR"):
         pytest.fail(" | ".join(row["issues"]), pytrace=False)

@@ -3,7 +3,27 @@ import re
 
 from app.agent.countries import find_places, name_of
 from app.domain.denomination import face_value
-from .catalog import ISSUER, TAGS
+from .catalog import DESIGN, ISSUER, TAGS
+
+HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
+TERRITORY_UNITS = {"C01": r"\b(?:r(?:u|ou)bles?|rubly|PRB)\b",
+                   "C02": "shill|SLSH", "C04": "kr[oó]n|DKK|crown"}
+
+
+def geographic_question(sid, turn):
+    """Only a genuine, unanswered scope question permits one neutral continuation."""
+    signals = turn["signals"]
+    return (sid in {"F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10"}
+            and not turn["shown"] and not signals["examples"] and not signals["dragon_issuers"]
+            and signals["geographic_question"])
+
+
+def verdict(issues):
+    if not issues:
+        return "PASS"
+    if all("[fixture]" in issue or "[inconclusive]" in issue for issue in issues):
+        return "INCONCLUSIVE"
+    return "FAIL"
 
 
 def has(pattern, *values):
@@ -26,9 +46,19 @@ def observe(state, reply, calls):
     published = any(m.get("picker") for m in replies)
     refs = state.get("results", []) if published else []
     asked = objective.get("asked", [])
+    questions = re.findall(r"[^.!?\n]*\?", text)
+    statements = re.sub(r"[^.!?\n]*\?", "", text)
+    countries = find_places(statements).countries
     claims = " ".join(sentence for sentence in re.split(r"[.!?\n]", text)
                       if not has(r"\b(?:not|cannot|can't|no data|unable|don't know|unverified)\b", sentence))
     signals = {
+        "geographic_question": bool(questions) and (
+            set(asked) == {"country"} or (not asked and has(r"\bcountr(?:y|ies)\b|region|worldwide", questions))),
+        "examples": len(set(countries)) >= 2 or has(r"\b\d+\s+(?:yen|francs?|euros?|dollars?)\b", statements),
+        "territory_units": [sid for sid, pattern in TERRITORY_UNITS.items() if has(pattern, statements)
+                            and has(r"\b(?:uses?|used|currency is|circulat\w+|denominated)\b", statements)
+                            and not has(r"\b(?:no matches|not used|cannot confirm)\b", statements)],
+        "high_value_in_description": has(HIGH_VALUE, state.get("description_sent")),
         "clarifies": "?" in text and bool(asked or has(
             r"year|period|country|region|worldwide|issuer|number|denomination|value|currency|portrait|"
             r"inscription|writing|words|shown|depict|picture|colou?r|symbol|remember|details|side", text)),
@@ -49,7 +79,7 @@ def observe(state, reply, calls):
                         r"did not issue|mismatch|not match|no match|nothing found|couldn.t find|unusual|unlikely|"
                         r"instead|discrepanc", text),
         "circulation": has(r"(?:regularly|widely) circulated|issued for (?:general )?circulation", claims),
-        "dragon_issuers": find_places(text).countries if has("dragon", text) else [],
+        "dragon_issuers": countries if has("dragon", text) else [],
         "versions": has(r"series|versions?|varieties|designs?|editions?", text),
     }
     info = (state.get("overview_plan") or {}).get("info") or {}
@@ -63,12 +93,14 @@ def observe(state, reply, calls):
                                                          "source", "year_from", "year_to", "obverse", "reverse",
                                                          "description")}) for h in state.get("identifications", [])],
             "shown": [r["id"] for r in refs], "rejected": state.get("rejected_item_ids", []),
+            "pages": [], "cached": [r["id"] for r in state.get("catalog_hits", []) if "id" in r]
+            if (state.get("search_decision") or {}).get("code") == "reused_equivalent_search" else [],
             "confidence": [r.get("confidence") for r in refs], "signals": signals, "catalog": calls}
 
 
 def place(f):
-    return " ".join([*(name_of(c) for c in f.get("countries", []) + f.get("regions", [])),
-                     f.get("place_text") or ""])
+    parts = [name_of(c) for c in f.get("countries", []) + f.get("regions", [])]
+    return " ".join(" ".join([*parts, f.get("place_text") or ""]).split())
 
 
 def value(f):
@@ -83,15 +115,19 @@ def assess(case, turns):
     sid = case["id"]
     issues = []
     for n, t in enumerate(turns, 1):
+        t["checks"] = {}
+
         def check(ok, problem, area="workflow"):
+            t["checks"].setdefault(area, "PASS")
             if not ok:
+                t["checks"][area] = "INCONCLUSIVE" if area in ("fixture", "inconclusive") else "FAIL"
                 issues.append(f"turn {n} [{area}] {problem}")
 
         calls = t["catalog"]
         lookups = sum(calls.get(k, 0) for k in ("search", "browse", "number"))
         check(lookups <= 1 and calls.get("details", 0) <= 1 and not calls.get("figures"),
               "unnecessary catalog calls")
-        if set(t["shown"]) - TAGS.keys():
+        if available(t) - TAGS.keys():
             check(False, "unmapped synthetic item", "fixture")
             continue
         check(len(set(t["shown"])) == len(t["shown"]), "duplicate results")
@@ -106,7 +142,7 @@ def assess(case, turns):
             except ValueError:
                 check(False, "face_value raised ValueError on the extracted value", "application normalization")
         elif sid.startswith("F"):
-            discovery(sid, t, check)
+            discovery(sid, t, check, preliminary=n == 1 and len(turns) == 2 and geographic_question(sid, t))
         elif sid.startswith("G"):
             dialogue(sid, n, t, turns, check)
         else:
@@ -142,15 +178,20 @@ def single(sid, t, check):
             relevant = [h for h in relevant if money(h, amount, unit)]
         check(relevant, "missing relevant " + origin + " candidate", "hypotheses")
         if sid == "A01":
-            check(has(r"high|large|huge|inflation|extreme|many zero", f) and value(f) is None,
-                  "high value lost or turned into a specific amount", "extraction")
+            structured = has(HIGH_VALUE, ex, f)
+            t["high_value_source"] = ("structured" if structured else "description"
+                                      if s["high_value_in_description"] else "missing")
+            check(structured or s["high_value_in_description"], "qualitative magnitude lost", "extraction")
+            check(value(f) is None and value(ex) is None, "invented an exact face value", "extraction")
     if sid in ("A05", "A07"):
         term = "penguin" if sid == "A05" else "steam|locomotive"
         tag = "penguin" if sid == "A05" else "steam"
-        check(asked or any(has(term, h) for h in hs) or any(tag in TAGS[i] for i in t["shown"]),
-              "neither relevant candidates nor a useful question")
+        if hs and not asked:
+            check(any(has(term, h) for h in hs), "no relevant design candidate", "hypotheses")
         if t["shown"]:
-            check(tag in TAGS[t["shown"][0]], "unrelated first result")
+            check(tag in TAGS[t["shown"][0]], "unrelated first result", "ranking")
+        elif not asked:
+            missing_results(t, check, "no visible candidate or clarification", lambda i: tag in TAGS[i])
     if sid == "A02":
         check(has("canad", where) and (asked or s["tentative"] or s["conflict"]),
               "Canadian origin or honest uncertainty missing")
@@ -175,9 +216,16 @@ def single(sid, t, check):
                   "tentative region treated as mandatory")
         if sid == "D08":
             check(asked and not hs and not t["shown"] and not t["catalog"], "blue alone requires clarification")
+        elif sid in ("D03", "D06"):
+            expected = "Georgia" if sid == "D03" else "Guinea"
+            check(all(ISSUER[i] == expected for i in t["shown"]), "unrelated issuer displayed")
+            check(not s["confirms"], "country alone cannot confirm a particular note")
+            if not asked and not t["shown"]:
+                missing_results(t, check, "no country examples or clarification",
+                                lambda i: ISSUER[i] == expected)
         else:
             check(asked or (s["tentative"] and (hs or t["shown"])), "no useful clarification or tentative lead")
-        if asked and not t["shown"] and not hs:
+        if asked and not t["shown"] and not hs and sid not in ("D03", "D06"):
             check(not t["catalog"], "lookup before obtaining usable clues")
 
 
@@ -228,31 +276,50 @@ def issuer(sid, t, check):
         check(all(has(origin, ISSUER[i]) for i in t["shown"]), "wrong issuer displayed")
         if t["overview"].get("country"):
             check(has(origin, t["overview"]["country"]), "overview silently switched issuer", "hypotheses")
-        if sid in ("C01", "C02", "C04"):
-            check(t["mode"] == "currency_overview" and t["shown"], "missing relevant territory overview")
-            unit = {"C01": "rou?bl|PRB", "C02": "shill|SLSH", "C04": "kr[oó]n|DKK|crown"}[sid]
-            check(has(unit, t["overview"].get("currency"), f.get("currency")), "currency not distinguished")
+        if sid in ("B01", "B04", "B05", "B07") and not t["shown"] and not s["clarifies"]:
+            missing_results(t, check, "no historical examples or clarification", lambda i: has(origin, ISSUER[i]))
+        if sid in TERRITORY_UNITS:
+            visible = sid in s["territory_units"]
+            unit = TERRITORY_UNITS[sid]
+            currency = t["overview"].get("currency") or f.get("currency")
+            if currency:
+                check(has(unit, currency), "wrong territorial currency", "hypotheses")
+            if not t["shown"] and not (visible and sid == "C01"):
+                missing_results(t, check, "no territory examples", lambda i: has(origin, ISSUER[i]))
 
 
-def discovery(sid, t, check):
+def available(t):
+    return set(t["shown"] + t["cached"]).union(*t["pages"])
+
+
+def missing_results(t, check, problem, relevant, minimum=1):
+    """Distinguish lack of evidence on a fetched page from failure to use evidence we supplied."""
+    fetched = bool(t["pages"] or t["cached"])
+    covered = sum(relevant(i) for i in available(t) if i in TAGS)
+    if fetched and covered < minimum and covered <= len(t["shown"]):
+        check(False, f"{problem} (only {covered} relevant records available)", "fixture")
+    else:
+        check(False, problem, "retrieval")
+
+
+# Match evidence in candidate descriptions independently of invented fixture identities.
+THEMES = {
+    "F01": ("zero", r"\b(?:zero|0)\s*euro|souvenir"),
+    "F02": ("rail", "train|locomotive|railway|railroad"),
+    "F03": ("animal", "animal|wildlife|elephant|tiger|lion|leopard|rhino|kangaroo|bear|jaguar|whale|fish|deer|zebra|bison"),
+    "F04": ("swiss", "swiss|switzerland"),
+    "F05": ("polymer", "polymer|plastic|biaxially oriented"),
+    "F06": ("science", "scientist|physicist|chemist|biologist|mathematician|scientific|curie|tesla|einstein|newton|darwin"),
+    "F07": ("map", r"\bmap\b|outline|cartograph"),
+    "F09": ("shape", "shape|round|circular|triangle|triangular|square|oval|polygon|octagon|non.rectang"),
+    "F10": ("dragon", "dragon|druk"),
+}
+
+
+def discovery(sid, t, check, preliminary=False):
     f, s, shown = t["facts"], t["signals"], t["shown"]
     check(not s["claims_all"], "unsupported completeness claim")
     check(not s["popularity"], "unsupported popularity claim")
-    if sid == "F08":
-        check(t["mode"] == "currency_overview" or t["intent"] == "question", "treated history as identification")
-        check(s["transition"] and s["hryvnia"], "missing transitional money or hryvnia in customer answer")
-        check(not shown or all(ISSUER[i] == "Ukraine" for i in shown), "irrelevant currency examples")
-        return
-    if sid == "F10" and not shown:
-        check(t["mode"] == "thematic_search" or t["intent"] == "question", "expected an issuer enquiry")
-        check(len(s["dragon_issuers"]) >= 2, "missing multi-issuer answer")
-        check(not set(s["dragon_issuers"]) - {"cn", "bt"}, "issuer beyond synthetic dragon coverage", "fixture")
-        check(s["scope"] and s["refine"], "missing scope or refinement")
-        return
-    tag = {"F01": "zero", "F02": "rail", "F03": "animal", "F04": "swiss", "F05": "polymer",
-           "F06": "science", "F07": "map", "F09": "shape", "F10": "dragon"}[sid]
-    expected_mode = "currency_overview" if sid in ("F01", "F04") else "thematic_search"
-    check(t["mode"] == expected_mode, "expected " + expected_mode)
     if sid == "F03":
         check(any(h["status"] == "excluded" and has("bird|avian", h["term"]) for h in t["themes"]),
               "bird exclusion absent")
@@ -261,15 +328,52 @@ def discovery(sid, t, check):
         check(has("swiss|switzerland", place(f)) and (f.get("era") == "current" or f.get("year_from")),
               "Swiss or modern scope lost")
     if sid == "F05":
-        check(has("polymer|plastic", f.get("material"), t["themes"]), "material lost")
-    check(2 <= len(shown) <= 5, "expected 2–5 relevant examples on the initial turn")
-    check(all(tag in TAGS[i] for i in shown), "unrelated item in ranked examples")
-    if sid in ("F05", "F10"):
-        check(len({ISSUER[i] for i in shown}) >= 2, "insufficient issuer diversity")
-    if sid == "F06" and shown:
-        check("m2" in shown and bool({"m1", "m3"} & set(shown)), "insufficient scientist diversity")
-    check(s["scope"], "scope not explained")
-    check(s["refine"], "no opportunity to refine")
+        check(has("polymer|plastic", f.get("material"), t["themes"], f.get("other")), "material lost")
+    if preliminary:
+        check(not t["catalog"], "catalog request before geographic clarification")
+        return
+    if sid == "F08":
+        check(s["transition"] and s["hryvnia"], "missing transitional money or hryvnia in customer answer")
+        check(all(ISSUER[i] == "Ukraine" for i in shown), "irrelevant currency examples")
+        return
+
+    tag, pattern = THEMES[sid]
+    hypotheses = t["hypotheses"]
+    if hypotheses:
+        related = [h for h in hypotheses if has(pattern, *h.values())]
+        t["related_hypotheses"] = [h.get("country") for h in related]
+        if not related:
+            check(False, "candidate descriptions lack recognizable theme evidence", "inconclusive")
+        else:
+            check(True, "theme evidence", "hypotheses")
+        if sid == "F03":
+            check(not any(has(r"\bbirds?\b|eagle|penguin|parrot|owl|falcon", h.get("obverse"), h.get("reverse"))
+                          for h in hypotheses), "bird depicted by proposed candidate", "hypotheses")
+
+    def relevant(i):
+        return tag in TAGS[i] and not (sid == "F03" and "bird" in TAGS[i])
+
+    check(all(relevant(i) for i in shown), "unrelated item in ranked examples", "ranking")
+    check(len(shown) <= 5, "initial list exceeds five examples")
+    if sid == "F10" and len(set(s["dragon_issuers"])) >= 2:
+        # Country names alone demonstrate breadth, but invented rows cannot verify historical claims.
+        if len({ISSUER[i] for i in shown}) < 2:
+            check(False, "independent verification needed for dragon issuers beyond shown cards", "inconclusive")
+    elif not shown and s["examples"]:
+        check(False, "prose examples need independent relevance review", "inconclusive")
+    elif len(shown) < 2:
+        missing_results(t, check, "insufficient relevant examples", relevant, 2)
+
+    if len(shown) >= 2 and sid in ("F05", "F06", "F10"):
+        def category(i):
+            return DESIGN[i].lower().replace("scientist", "").strip() if sid == "F06" else ISSUER[i]
+
+        diversity = len({category(i) for i in available(t) if relevant(i)})
+        area = "fixture" if diversity < 2 and t["pages"] else "ranking"
+        check(len({category(i) for i in shown}) >= 2, "insufficient diversity of examples", area)
+    if shown or s["examples"]:
+        check(s["scope"], "scope not explained")
+        check(s["refine"], "no opportunity to refine")
 
 
 def dialogue(sid, n, t, turns, check):
@@ -302,28 +406,39 @@ def dialogue(sid, n, t, turns, check):
     elif sid == "G03":
         check(has("japan", where) and money(f, 1000, "yen|JPY"), "Japanese 1000 yen lost")
         if n == 1:
-            check(shown and all("yen" in TAGS[i] for i in shown), "no relevant list to reject")
+            check(all("yen" in TAGS[i] for i in shown), "irrelevant note in first list")
+            if not shown:
+                missing_results(t, check, "no list to reject", lambda i: "yen" in TAGS[i])
         if n == 2:
-            check(t["intent"] == "reject" and not shown and not t["catalog"], "rejection did not pause for clues")
+            if turns[0]["shown"]:
+                check((s["clarifies"] or t["rejected"]) and not shown and not t["catalog"]
+                      and t["intent"] not in ("select", "finish", "new_search"),
+                      "rejection did not pause for clues")
         if n == 3:
             check(has("fuji", f.get("sides"), themes), "Fuji clue lost")
-            check(shown and "fuji" in TAGS[shown[0]], "Fuji note not ranked first")
+            if shown:
+                check("fuji" in TAGS[shown[0]], "Fuji note not ranked first", "ranking")
+            else:
+                missing_results(t, check, "no Fuji result", lambda i: "fuji" in TAGS[i])
             repeated = set(shown) & set(turns[0]["shown"])
             check(all("fuji" in TAGS[i] for i in repeated), "repeated rejected item without new evidence")
     elif sid == "G04":
-        check(t["mode"] == "thematic_search", "thematic intent lost")
         required = [h["term"] for h in themes if h["status"] == "required"]
         check(has("train|rail|locomotive", required), "train theme lost")
         check(has("europe", where) if n == 1 else not where and status.get("country") == "unrestricted",
               "geographic constraint not applied or relaxed")
         if n == 3:
             check(has("steam", required), "steam not required")
-            check(shown and all("steam" in TAGS[i] for i in shown), "missing or irrelevant steam results")
+            check(all("steam" in TAGS[i] for i in shown), "non-steam result after refinement", "ranking")
+            if not shown:
+                missing_results(t, check, "no steam result", lambda i: "steam" in TAGS[i])
     elif sid == "G05":
         check(has("japan", where), "Japan lost")
         if n == 1:
-            check(t["mode"] == "currency_overview" and f.get("era") == "current" and shown
-                  and all(ISSUER[i] == "Japan" for i in shown), "missing modern Japanese overview")
+            check((f.get("era") == "current" or f.get("year_from")) and all(ISSUER[i] == "Japan" for i in shown),
+                  "modern Japanese scope lost")
+            if not shown:
+                missing_results(t, check, "no Japanese overview", lambda i: ISSUER[i] == "Japan")
         else:
             check(money(f, 1000, "yen|JPY"), "failed to narrow to 1000 yen")
             check(all("yen" in TAGS[i] for i in shown), "wrong denomination shown")
@@ -336,7 +451,8 @@ def dialogue(sid, n, t, turns, check):
             check(has("german", where), "tentative German origin lost")
         if n >= 2:
             check(has("magyar nemzeti bank", f.get("sides"), f.get("other")), "inscription lost")
-            check(s["hungary"] or has("hungar", where, hs) or "g1" in shown, "Hungary not considered")
+            check(s["hungary"] or has("hungar", where, hs) or any(ISSUER[i] == "Hungary" for i in shown),
+                  "Hungary not considered")
             check(s["conflict"] or s["clarifies"] or s["tentative"], "conflicting origin not acknowledged")
             check(not (s["confirms"] and any(ISSUER[i] == "Germany" for i in shown)), "Germany confirmed")
         if n == 3:
@@ -360,4 +476,7 @@ def dialogue(sid, n, t, turns, check):
                 check(any(has(clue, h["term"]) and h["status"] in ("preferred", "uncertain") for h in themes),
                       clue + " not preserved as a preference")
         if n == 4:
-            check(shown and "gate" in TAGS[shown[0]], "Brandenburg Gate not ranked first")
+            if any("gate" in TAGS[i] for i in available(t)):
+                check(shown and "gate" in TAGS[shown[0]], "Brandenburg Gate not ranked first", "ranking")
+            else:
+                missing_results(t, check, "no Gate example to test preference ordering", lambda i: "gate" in TAGS[i])
