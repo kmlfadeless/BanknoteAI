@@ -168,7 +168,7 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     # Unknown / unrestricted fields.
     unrestricted = [*reading.unrestricted, *(update.unrestricted_fields if update else [])]
     unknown = [*reading.unknown, *(update.unknown_fields if update else [])]
-    if reading.applies_to_asked:
+    if reading.applies_to_asked and not (reading.unknown or reading.unrestricted):  # named fields: just those
         if obj.asked:
             (unknown if reading.applies_to_asked == "unknown" else unrestricted).extend(obj.asked)
             changes["codes"].append(f"short_reply_{reading.applies_to_asked}_for_asked")

@@ -56,6 +56,7 @@ class SearchJob:
     error: CatalogError | None = None
     objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
     decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
+    already_searched: set = field(default_factory=set)  # request keys paid for earlier in this chat
 
     @property
     def searched(self) -> bool:
@@ -102,6 +103,8 @@ class SearchJob:
         for index, known in enumerate(self.plans):
             if known.key() == plan.key():
                 return self._execute(index)
+        if tuple(str(v) for v in plan.key()) in self.already_searched:
+            raise ToolRefused("search_by_catalog_number", "this number was already looked up in this chat")
         self.plans.append(plan)
         return self._execute(len(self.plans) - 1)
 

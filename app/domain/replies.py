@@ -49,6 +49,7 @@ _IDENTIFY = re.compile(r"\b(?:i have|i own|i found|i got|i inherited|my (?:bankn
 _FORGET = re.compile(r"\b(?:forget|drop|remove|ignore|never ?mind|no longer)\b(?: about)?(?: the)?\s+([\w -]+?)"
                      r"(?=[,.;!?]|\s+(?:and|show|just|please|$)|$)")
 _NOT_THEME = re.compile(r"\b(?:but not|except|other than|excluding|without|no)\s+(?:the\s+|any\s+)?"
+                        r"(?!(?:particular|specific|special|preference|idea|clue|matter|need|one)\b)"
                         r"([a-z][\w-]*(?:\s+[a-z][\w-]*)?)")
 
 

@@ -109,7 +109,7 @@ class LlmBrain:
                 HumanMessage(f"What the customer said: {describe_criteria(criteria)}"),
             ])
         except Exception as error:
-            log.warning("currency overview failed: %s", error)
+            log.warning("currency overview failed: %s", type(error).__name__)
             return None
 
 

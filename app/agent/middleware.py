@@ -111,7 +111,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
         try:
             result = handler(request)
         except Exception as error:  # the model gets the error and can answer without the tool
-            log.warning("tool %s failed: %s", call["name"], error)
+            log.warning("tool %s failed: %s", call["name"], type(error).__name__)
             return ToolMessage(content=f"Tool error: {error}", tool_call_id=call["id"], name=call["name"], status="error")
         log.info("tool %s took %.2fs", call["name"], time.monotonic() - started)
         return result

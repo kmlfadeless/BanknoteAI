@@ -303,13 +303,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         objective = objective_of(state)
         decision = decision_of(state)
         rounds = state.get("clarification_rounds", 0) + 1
-        agent = state.get("agent_question")
+        agent = state.get("agent_question")  # already checked against earlier questions (search_flow.may_ask)
         if agent:
             field_name = agent.get("field") or "other"
             objective = dialogue.ask_record(objective, dialogue.Decision("ask", [field_name], "search_step_asked"))
             return {**_say(agent["question"]), "objective": objective.model_dump(mode="json"),
                     "clarification_rounds": rounds, "agent_question": None}
-        if question := search_flow.ambiguous_issuer(deps, _criteria(state)):  # our sourced note asks better
+        if question := search_flow.issuer_question(deps, state, _criteria(state), objective):  # sourced note
             objective = dialogue.ask_record(objective, dialogue.Decision("ask", ["country"], "ambiguous_issuer"))
             return {**_say(question), "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
         if decision.action == "ask" and decision.fields and state.get("phase") not in AFTER_RESULTS \
@@ -407,6 +407,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             if comparison.identification is not None:
                 ref.identification = notes[comparison.identification]
                 named += 1
+        titles = [r.identification.title for r in shown_refs if r.identification]
+        for ref in shown_refs:  # one name for several records: neutral labels, never the same identity twice
+            if ref.identification and titles.count(ref.identification.title) > 1:
+                ref.shared_hypothesis = max(ref.shared_hypothesis, titles.count(ref.identification.title))
         return {"results": [r.model_dump() for r in refs],
                 "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}}
 
@@ -562,9 +566,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return {**_say(prompts.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
         thematic = objective_of(state).mode == SearchMode.THEMATIC_SEARCH
         chosen = [ref.id for ref in mine]
-        if thematic:
+        if thematic:  # added to what was saved before (also from earlier lists)
+            deps.store.save(runtime.context.chat_id, chosen)
             chosen = list(dict.fromkeys([*state.get("selected_item_ids", []), *chosen]))
-        deps.store.choose(runtime.context.chat_id, chosen)
+        else:
+            deps.store.choose(runtime.context.chat_id, chosen)
         names = ", ".join(render.own_name(ref) for ref in mine)
         reply = prompts.SAVED_TO_FOUND if thematic else prompts.MINE_SAVED
         return {**_say(reply.format(names=names, kind=state["item_kind"])), "mine_number": None,
@@ -677,7 +683,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def route_after_compare(state: SearchState) -> str:
         """Nothing linked: say so (not a list of the country). Too many to show: more details first."""
-        if not state["results"]:
+        if state.get("search_outcome") in ("unconfirmed", "empty"):
             return "report_unconfirmed"
         count = len(state["results"])
         identification = objective_of(state).mode != SearchMode.THEMATIC_SEARCH

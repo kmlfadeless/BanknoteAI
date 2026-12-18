@@ -259,6 +259,17 @@ class PostgresResultsStore:
                 (item_ids, chat_id, chat_id),
             )
 
+    def save(self, chat_id: str, item_ids: list[str]) -> None:
+        if item_ids:
+            with self._pool.connection() as conn:
+                conn.execute(
+                    """UPDATE search_results r SET visible = true, chosen = true, updated_at = now()
+                       WHERE r.chat_id = %s AND r.item_id = ANY(%s)
+                         AND r.search_no = (SELECT max(s.search_no) FROM search_results s
+                                            WHERE s.chat_id = r.chat_id AND s.item_id = r.item_id)""",
+                    (chat_id, item_ids),
+                )
+
     def hide(self, chat_id: str, item_ids: list[str]) -> None:
         if item_ids:
             with self._pool.connection() as conn:
