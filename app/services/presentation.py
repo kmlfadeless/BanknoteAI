@@ -41,6 +41,9 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
     number the customer gave (everything it returned is relevant). own_query: records the catalog returned for the
     customer's OWN words (a text search): relevant when identifying one item, not proof of a theme."""
     selection = Selection()
+    # A text hit that contradicts the customer's facts (a 1 ruble coin for "1 kopeika") is a near miss: shown only
+    # when no record fits without a contradiction, never next to one that does.
+    clean = any(r.conflicts == 0 and not any(c in r.evidence for c in EXCLUDING) for r in ranked)
     for r in ranked:
         linked = links.get(r.item_id)
         if linked is None and r.hypothesis is not None and mode != SearchMode.THEMATIC_SEARCH:
@@ -54,7 +57,7 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
             # required theme) is not visible in it: then it is considered, not presented as a possible match.
             theme_ok = r.theme_status in ("not_required", "verified")
             show = not excluded and (keep_all or linked is not None or supported
-                                     or (r.item_id in own_query and theme_ok))
+                                     or (r.item_id in own_query and theme_ok and (r.conflicts == 0 or not clean)))
         if excluded:
             selection.ruled_out += 1
             continue

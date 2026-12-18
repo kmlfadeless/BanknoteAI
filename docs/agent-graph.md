@@ -122,8 +122,12 @@ place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) vali
 - "Only Germany" about zero euro souvenir notes keeps their issuer first (`zero_euro`, then the country): the
   catalog lists all of them under one issuer, so the overview keeps the notes whose title or design names the
   country. A face value of 0 euro always makes `zero_euro` the issuer, never the Eurozone (`eu`), so the model's
-  zero euro suggestions are no country conflict; Numista has no issuer of that name, so its browse is the same one
-  request as a text search ("0 euro").
+  zero euro suggestions are no country conflict; Numista has no issuer of that name, so its browse and its search
+  are the same one request as a text search ("0 euro"), never the page of a country named next to it ("about
+  Ukraine": the notes that name Ukraine are kept locally).
+- when identifying one item, a record the catalog returned for the customer's words that contradicts their facts
+  (a 1 ruble coin for "1 kopeika") is only considered, not presented, while another record fits without a
+  contradiction (`presentation.select`); with nothing that fits, such near misses are still shown.
 - an overview searches an uncertain single year ("approximately 2015") with five years either side; when none of
   the catalog page's titles names the currency in our model's words and the customer named no currency, the page
   of their country and years is kept (sorted by face value) instead of being thrown away.
