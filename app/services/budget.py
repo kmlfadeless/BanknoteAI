@@ -47,15 +47,20 @@ class BudgetLimits:
     tool_calls: int = 12
     picture_queries: int = 3  # Wikimedia Commons API searches
     image_downloads: int = 16  # picture bytes fetched for the picture check (Commons and catalog image hosts)
+    # Searches of the fallback picture sources (Smithsonian, Europeana, Openverse), at most 2 each, only for items
+    # Commons found nothing for (app/services/enrichment.py).
+    open_source_queries: int = 6
     seconds: float = 90.0
 
     def for_details(self) -> BudgetLimits:
         return BudgetLimits(catalog_search=0, catalog_metadata=0, catalog_details=1, catalog_figures=0,
-                            model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0, seconds=30.0)
+                            model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0,
+                            open_source_queries=0, seconds=30.0)
 
     def for_figures(self) -> BudgetLimits:
         return BudgetLimits(catalog_search=0, catalog_metadata=0, catalog_details=0, catalog_figures=1,
-                            model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0, seconds=30.0)
+                            model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0,
+                            open_source_queries=0, seconds=30.0)
 
 
 _FAMILY_RESOURCE = {SEARCH: "catalog_search", METADATA: "catalog_metadata", DETAILS: "catalog_details",

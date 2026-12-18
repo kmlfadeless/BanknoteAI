@@ -29,6 +29,7 @@ from app.agent.schemas import FoundEntry, ResultRef
 from app.agent.state import ChatContext
 from app.agent.picture_check import PictureCheck
 from app.agent.pictures import CommonsPictures
+from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.domain.images import DisabledImageAnalyzer, ImageAnalyzer, ImageUnavailable, analyzer_for
@@ -223,7 +224,8 @@ class ChatService:
                                          as_node=node)
                 state = self._state(chat_id)
                 refs = [ResultRef(**r) for r in state.get("results", [])]
-                self._store.set_pictures(chat_id, {r.id: r.pictures for r in refs if r.pictures})
+                self._store.set_pictures(chat_id, {r.id: r.pictures for r in refs if r.pictures},
+                                         {r.id: r.open_sources for r in refs if r.open_sources})
         items = {}
         for ref in shown(state).values():
             item = render.catalog_item(self._memory, chat_id, ref)
@@ -425,7 +427,7 @@ class ChatService:
 
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
-                        database_url: str = "", commons_user_agent: str = "",
+                        database_url: str = "", commons_user_agent: str = "", open_source_settings: dict | None = None,
                         quota_settings: dict | None = None, tool_plugins: str | None = None,
                         image_settings: dict | None = None, model_settings: dict | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
@@ -472,7 +474,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
                         comparator=LocalComparator(), pictures_check=PictureCheck(), registry=registry,
-                        search_model=chat_model, lazy_pictures=True)
+                        search_model=chat_model, lazy_pictures=True,
+                        open_sources=configured_sources(open_source_settings or {}))
     service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats, catalog)
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}

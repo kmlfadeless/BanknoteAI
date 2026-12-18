@@ -16,7 +16,7 @@ import math
 import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal, get_args
+from typing import Annotated, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
@@ -418,19 +418,50 @@ class Identifications(BaseModel):
 
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------
-class Picture(BaseModel):
-    """A picture from Wikimedia Commons (free licence): may be saved, shown with its author and licence. Never
-    Numista's pictures (those live only in the short-term memory)."""
+# Where an open-licence picture comes from: its name on the page ("" = Wikimedia Commons, also in older rows).
+PICTURE_SOURCES = {"": "Wikimedia Commons", "smithsonian": "Smithsonian Open Access", "europeana": "Europeana",
+                   "openverse": "Openverse"}
 
-    file: str  # "File:Zimbabwe $10 billion 2008 Obverse.jpg"
-    image: str  # a thumbnail link (upload.wikimedia.org)
-    page: str  # the file's page on Commons: author, licence, full size
+
+class Picture(BaseModel):
+    """An open-licence picture (Wikimedia Commons, or a fallback source: app/integrations/open_sources.py): may be
+    saved, shown with its author, licence and source. Never Numista's pictures (those live only in the short-term
+    memory)."""
+
+    file: str  # "File:Zimbabwe $10 billion 2008 Obverse.jpg"; another source: the record's title
+    image: str  # a thumbnail link (upload.wikimedia.org, or the source's own)
+    page: str  # the file's (record's) page: author, licence, full size
     author: str = ""
     licence: str = ""
     side: Literal["obverse", "reverse", ""] = ""
+    source: Literal["", "smithsonian", "europeana", "openverse"] = ""  # "": Wikimedia Commons
     # Compared with the catalog's own picture (in memory only): verified (looks alike), unverified (could not be
     # compared). Rejected ones (look different) are never shown or saved.
     check: Literal["verified", "unverified", ""] = ""
+
+    @property
+    def source_name(self) -> str:
+        return PICTURE_SOURCES.get(self.source, "Wikimedia Commons")
+
+
+class OpenSourceFact(BaseModel):
+    """A museum record that shows the item (Smithsonian Open Access, Europeana): its link and its open (CC0) facts.
+    Saved with the result. Never Numista's data: only what that museum's record says."""
+
+    source: Literal["Smithsonian", "Europeana"]
+    url: str  # the record's public page
+    licence: str = "CC0"  # of the metadata
+    title: str = ""  # the record's own title
+    years: str = ""
+    material: str = ""
+    dimensions: str = ""
+    notes: str = ""
+
+    # The facts one record may add to another's.
+    FIELDS: ClassVar[tuple[str, ...]] = ("years", "material", "dimensions", "notes")
+
+    def missing(self) -> set[str]:
+        return {name for name in self.FIELDS if not getattr(self, name)}
 
 
 def ai_id(identification: Identification) -> str:
@@ -475,7 +506,9 @@ class ResultRef(BaseModel):
     theme_status: str = ""  # verified | hypothesis | unverified | not_required
     shared_hypothesis: int = 0  # how many listed records share this hypothesis (0/1: none)
     revision: int = 0  # the published list this reference belongs to (stale list actions are refused)
-    pictures: list[Picture] = Field(default_factory=list)  # from Wikimedia Commons (app/agent/pictures.py)
+    pictures: list[Picture] = Field(default_factory=list)  # open licence (app/services/enrichment.py)
+    # Museum records that show the item (Smithsonian first, Europeana filling only what it lacks): our saved data.
+    open_sources: list[OpenSourceFact] = Field(default_factory=list)
     # Rejected earlier in this chat, shown again because the customer since corrected these fields (said so).
     reconsidered: list[str] = Field(default_factory=list)
 
@@ -503,7 +536,8 @@ class FoundItem(BaseModel):
     title_source: Literal["ai_hypothesis", ""] = ""
     years: str | None = None
     description: str | None = None
-    pictures: list[Picture] = Field(default_factory=list)  # Wikimedia Commons only; none: "No image"
+    pictures: list[Picture] = Field(default_factory=list)  # open licence only; none: "No image"
+    open_sources: list[OpenSourceFact] = Field(default_factory=list)  # museum records (never Numista's data)
 
 
 class FoundEntry(BaseModel):

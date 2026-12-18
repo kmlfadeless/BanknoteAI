@@ -85,6 +85,9 @@ class Dependencies:
     knowledge: Callable[..., list[dict]] = search_knowledge  # our reference notes (app/knowledge)
     # True: the list is published first and the page asks for the Commons pictures afterwards (production).
     lazy_pictures: bool = False
+    # The fallback open-licence sources after Commons, in priority order (app/integrations/open_sources.py): only
+    # those whose credentials are set. Switched on and off with `find_pictures`.
+    open_sources: list = field(default_factory=list)
 
 
 def plans_left(state: dict) -> bool:

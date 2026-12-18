@@ -37,6 +37,8 @@ def create_app(config_class: type = Config) -> Flask:
             base_url=app.config["LLM_BASE_URL"],
             numista_api_key=app.config["NUMISTA_API_KEY"], database_url=app.config["DATABASE_URL"],
             commons_user_agent=app.config["COMMONS_USER_AGENT"],
+            open_source_settings={k: app.config[k] for k in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY",
+                                                             "OPENVERSE_CLIENT_ID", "OPENVERSE_CLIENT_SECRET")},
             quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
                                                       "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET")},
             tool_plugins=app.config["TOOL_PLUGINS"],

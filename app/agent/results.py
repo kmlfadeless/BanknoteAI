@@ -20,7 +20,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, Field
 
-from app.agent.schemas import FoundEntry, FoundItem, ItemKind, Picture, ResultRef
+from app.agent.schemas import FoundEntry, FoundItem, ItemKind, OpenSourceFact, Picture, ResultRef
 
 
 class StoredResult(BaseModel):
@@ -41,7 +41,8 @@ class StoredResult(BaseModel):
     title: str | None = None  # our model's HYPOTHESIS (None: only the N# is known); never verified by saving
     years: str | None = None
     description: str | None = None
-    pictures: list[Picture] = Field(default_factory=list)  # Wikimedia Commons only (never Numista's)
+    pictures: list[Picture] = Field(default_factory=list)  # open licence only (never Numista's)
+    open_sources: list[OpenSourceFact] = Field(default_factory=list)  # museum records (never Numista's data)
     visible: bool = False
     chosen: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -56,12 +57,12 @@ class StoredResult(BaseModel):
                    item_id=ref.id, numista_id=ref.numista_id, url=ref.url, title=title, status=saved_status(ref),
                    years=known.years() if known else None,
                    description=known.description if known and not shared else None,
-                   pictures=ref.pictures, visible=visible)
+                   pictures=ref.pictures, open_sources=ref.open_sources, visible=visible)
 
     def found_item(self) -> FoundItem:
         return FoundItem(numista_id=self.numista_id, url=self.url, item_id=self.item_id, status=self.status,
                          title=self.title, years=self.years,
-                         description=self.description, pictures=self.pictures,
+                         description=self.description, pictures=self.pictures, open_sources=self.open_sources,
                          title_source="ai_hypothesis" if self.title else "")
 
 
@@ -106,8 +107,10 @@ class ResultsStore(Protocol):
         becomes invisible.
         Returns how many of the chat's items are still in Found."""
 
-    def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]]) -> None:
-        """Commons pictures found after the list was saved (lazy enrichment), for the chat's latest list."""
+    def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]],
+                     sources: dict[str, list[OpenSourceFact]] | None = None) -> None:
+        """Open-licence pictures (and museum records) found after the list was saved (lazy enrichment), for the
+        chat's latest list."""
 
     def delete_chat(self, chat_id: str, keep_found: bool) -> None:
         """The chat is deleted: its results go, except those in Found when the customer keeps them."""
@@ -186,12 +189,17 @@ class InMemoryResultsStore:
                          for r in self.rows]
             return sum(1 for r in self.rows if r.chat_id == chat_id and r.visible)
 
-    def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]]) -> None:
-        """Commons pictures found after the list was saved (lazy enrichment): the latest list of the chat."""
+    def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]],
+                     sources: dict[str, list[OpenSourceFact]] | None = None) -> None:
+        """Open-licence pictures (and museum records) found after the list was saved (lazy enrichment): the latest
+        list of the chat."""
+        sources = sources or {}
         with self._lock:
             latest = max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
-            self._update(chat_id, lambda r: {"pictures": pictures[r.item_id]}
-                         if r.search_no == latest and r.item_id in pictures else {})
+            self._update(chat_id, lambda r: (
+                ({"pictures": pictures[r.item_id]} if r.item_id in pictures else {})
+                | ({"open_sources": sources[r.item_id]} if r.item_id in sources else {}))
+                if r.search_no == latest else {})
 
     def delete_chat(self, chat_id: str, keep_found: bool) -> None:
         with self._lock:
