@@ -90,3 +90,15 @@ Runs are traced in LangSmith when `LANGSMITH_TRACING` is on: one thread per chat
   - throwaway PostgreSQL;
   - fake HTTP sessions and scripted models.
 - `tests/test_acceptance.py` covers the brief's acceptance list.
+- `make test`: isolated offline unit tests (`-m "not integration and not llm"`).
+- `make test-integration`: the offline end-to-end tests (graph, chat service, web app, database). `tests/conftest.py`
+  marks a test `integration` when it uses the `chat`, `fx`, `client`, `pool` or `app` fixture.
+- `make test-llm` (`scripts/test-live.sh`): live model tests in `tests/live`, only when invoked, never in CI (they
+  skip themselves without `BANKNOTEAI_LIVE_LLM=1`).
+  - Only `OPENROUTER_API_KEY` is passed, read from `.env` without printing it; the `.env` itself is hidden.
+  - The socket guard still blocks every host except OpenRouter. The catalog is synthetic (no Numista adapter at
+    all), the pictures and the QA agent are fakes, and tracing is off.
+  - `tests/live/budget.py` holds a hard cumulative budget: 50 real requests over all runs. It is checked before
+    every request and counted in `.live-llm-budget.json` (git-ignored: counts and tokens per stage only).
+    Automatic retries are off (`max_retries=0`).
+  - The tests assert structured results (criteria, objective, hypotheses, request counts), not wording.

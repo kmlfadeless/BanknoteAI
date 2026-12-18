@@ -30,3 +30,6 @@ Thumbs.db
 
 # Developer chat-log exports (diagnostic input only: never committed)
 chat-*.json
+
+# Live model test counts (our own numbers: requests, tokens per stage)
+.live-llm-budget.json
