@@ -41,7 +41,7 @@ transcripts are saved. Numbers are per-scenario deltas from the existing request
 reported USD subtotal with a missing-price count, or null when wholly unavailable. The retry count
 observes the application's shorter identification retry. Transport retries remain off.
 
-Each new report stores `run: "live"`, the SHA-256 of `scenarios.json`, rubric version 3 and the
+Each new report stores `run: "live"`, the SHA-256 of `scenarios.json`, rubric version 4, each row's scenario fingerprint and the
 application Git HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive
 creation. Earlier reports retain their original rubric (rubric 1 reports have no version field) and
 should be compared by scenario and turn, or replayed (below).
@@ -69,7 +69,7 @@ application's shorter retry is recovered. A turn without any model call is not a
 | PASS | All applicable checks succeeded. |
 | FAIL | A functional expectation failed. Per-turn checks distinguish extraction, hypotheses, state, retrieval and ranking. |
 | ERROR | Provider, structured output, application or evaluation failure; see `error.category`. |
-| INCONCLUSIVE | A fixture limitation or insufficient evidence prevents judgment. Pytest represents these as skips. |
+| INCONCLUSIVE | Only soft issues: `fixture` (synthetic evidence missing), `review` (prose a person must judge), `replay` (observation not recorded) or `incomplete` (a mandatory turn missing). Pytest represents these as skips. |
 | SKIPPED | Budget stop or unexecuted case. |
 
 Pass rates use PASS and FAIL only. A fixture gap cannot cancel an independent violation.
@@ -80,6 +80,32 @@ The `fixture` check marks insufficient synthetic evidence. The `inconclusive` ch
 requiring human review, such as a prose-only list of issuers. Inspect the returned pages, cached
 IDs, active facts and shown cards before attributing a failure to a model or the application.
 An empty synthetic page alone cannot establish whether the real catalog would have had a match.
+
+## Where the expectations live
+
+Single-message scenarios carry an `expect` entry in `scenarios.json`, read by plain Python in `checks.py`:
+`facts` (`no_place`, `place`/`not_place`, `amount`, `unit`, `year`, `clues`), `candidate` (one hypothesis
+must satisfy all of `country`, `amount`, `unit`, `with`, `year`, `min_value` at once), `relevant` (a pattern
+over a fixture record's issuer and private tags), `origin`, `currency`, `theme`, `diverse`, `no_confirm` and
+`lead_or_ask`. Denominations use `value`. Dialogues (G) and a few specifics (A01 magnitude, B01 pre-union,
+B03 circulation, B08 billions, D07, D08, F03–F05, F08, F10) stay in Python. `expect` is evaluation data,
+not model input: the scenario fingerprint covers id, kind, level and messages only.
+
+The summary shows PASS of all attempted rows and PASS of judged rows (PASS + FAIL) per group, the
+reasons behind INCONCLUSIVE and the categories behind ERROR, and the warning count.
+
+## Changes to expectations in rubric 4
+
+| Cases | Change and reason |
+|---|---|
+| A, B, C identify | Candidate relevance is judged within one candidate: the expected issuer, amount, unit and clues must all appear in the same hypothesis. A right-country candidate beside an unrelated clue no longer passes (A01, A08 used to accept any Zimbabwe or Australia candidate). The partial-extraction warning requires a fitting candidate to use the clue. |
+| All workflow | "Displayed" means the items of this turn's picker, joined to the state by list number; the state may hold more results. |
+| A05, A07, B, C, D03, D06, F, G | A displayed record that contradicts the request fails, even when the fixture held no correct record, unless the application itself labelled it "contradicted". A labelled one is a ranking failure if a relevant record was available, otherwise a fixture gap. Missing records with nothing displayed stay a fixture gap. |
+| C01, C02, C04, F08, G01, G02, G05, G06 | Prose keywords never make a row pass: refusals and negations contain them too. Structured evidence passes (displayed records, hypotheses, overview currency, questions); prose alone is `review`; nothing at all fails. F08 passes when karbovanets and hryvnia records are displayed. Territories need examples; a trailing question is no substitute. The "tentative", "scope" and "refine" prose signals were removed. |
+| All | All scripted messages, and the follow-up a scope question earns, must have been answered before PASS (`incomplete` otherwise), also in replay. An unanswered scope question is scored as a scope question. |
+| B02, C03, C05, D01, D05, G03, G05, G08 | The amount is checked strictly. A stated unit that contradicts the customer fails; an unrecorded unit is a warning. Candidates follow the same rule. |
+| All | A shorter retry recovers its own length-stopped call (same turn), not the first failed call in the list. |
+| Replay | Rows carry a fingerprint of their scenario input; a changed fingerprint is never re-scored. Older rows without one are matched by id, group, level and expected text, with a warning. |
 
 ## Changes to expectations in rubric 3
 
@@ -144,7 +170,10 @@ call, reads sources without changing them and writes a new `reports/replays/<UTC
 with `run: "replay"` and the source file name, SHA-256, rubric, commit and dataset hash. Replays are not
 fresh live runs and never replace them.
 
-Signals and pages are not re-derived: the reply text was never stored. A rule that reads an observation the
+Rows whose fingerprint differs from the current scenario are copied, not re-scored; rows without a
+fingerprint (before rubric 4) are matched by id, group, level and expected text and carry a warning. Before
+rubric 4 "shown" was the state's result list: up to the display limit of eight it equals the picker,
+a longer list counts as unrecorded. Signals and pages are not re-derived: the reply text was never stored. A rule that reads an observation the
 source did not record (rubric 1 lacks pages, cached IDs and four signals) is marked `[replay] … needs
 unrecorded …` and is unverifiable. An independent recorded violation still fails. Rows without turns, from
 another dataset version or stopped by an error are copied unchanged with a `replay` note. Older reports
@@ -153,8 +182,9 @@ have only usage counters, so their failed-call counts cannot exclude manual inte
 ## Offline validation
 
 In the test image, with the project mounted at /app, networking disabled and no credentials, run
-`python -m tests.live.extended.validate`. This checks the dataset, fixture IDs, scoring controls,
+`python -m tests.live.extended.validate`. This checks the dataset, its `expect` patterns against the
+fixture, negative controls for every rubric 4 rule (wrong observations that must not pass), scoring controls,
 real ranking and filtering with fixed Fuji, Gate, steam and bird-exclusion evidence,
-rubric 3 rules, error categories, the call log, warning capture, replay of an incomplete report,
+error categories, the call log, warning capture, replay of an incomplete report,
 temporary JSON round trip, default discovery and all group selectors. All pytest subprocesses use
 `--collect-only`. It does not open the live budget file or create a live report.
