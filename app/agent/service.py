@@ -19,7 +19,7 @@ from app.agent import devlog, render
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
-from app.agent.graph import AFTER_RESULTS, Dependencies, build_graph, shown
+from app.agent.graph import AFTER_RESULTS, Dependencies, build_graph, plans_left, shown
 from app.agent.llm import LlmBrain, create_chat_model
 from app.agent.memory import ShortTermMemory
 from app.agent.numista import NumistaCatalog
@@ -32,6 +32,8 @@ from app.agent.pictures import CommonsPictures
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.services import budget
+from app.tools import build_registry
+from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import InMemoryQuota, PostgresQuota, Quota, QuotaPolicy
 
 MAX_MESSAGE_LENGTH = 2000
@@ -65,6 +67,8 @@ class ChatService:
         self.settings: dict = {}  # model and catalog, for the developer log
         self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
         self.progress = Tracker()  # what a running request is doing: the waiting animation
+        self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
+        self.quota = None
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         self._chats.remember_user(user_id, name, email)
@@ -164,11 +168,21 @@ class ChatService:
                                             "mine_number": number},
                          lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
 
+    def tools_on(self, user_id: str | None) -> frozenset[str] | None:
+        """The customer's tool switches (None: the defaults; no settings store)."""
+        return self.tool_settings.enabled(user_id) if self.tool_settings and user_id else None
+
+    def _catalog_allowed(self, user_id: str | None, tool: str = "search_catalog") -> bool:
+        tools = self.tools_on(user_id)
+        return tools is None or tool in tools
+
     def more_search(self, user_id: str, chat_id: str, revision: object = None) -> dict:
         """"One more search": exactly one more catalog request, with the next plan kept from the last search."""
+        if not self._catalog_allowed(user_id):
+            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
         state = self._state(chat_id)
         self._check_revision(state, revision)
-        if state.get("plan_cursor", 0) + 1 >= len(state.get("search_plans") or []):
+        if not plans_left(state):
             raise ChatStateError("There is no other search to try. Tell me more details instead.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage("One more search, please")], "more_search": True},
                          lambda phase: phase in AFTER_RESULTS or phase == "describe",
@@ -182,15 +196,17 @@ class ChatService:
         if not isinstance(revision, int) or revision != state.get("published_revision", 0):
             raise ChatStateError("This list has been replaced by a newer one. Please use the latest list.")
 
-    def details(self, chat_id: str, number: object, user_id: str | None = None) -> dict:
+    def details(self, chat_id: str, number: object, user_id: str | None = None, revision: object = None) -> dict:
         """"More details" opened under a listed item. The list has only Numista's summary: the full data costs ONE
         request, the first time (kept in the short-term memory for the next opening). Shown only: never saved,
         never sent to the LLM. No graph run: the dialogue does not change."""
-        ref = self._listed(self._state(chat_id), _number(number))
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, _number(number))
         if ref is None:
             raise ChatStateError("That item is not in the list any more.")
         item = self._memory.get(chat_id, ref.id)
-        if (item is None or item.record != "full") and self._catalog is not None:
+        if (item is None or item.record != "full") and self._catalog is not None and self._catalog_allowed(user_id):
             try:
                 with budget.opened(budget.TurnBudget(budget.BudgetLimits().for_details(), user_id=user_id)):
                     fetched = self._catalog.get(ref.id)
@@ -201,11 +217,16 @@ class ChatService:
                 self._memory.put(chat_id, [item])
         return render.details(ref, item)
 
-    def printing_figures(self, chat_id: str, number: object, user_id: str | None = None) -> dict:
+    def printing_figures(self, chat_id: str, number: object, user_id: str | None = None,
+                         revision: object = None) -> dict:
         """"Show printing figures" under an item's "More details": ONE Numista request, only when the customer asks.
         Shown and kept with the item in the short-term memory (a second click costs nothing); never saved, never
         sent to the LLM. No graph run: the dialogue does not change."""
-        ref = self._listed(self._state(chat_id), _number(number))
+        if not self._catalog_allowed(user_id):
+            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, _number(number))
         if ref is None:
             raise ChatStateError("That item is not in the list any more.")
         item = self._memory.get(chat_id, ref.id)
@@ -262,7 +283,7 @@ class ChatService:
                         payload,
                         self._config(chat_id) | self._trace_config(chat_id)
                         | {"callbacks": [self.progress.handler(chat_id)]},
-                        context=ChatContext(user_id=user_id, chat_id=chat_id),
+                        context=ChatContext(user_id=user_id, chat_id=chat_id, tools=self.tools_on(user_id)),
                     )
             finally:
                 self.progress.finish(chat_id)
@@ -274,7 +295,7 @@ class ChatService:
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
-                and result.get("plan_cursor", 0) + 1 < len(result.get("search_plans") or []),
+                and plans_left(result),
                 "chat_title": display_title(*self._title_of(user_id, chat_id))}
 
     def _title_of(self, user_id: str, chat_id: str) -> tuple[str | None, str | None]:
@@ -306,7 +327,7 @@ class ChatService:
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "",
-                        quota_settings: dict | None = None) -> ChatService:
+                        quota_settings: dict | None = None, tool_plugins: str | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
     chat_model = create_chat_model(api_key, model, base_url)
@@ -328,16 +349,22 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         checkpointer.setup()
         store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
         quota = PostgresQuota(pool, policy)
+        settings_store = PostgresToolSettings(pool)
     else:
         checkpointer, store, chats = InMemorySaver(), InMemoryResultsStore(), InMemoryChatStore()
+        settings_store = InMemoryToolSettings()
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
+    registry = build_registry(tool_plugins)
+    deployment = {"catalog": "numista" if numista_api_key else "demo"}
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
-                        qa_agent=build_qa_agent(chat_model, tools), catalog=catalog, memory=memory,
-                        comparator=LocalComparator(), pictures_check=PictureCheck())
+                        qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
+                        comparator=LocalComparator(), pictures_check=PictureCheck(), registry=registry,
+                        search_model=chat_model)
     service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats, catalog)
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
+    service.tool_settings = ToolSettings(registry, settings_store, deployment)
     return service
 
 

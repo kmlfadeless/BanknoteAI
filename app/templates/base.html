@@ -18,8 +18,9 @@
                 </a>
                 {% if session.user %}
                 <nav class="site-nav" aria-label="Main">
-                    <a href="{{ url_for('chat.chats') }}" {% if request.blueprint == 'chat' and request.endpoint != 'chat.found' %}aria-current="page"{% endif %}>Chats</a>
+                    <a href="{{ url_for('chat.chats') }}" {% if request.blueprint == 'chat' and request.endpoint not in ('chat.found', 'chat.search_settings') %}aria-current="page"{% endif %}>Chats</a>
                     <a href="{{ url_for('chat.found') }}" {% if request.endpoint == 'chat.found' %}aria-current="page"{% endif %}>Found</a>
+                    <a href="{{ url_for('chat.search_settings') }}" {% if request.endpoint == 'chat.search_settings' %}aria-current="page"{% endif %}>Search settings</a>
                 </nav>
                 {% endif %}
             </div>

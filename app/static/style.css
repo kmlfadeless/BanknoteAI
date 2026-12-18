@@ -291,3 +291,13 @@ html { scroll-padding-top: calc(var(--header-h) + 3.5rem); }
     .chat-head { position: static; }
     html { scroll-padding-top: calc(var(--header-h) + .5rem); }
 }
+
+/* Search settings */
+.settings-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .9rem 1.1rem; margin: 1rem 0; }
+.settings-card h2 { margin: 0 0 .5rem; font-size: 1.05rem; }
+.setting { display: flex; gap: .7rem; align-items: flex-start; padding: .45rem 0; cursor: pointer; }
+.setting input { margin-top: .3rem; }
+.setting small { color: var(--muted); }
+.setting.is-off strong { color: var(--muted); }
+.setting-note { color: #9a5b13 !important; }

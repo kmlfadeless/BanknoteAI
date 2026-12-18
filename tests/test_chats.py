@@ -167,3 +167,26 @@ def test_progress_results_are_counts():
     pictures = {"results": [{"pictures": [{}]}, {"pictures": []}, {}]}
     assert _result("find_pictures", pictures, "banknote") == "Pictures found for 1 of 3 banknotes"
     assert _result("name_items", {"results": [{}]}, "banknote") is None
+
+
+def test_search_settings_page_and_api(chat, client):
+    from app.tools import build_registry
+    from app.tools.settings import InMemoryToolSettings, ToolSettings
+
+    chat.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "demo"})
+    page = client.get("/settings/search").get_data(as_text=True)
+    assert "Local-only mode" in page and "Numista catalog search" in page and "Years in other calendars" in page
+    saved = client.post("/api/settings/search", json={"changes": {"local_only": True}}).get_json()
+    assert saved["local_only"] and "search_catalog" not in chat.service.tools_on("user-1")
+    refused = client.post("/api/settings/search", json={"changes": {"resolve_country": False}})
+    assert refused.status_code == 400
+    assert client.post("/api/settings/search", data="x").status_code == 400  # JSON only
+
+
+def test_a_button_of_an_older_list_is_refused(chat, client):
+    describe(chat)
+    revision = chat.state()["published_revision"]
+    response = client.post(f"/api/chat/{chat.id}/mine", json={"number": 1, "revision": revision + 5})
+    assert response.status_code == 409 and "newer" in response.get_json()["error"]
+    response = client.post(f"/api/chat/{chat.id}/details", json={"number": 1, "revision": revision})
+    assert response.status_code == 200

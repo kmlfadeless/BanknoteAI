@@ -138,7 +138,7 @@
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
         `<br><span class="source">${render(`Source: ${link}`)}</span>`;
-      if (active) about.appendChild(moreDetails(item.number));
+      if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
       if (active && picker.mine_buttons) {
         const actions = document.createElement("div");
         actions.className = "card-actions";
@@ -255,7 +255,7 @@
 
   // "More details" (folded): asked from the server the first time it is opened. The printing figures only on a
   // further click (one more catalog request).
-  function moreDetails(number, known = null) {
+  function moreDetails(number, known = null, revision = undefined) {
     const details = document.createElement("details");
     details.className = "item-more";
     const summary = document.createElement("summary");
@@ -264,7 +264,7 @@
     details.append(summary, body);
     if (known) {
       details.dataset.loaded = "";
-      fillDetails(body, known, number);
+      fillDetails(body, known, number, revision);
       return details;
     }
     details.addEventListener("toggle", async () => {
@@ -273,7 +273,7 @@
       body.innerHTML = '<p class="details-loading"><span class="working-coin" aria-hidden="true"></span>' +
         "Getting the catalog details…</p>";
       try {
-        fillDetails(body, await postJson(script.dataset.detailsUrl, { number }), number);
+        fillDetails(body, await postJson(script.dataset.detailsUrl, { number, revision }), number, revision);
         details.dataset.loaded = "";
       } catch (error) {
         body.innerHTML = "";
@@ -288,7 +288,7 @@
     return details;
   }
 
-  function fillDetails(body, data, number) {
+  function fillDetails(body, data, number, revision = undefined) {
     body.innerHTML = "";
     const rows = document.createElement("dl");
     rows.className = "item-rows";
@@ -305,7 +305,7 @@
         ask.disabled = true;
         ask.textContent = "Asking the catalog…";
         try {
-          cell.textContent = (await postJson(script.dataset.figuresUrl, { number })).figures;
+          cell.textContent = (await postJson(script.dataset.figuresUrl, { number, revision })).figures;
         } catch (error) {
           ask.disabled = false;
           ask.textContent = "Show printing figures";

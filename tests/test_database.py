@@ -166,3 +166,49 @@ def test_deleting_a_chat_on_postgres(pool):
     assert [i.numista_id for i in service.found("user-1")[0].items] == ["N#D2", "N#D3"]
     service.remove_from_found("user-1", kept)
     assert set(_rows_of(pool, kept).values()) == {0} and service.found("user-1") == []
+
+
+def test_the_request_counter_is_shared_and_refuses_before_sending(pool):
+    from datetime import UTC, datetime
+
+    from app.services.quota import PostgresQuota, QuotaPolicy, QuotaRefused
+
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO users (id, email) VALUES ('q-user', 'q@example.org') ON CONFLICT DO NOTHING")
+    now = lambda: datetime(2026, 12, 18, tzinfo=UTC)  # noqa: E731
+    quota = PostgresQuota(pool, QuotaPolicy(monthly_limit=103, safety_reserve=100, user_daily_limit=2), now=now)
+    quota.reserve("q-user", "search")
+    quota.reserve("q-user", "details")
+    with pytest.raises(QuotaRefused) as error:  # the customer's daily limit
+        quota.reserve("q-user", "search")
+    assert error.value.reason == "user_daily"
+    quota.reserve(None, "metadata")
+    with pytest.raises(QuotaRefused) as error:  # the app's monthly allowance (limit minus reserve)
+        quota.reserve(None, "metadata")
+    assert error.value.reason == "monthly"
+    status = PostgresQuota(pool, quota.policy, now=now).status()  # another process sees the same counts
+    assert status["used_by_app"] == 3 and status["remaining"] == 0
+    assert status["by_family"] == {"search": 1, "details": 1, "metadata": 1}
+
+
+def test_the_counter_fails_closed_when_the_database_is_gone():
+    from app.services.quota import PostgresQuota, QuotaRefused
+
+    class Broken:
+        def connection(self):
+            raise OSError("down")
+
+    with pytest.raises(QuotaRefused) as error:
+        PostgresQuota(Broken()).reserve("u", "search")
+    assert error.value.reason == "store_unavailable"
+
+
+def test_tool_switches_are_saved_per_customer(pool):
+    from app.tools.settings import PostgresToolSettings
+
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO users (id, email) VALUES ('s-user', 's@example.org') ON CONFLICT DO NOTHING")
+    store = PostgresToolSettings(pool)
+    store.save("s-user", {"search_catalog": False, "find_pictures": False})
+    store.save("s-user", {"find_pictures": True})
+    assert store.choices("s-user") == {"search_catalog": False, "find_pictures": True}

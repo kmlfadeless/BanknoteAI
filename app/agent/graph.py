@@ -38,7 +38,11 @@ from app.agent.schemas import (
     ResultRef,
     SearchCriteria,
 )
+from app.knowledge.retriever import search_knowledge
 from app.services import evaluation
+from app.tools import build_registry, search_agent
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
+from app.tools.search_agent import SearchJob
 from app.agent.state import (
     MAX_CLARIFICATION_ROUNDS,
     MAX_RESULTS_SHOWN,
@@ -64,6 +68,15 @@ class Dependencies:
     # (the pictures that look alike, a verdict for the log). The default keeps them all (tests, no network).
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] = field(
         default=lambda found, numista: (found, ""))
+    registry: ToolRegistry = field(default_factory=build_registry)  # typed tools and plugins (app/tools)
+    search_model: object | None = None  # a chat model with bind_tools: the tool-calling search step (None: plans)
+    knowledge: Callable[..., list[dict]] = search_knowledge  # our reference notes (app/knowledge)
+
+
+def plans_left(state: dict) -> bool:
+    """Is there a planned lookup not tried yet ("One more search")?"""
+    done = set(state.get("plans_done") or [])
+    return any(i not in done for i in range(len(state.get("search_plans") or [])))
 
 
 # --- Helpers -------------------------------------------------------------------------------------------------
@@ -237,18 +250,22 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {"identifications": [i.model_dump() for i in found]}
 
     def search_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """ONE catalog lookup per turn (app/agent/lookup.py): the best plan for our model's hypotheses and the
-        customer's criteria; the other plans are kept for an explicit "one more search". The data goes to the
-        chat's short-term memory; the state only gets item ids, how they were found and our plans."""
-        return run_search(state, runtime, cursor=0)
+        """ONE catalog lookup per turn (app/agent/lookup.py). With a tool-calling model and several options, the
+        model chooses (app/tools/search_agent.py: local tools first, then one catalog tool); otherwise the best plan
+        (fast path). The other plans are kept for an explicit "one more search". The data goes to the chat's
+        short-term memory; the state only gets item ids, how they were found and our plans."""
+        return run_search(state, runtime, more=False)
 
     def search_more(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """The customer asked for one more search: the next deferred plan (the turn's budget allows one)."""
-        cursor = state.get("plan_cursor", 0) + 1
-        return run_search(state, runtime, cursor=cursor) | {"more_search": None}
+        """The customer asked for one more search: the next plan not tried yet (one request)."""
+        return run_search(state, runtime, more=True) | {"more_search": None}
 
-    def run_search(state: SearchState, runtime: Runtime[ChatContext], cursor: int) -> dict:
+    def run_search(state: SearchState, runtime: Runtime[ChatContext], more: bool) -> dict:
         criteria = _criteria(state)
+        enabled = tools_on(runtime)
+        if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
+            return {"search_failed": True, "search_error": local_only_reply(criteria), "catalog_hits": [],
+                    "last_search": {"skipped": "catalog switched off (local-only mode)", "requests": 0}}
         candidates = [Identification(**i) for i in state.get("identifications", [])]
         place_from = "customer"
         if not criteria.has_place():  # for the description search: the countries our LLM expects
@@ -262,20 +279,39 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                        "countries": criteria.countries, "related_countries": criteria.related_countries,
                        "regions": criteria.regions, "place_text": criteria.place_text, "era": criteria.era,
                        "queries": trace}
-        if cursor == 0:
-            plans = lookup.plan_searches(state["item_kind"], candidates, criteria, country_codes, trace)
-        else:
+        if more:
             plans = [lookup.Plan(**p) for p in state.get("search_plans", [])]
-        if cursor >= len(plans):
-            return {"search_failed": False, "catalog_hits": [], "plan_cursor": cursor,
+            done = list(state.get("plans_done") or [])
+        else:
+            plans = lookup.plan_searches(state["item_kind"], candidates, criteria, country_codes, trace)
+            done = []
+        if "search_by_catalog_number" not in enabled:  # switched off: no number plans either
+            plans = [p for p in plans if p.method != lookup.BY_NUMBER]
+        left = [i for i in range(len(plans)) if i not in done]
+        if not left:
+            return {"search_failed": False, "catalog_hits": [], "plans_done": done,
                     "last_search": last_search | {"requests": 0, "plans": len(plans), "no_plan_left": True}}
-        try:
-            hits = lookup.execute(plans[cursor], deps.catalog, deps.comparator, state["item_kind"], candidates,
-                                  criteria, trace, SEARCH_LIMIT)
-        except CatalogError as error:
-            return {"search_failed": True, "search_error": unavailable_reply(error), "plan_cursor": cursor,
-                    "search_plans": [p.to_dict() for p in plans],
-                    "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
+        job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, criteria, plans, trace,
+                        SEARCH_LIMIT, done=[])
+        agent_run = None
+        if not more and deps.search_model is not None and len(plans) > 1:
+            context = ToolContext(user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
+                                  phase=state.get("phase") or "describe", enabled=enabled,
+                                  revision=state.get("result_revision", 0),
+                                  services={"knowledge": deps.knowledge})
+            agent_run = search_agent.run(deps.search_model, deps.registry, context, job)
+            last_search["agent"] = agent_run.to_dict() | {"tool_calls": context.calls}
+        if not job.searched:  # fast path: the best plan (or the next one for "one more search")
+            try:
+                job.run_option(left[0])
+            except ToolRefused:
+                pass
+        done = done + job.done
+        if job.error is not None:
+            return {"search_failed": True, "search_error": unavailable_reply(job.error), "plans_done": done,
+                    "search_plans": [p.to_dict() for p in job.plans],
+                    "last_search": last_search | {"error": getattr(job.error, "reason", "unavailable")}}
+        hits, plans = job.hits, job.plans
         rejected = set(state.get("rejected_item_ids", []))
         excluded = set(criteria.excluded_countries)
         kept = [h for h in hits if h.item.id not in rejected
@@ -286,9 +322,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             found_by[hit.found_by] = found_by.get(hit.found_by, 0) + 1
         return {"catalog_hits": [{"id": h.item.id, "found_by": h.found_by, "identification": h.identification}
                                  for h in kept],
-                "search_plans": [p.to_dict() for p in plans], "plan_cursor": cursor, "search_error": None,
+                "search_plans": [p.to_dict() for p in plans], "plans_done": done, "search_error": None,
                 "last_search": last_search | {"requests": len([q for q in trace if "hits" in q]), "plans": len(plans),
-                                              "plan": cursor, "found_by": found_by,
+                                              "plan": done[-1] if done else None, "found_by": found_by,
                                               "left_out": len(hits) - len(kept)}}
 
     def compare_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -360,6 +396,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         locally by their file names and then compared with Numista's pictures (in memory only): a picture that
         looks different is not used (app/agent/pictures.py)."""
         refs = [ResultRef(**r) for r in state.get("results", [])]
+        if "find_pictures" not in tools_on(runtime):  # switched off (or local-only mode): no Commons request
+            return {"picture_search": {"skipped": "switched off"}}
         shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
         plan = state.get("overview_plan") if state.get("overview") else None
         info = CurrencyOverview(**plan["info"]) if plan and plan.get("info") else None
@@ -407,6 +445,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         year_from, year_to = plan["years"]
         trace: list[dict] = []
         last_search = {"overview": plan["info"], "countries": plan["codes"], "years": plan["years"], "queries": trace}
+        if "browse_currency" not in tools_on(runtime):  # switched off (or local-only mode): no catalog request
+            return {"search_failed": True, "search_error": local_only_reply(criteria),
+                    "last_search": last_search | {"skipped": "catalog switched off", "requests": 0}}
         try:
             items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
         except CatalogError as error:
@@ -500,8 +541,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {**_say(prompts.MINE_SAVED.format(names=names, kind=state["item_kind"])), "mine_number": None,
                 "selected_item_ids": [ref.id for ref in mine]}
 
-    def answer_question(state: SearchState) -> dict:
-        """The question-answering agent gets only our own data: numbers, N# and our LLM identification."""
+    def answer_question(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The question-answering agent gets only our own data: numbers, N# and our LLM identification (on demand,
+        through its tools, which follow the customer's switches)."""
         screen = _on_screen(state)
         analysis = _analysis(state)
         focus = () if analysis.refers_to_all else tuple(n for n in analysis.selected_numbers if n in screen)
@@ -510,11 +552,14 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             kind=state["item_kind"],
             numbers=tuple(screen),
             selected_numbers=tuple(n for n, r in screen.items() if r.id in selected),
-            facts={n: {"numista_id": r.numista_id,
-                       "identification": r.identification.model_dump() if r.identification else None}
+            facts={n: {"numista_id": r.numista_id, "found_by": r.found_by, "confidence": r.confidence,
+                       "our_identification": r.identification.model_dump(exclude_none=True) if r.identification
+                       else None, "provenance": "our model's hypothesis, not verified by the catalog"}
                    for n, r in screen.items()},
             focus_numbers=focus,
             question=state.get("pending_question"),
+            user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
+            phase=state.get("phase") or "results", enabled_tools=tools_on(runtime),
         )
         conversation = [m for m in state["messages"] if isinstance(m, (HumanMessage, AIMessage))]
         result = deps.qa_agent.invoke({"messages": conversation}, context=context)
@@ -527,7 +572,23 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return _say(prompts.FINISH)
 
     def more_plans(state: SearchState) -> bool:
-        return state.get("plan_cursor", 0) + 1 < len(state.get("search_plans", []))
+        return plans_left(state)
+
+    def tools_on(runtime: Runtime[ChatContext]) -> frozenset[str]:
+        """The customer's tool switches (from the server, per run); None in the context: the defaults."""
+        chosen = runtime.context.tools
+        return chosen if chosen is not None else deps.registry.enabled({}, {})
+
+    def local_only_reply(criteria: SearchCriteria) -> str:
+        words = " ".join(v for v in (criteria.place_text, criteria.currency, criteria.denomination,
+                                     *criteria.other) if v)
+        notes = deps.knowledge(words, criteria.year_from, criteria.year_to, 2) if words.strip() else []
+        notes = [n for n in notes if n.get("kind") != "country" or len(notes) == 1]
+        if not notes:
+            return f"{prompts.LOCAL_ONLY} {prompts.LOCAL_ONLY_NOTHING}"
+        lines = [f"- **{n['title']}**: {n['text']} (Source: {n['sources'][0]['title']})" if n.get("sources")
+                 else f"- **{n['title']}**: {n['text']}" for n in notes]
+        return "\n".join([prompts.LOCAL_ONLY, "", prompts.LOCAL_ONLY_NOTES, *lines, "", prompts.LOCAL_ONLY_NOTHING])
 
     # --- Routing ---------------------------------------------------------------------------------------------
     def route_start(state: SearchState) -> str:
