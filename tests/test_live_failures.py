@@ -154,6 +154,18 @@ def test_the_first_reading_always_answers_material_and_other():
     assert {"material", "other"} <= set(required)
 
 
+@pytest.mark.parametrize("description, kept", [
+    ("A commemorative banknote in a square format.", True),  # a concrete shape satisfies "unusual shapes"
+    ("A triangular note.", True),
+    ("A tall, vertically oriented commemorative banknote.", False),  # an orientation is no shape
+])
+def test_a_concrete_shape_word_claims_an_unusual_shape_search(description, kept):
+    from app.domain.ranking import shows
+    [theme] = evaluation.theme_alternatives(["unusual shapes"])
+    candidate = Identification(title="60 Baht", country="Thailand", description=description)
+    assert shows(theme, evaluation.hypothesis_from(candidate, "banknote").depicts) is kept
+
+
 OVERVIEW = SearchObjective(mode=SearchMode.CURRENCY_OVERVIEW)
 YEN = SearchCriteria(countries=["jp"], denomination="1000 yen", currency="yen")
 FUJI = {"sides": [{"features": ["Mount Fuji"]}]}
