@@ -178,6 +178,9 @@ def _side(file: str) -> str:
     return "reverse" if _REVERSE.search(name) else "obverse" if _OBVERSE.search(name) else ""
 
 
+side_of = _side  # also for the titles of the other open sources (app/integrations/open_sources.py)
+
+
 def values_in(text: str) -> set[float]:
     """Face values a file name names: "1,000,000 Karbovantsiv", "UkraineP93b-5000Karbovantsiv", "$10 billion"."""
     found = set()

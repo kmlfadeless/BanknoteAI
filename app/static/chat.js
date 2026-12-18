@@ -275,13 +275,14 @@
     });
   }
 
-  // Wikimedia Commons pictures: their authors and licences, linked to the file pages (the licences ask for it).
+  // Open-licence pictures: their source, authors and licences, linked to the file pages (the licences ask for it).
   function credits(list) {
     const line = document.createElement("small");
     line.className = "picture-credit";
     const named = list.map((c) => {
       const who = [c.author, c.licence].filter(Boolean).join(", ");
-      return `<a href="${escape(c.page)}" target="_blank" rel="noopener noreferrer">Wikimedia Commons</a>` +
+      const source = escape(c.source || "Wikimedia Commons");
+      return `<a href="${escape(c.page)}" target="_blank" rel="noopener noreferrer">${source}</a>` +
         (who ? ` (${escape(who)})` : "");
     });
     line.innerHTML = `Picture${list.length > 1 ? "s" : ""}: ${named.join("; ")}`;

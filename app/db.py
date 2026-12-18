@@ -76,6 +76,8 @@ CREATE INDEX IF NOT EXISTS search_results_found ON search_results (user_id) WHER
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS pictures jsonb NOT NULL DEFAULT '[]';
 -- An AI suggestion's status ("AI suggestion, not verified in the catalog"), its numista_id is '' until matched.
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT '';
+-- Museum records that show the item (Smithsonian Open Access, Europeana: link and CC0 facts), never Numista's data.
+ALTER TABLE search_results ADD COLUMN IF NOT EXISTS open_sources jsonb NOT NULL DEFAULT '[]';
 
 -- Catalog request allowance (app/services/quota.py): aggregate counters only, no catalog content.
 CREATE TABLE IF NOT EXISTS api_quota (
@@ -233,22 +235,29 @@ class PostgresResultsStore:
                 cursor.executemany(
                     """INSERT INTO search_results (chat_id, search_no, number, user_id, kind, item_id, numista_id, url,
                                                    score, side_mismatch, title, years, description, pictures, visible,
-                                                   chosen, status)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                                   chosen, status, open_sources)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     [(r.chat_id, r.search_no, r.number, r.user_id, r.kind, r.item_id, r.numista_id, r.url, r.score,
                       r.side_mismatch, r.title, r.years, r.description, Jsonb([p.model_dump() for p in r.pictures]),
-                      r.visible, r.chosen, r.status) for r in rows],
+                      r.visible, r.chosen, r.status, Jsonb([f.model_dump() for f in r.open_sources]))
+                     for r in rows],
                 )
 
-    def set_pictures(self, chat_id: str, pictures: dict) -> None:
-        """Commons pictures found after the list was saved (lazy enrichment): the latest list of the chat."""
+    def set_pictures(self, chat_id: str, pictures: dict, sources: dict | None = None) -> None:
+        """Open-licence pictures (and museum records) found after the list was saved (lazy enrichment): the latest
+        list of the chat."""
+        latest = "AND search_no = (SELECT max(search_no) FROM search_results WHERE chat_id = %s)"
         with self._pool.connection() as conn, conn.transaction():
             for item_id, found in pictures.items():
                 conn.execute(
-                    """UPDATE search_results SET pictures = %s, updated_at = now()
-                       WHERE chat_id = %s AND item_id = %s
-                         AND search_no = (SELECT max(search_no) FROM search_results WHERE chat_id = %s)""",
+                    f"""UPDATE search_results SET pictures = %s, updated_at = now()
+                        WHERE chat_id = %s AND item_id = %s {latest}""",
                     (Jsonb([p.model_dump() for p in found]), chat_id, item_id, chat_id))
+            for item_id, facts in (sources or {}).items():
+                conn.execute(
+                    f"""UPDATE search_results SET open_sources = %s, updated_at = now()
+                        WHERE chat_id = %s AND item_id = %s {latest}""",
+                    (Jsonb([f.model_dump() for f in facts]), chat_id, item_id, chat_id))
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:
         with self._pool.connection() as conn:

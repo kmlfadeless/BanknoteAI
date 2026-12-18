@@ -32,7 +32,8 @@ to find a banknote or coin.</p>
                 {% if item.description %}<br>{{ item.description }}{% endif %}{% else %}<strong>Catalog item</strong>{% endif %}
                 {% if item.status %}<br><small class="result-status">{{ item.status }}</small>{% endif %}
                 <br><span class="source">Source: {% if item.url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Numista · {{ item.numista_id }}</a>{% elif item.numista_id %}Numista · {{ item.numista_id }}{% else %}our AI's suggestion, not verified in the catalog{% endif %}</span>
-                {% if item.pictures %}<br><small class="picture-credit">Picture{{ 's' if item.pictures | length > 1 }}: {% for picture in item.pictures %}<a href="{{ picture.page }}" target="_blank" rel="noopener noreferrer">Wikimedia Commons</a>{% if picture.author or picture.licence %} ({{ [picture.author, picture.licence] | select | join(', ') }}){% endif %}{{ '; ' if not loop.last }}{% endfor %}</small>{% endif %}
+                {% if item.pictures %}<br><small class="picture-credit">Picture{{ 's' if item.pictures | length > 1 }}: {% for picture in item.pictures %}<a href="{{ picture.page }}" target="_blank" rel="noopener noreferrer">{{ picture.source_name }}</a>{% if picture.author or picture.licence %} ({{ [picture.author, picture.licence] | select | join(', ') }}){% endif %}{{ '; ' if not loop.last }}{% endfor %}</small>{% endif %}
+                {% if item.open_sources %}<br><small class="picture-credit museum-record">Museum record{{ 's' if item.open_sources | length > 1 }}: {% for record in item.open_sources %}<a href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ record.source }}</a>{% set facts = [record.years, record.material, record.dimensions] | select | list %}{% if facts %} ({{ facts | join('; ') }}){% endif %}{{ '; ' if not loop.last }}{% endfor %}</small>{% endif %}
                 </div>
             </li>
         {% endfor %}

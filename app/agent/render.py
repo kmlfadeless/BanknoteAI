@@ -260,15 +260,17 @@ def _own(ref: ResultRef) -> dict:
 
 
 def _commons(ref: ResultRef, has_catalog_pictures: bool = False) -> dict:
-    """Wikimedia Commons pictures (found for the item, saved with it) come first: shown even after the short-term
-    memory has expired, with their author and licence. Without them: Numista's, while the memory has them. A Commons
-    picture that could not be compared with the catalog's ("unverified") never replaces a catalog picture."""
+    """Open-licence pictures (Wikimedia Commons or a fallback source; found for the item, saved with it) come first:
+    shown even after the short-term memory has expired, with their source, author and licence. Without them:
+    Numista's, while the memory has them. A picture that could not be compared with the catalog's ("unverified")
+    never replaces a catalog picture."""
     if not ref.pictures:
         return {}
     if has_catalog_pictures and any(p.check == "unverified" for p in ref.pictures):
         return {}
     return {"images": [p.image for p in ref.pictures], "links": [p.page for p in ref.pictures],
-            "credits": [{"page": p.page, "author": p.author, "licence": p.licence} for p in ref.pictures]}
+            "credits": [{"page": p.page, "author": p.author, "licence": p.licence, "source": p.source_name}
+                        for p in ref.pictures]}
 
 
 commons_pictures = _commons  # for the lazy enrichment (app/agent/service.py)

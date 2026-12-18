@@ -208,3 +208,26 @@ def test_tool_switches_are_saved_per_customer(pool):
     store.save("s-user", {"search_catalog": False, "find_pictures": False})
     store.save("s-user", {"find_pictures": True})
     assert store.choices("s-user") == {"search_catalog": False, "find_pictures": True}
+
+
+def test_museum_records_and_open_pictures_are_saved_on_postgres(pool):
+    """The fallback sources' data (app/integrations/open_sources.py): saved with the result and in Found."""
+    from app.agent.schemas import OpenSourceFact, Picture
+
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    chat_id = service.new_chat("user-1")
+    service.choose_kind("user-1", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=DETAILED)
+    service.send("user-1", chat_id, "red, with an eagle")
+    store = PostgresResultsStore(pool)
+    [row] = store.of_chat(chat_id)
+    assert row.open_sources == []  # the column exists, empty by default
+    picture = Picture(file="Demo Republic 20 dollars 2003", image="https://ids.si.edu/ids/thumb/1",
+                      page="https://collections.si.edu/1", licence="CC0", source="smithsonian")
+    record = OpenSourceFact(source="Smithsonian", url="https://collections.si.edu/1", years="2003",
+                            material="cotton paper", dimensions="146 x 73 mm")
+    store.set_pictures(chat_id, {row.item_id: [picture]}, {row.item_id: [record]})
+    [item] = service.found("user-1")[0].items
+    assert item.pictures == [picture] and item.open_sources == [record]
+    assert item.pictures[0].source_name == "Smithsonian Open Access"
