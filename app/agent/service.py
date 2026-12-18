@@ -19,7 +19,7 @@ from app.agent import devlog, render
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
-from app.agent.graph import AFTER_RESULTS, Dependencies, build_graph, plans_left, shown
+from app.agent.graph import AFTER_RESULTS, Dependencies, attach_pictures, build_graph, plans_left, shown
 from app.agent.llm import LlmBrain, create_chat_model
 from app.agent.memory import ShortTermMemory
 from app.agent.numista import NumistaCatalog
@@ -32,7 +32,7 @@ from app.agent.pictures import CommonsPictures
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.domain.images import DisabledImageAnalyzer, ImageAnalyzer, ImageUnavailable, analyzer_for
-from app.services import budget
+from app.services import budget, models, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import InMemoryQuota, PostgresQuota, Quota, QuotaPolicy
@@ -71,6 +71,11 @@ class ChatService:
         self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
         self.quota = None
         self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # identification by photo: not yet
+        self.models: models.ModelPool | None = None  # allowed models and role defaults
+        self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
+        self.preferences = models.Preferences()  # the customer's model choice
+        self.usage = usage.UsageStore()  # usage per chat
+        self.prices = usage.PriceTable("unset", {})
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         self._chats.remember_user(user_id, name, email)
@@ -113,6 +118,7 @@ class ChatService:
             self._chats.delete(chat_id, keep_stub=keep)
             self._graph.checkpointer.delete_thread(chat_id)
             self._memory.forget(chat_id)
+            self.usage.forget(chat_id)
         self._chat_locks.pop(chat_id, None)
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> None:
@@ -176,6 +182,55 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Number {number} is my {kind}")],
                                             "mine_number": number},
                          lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
+
+    def model_of(self, user_id: str | None) -> str | None:
+        """The customer's allowed model choice (None: the defaults)."""
+        chosen = self.preferences.get(user_id, "model") if user_id else None
+        return chosen if chosen and self.models and self.models.allowed(chosen) else None
+
+    def model_view(self, user_id: str) -> dict:
+        if self.models is None:
+            return {"choices": [], "chosen": None, "default": None}
+        return {"choices": [{"id": c.id, "label": c.label} for c in self.models.choices],
+                "chosen": self.model_of(user_id) or self.models.default, "default": self.models.default}
+
+    def choose_model(self, user_id: str, model_id: object) -> dict:
+        if self.models is None or not isinstance(model_id, str) or not self.models.allowed(model_id):
+            raise ChatStateError("That model is not one of the allowed choices.")
+        self.preferences.set(user_id, "model", model_id)
+        return self.model_view(user_id)
+
+    def enrich_pictures(self, user_id: str, chat_id: str, revision: object) -> dict:
+        """The Commons pictures of the published list, asked by the page after it shows the list (lazy enrichment).
+        Once per list (a second call returns what was found), refused for an older list, bounded by its own budget
+        (picture queries and downloads; never a catalog request)."""
+        if self.deps is None:
+            return {"items": {}}
+        with self._chat_locks[chat_id]:
+            state = self._state(chat_id)
+            self._check_revision(state, revision)
+            published = state.get("published_revision", 0)
+            if state.get("pictures_revision") != published and state.get("results"):
+                limits = budget.BudgetLimits(catalog_search=0, catalog_metadata=0)
+                enabled = self.tools_on(user_id) or self.deps.registry.enabled({}, {})
+                with budget.opened(budget.TurnBudget(limits, user_id=user_id)):
+                    update = attach_pictures(self.deps, state, chat_id, enabled)
+                node = "present_overview" if state.get("overview") else "present_results"
+                self._graph.update_state(self._config(chat_id), update | {"pictures_revision": published},
+                                         as_node=node)
+                state = self._state(chat_id)
+                refs = [ResultRef(**r) for r in state.get("results", [])]
+                self._store.set_pictures(chat_id, {r.id: r.pictures for r in refs if r.pictures})
+        items = {}
+        for ref in shown(state).values():
+            item = self._memory.get(chat_id, ref.id)
+            commons = render.commons_pictures(ref, has_catalog_pictures=bool(item and item.image_urls))
+            if commons:
+                items[ref.number] = commons
+        return {"items": items, "revision": state.get("published_revision", 0)}
+
+    def usage_of(self, chat_id: str) -> dict:
+        return self.usage.total(chat_id)
 
     def tools_on(self, user_id: str | None) -> frozenset[str] | None:
         """The customer's tool switches (None: the defaults; no settings store)."""
@@ -286,16 +341,20 @@ class ChatService:
             search_before = state.get("last_search")
             self.progress.start(chat_id, payload.get("item_kind") or state.get("item_kind"))
             turn = budget.TurnBudget(budget.BudgetLimits(), user_id=user_id)
+            recorder = usage.UsageRecorder(self.prices)
             try:
-                with budget.opened(turn):  # every metered call of this run is charged to this turn
+                # Every metered call of this run is charged to this turn; the customer's model choice applies.
+                with budget.opened(turn), models.selected(self.model_of(user_id)):
                     result = self._graph.invoke(
                         payload,
                         self._config(chat_id) | self._trace_config(chat_id)
-                        | {"callbacks": [self.progress.handler(chat_id)]},
+                        | {"callbacks": [self.progress.handler(chat_id), recorder]},
                         context=ChatContext(user_id=user_id, chat_id=chat_id, tools=self.tools_on(user_id)),
                     )
             finally:
                 self.progress.finish(chat_id)
+            turn_usage = recorder.summary(turn.summary())
+            chat_usage = self.usage.record(user_id, chat_id, turn_usage)
             # Saved in our own words (message.content): Numista data is only added when shown (_as_dict).
             saved = [("user" if isinstance(m, HumanMessage) else "assistant", str(m.content))
                      for m in result["messages"][before:] if isinstance(m, (HumanMessage, AIMessage))]
@@ -305,7 +364,8 @@ class ChatService:
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result),
-                "chat_title": display_title(*self._title_of(user_id, chat_id))}
+                "chat_title": display_title(*self._title_of(user_id, chat_id)),
+                "usage": {"message": _usage_for_customer(turn_usage), "chat": chat_usage}}
 
     def _title_of(self, user_id: str, chat_id: str) -> tuple[str | None, str | None]:
         chat = self._chats.titles(user_id).get(chat_id) or {}
@@ -337,16 +397,23 @@ class ChatService:
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "",
                         quota_settings: dict | None = None, tool_plugins: str | None = None,
-                        image_settings: dict | None = None) -> ChatService:
+                        image_settings: dict | None = None, model_settings: dict | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
-    chat_model = create_chat_model(api_key, model, base_url)
+    llm = model_settings or {}
+    choices = models.parse_choices(llm.get("LLM_MODEL_CHOICES"), model)
+    chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url), choices, model,
+                                  {"analysis": llm.get("LLM_MODEL_ANALYSIS", ""), "identification":
+                                   llm.get("LLM_MODEL_ANALYSIS", ""), "search": llm.get("LLM_MODEL_SEARCH", ""),
+                                   "qa": llm.get("LLM_MODEL_QA", "")})
+    prices = usage.PriceTable.parse(llm.get("LLM_PRICES"), llm.get("LLM_PRICE_TABLE_VERSION", ""))
     settings = quota_settings or {}
     policy = QuotaPolicy.from_settings(settings.get("NUMISTA_MONTHLY_LIMIT"), settings.get("NUMISTA_SAFETY_RESERVE"),
                                        settings.get("NUMISTA_USER_DAILY_LIMIT"), settings.get("NUMISTA_USAGE_OFFSET"))
     quota: Quota = InMemoryQuota(policy)
     tools = make_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
+    atexit.register(memory.start_janitor().set)  # scheduled expiry of catalog data
     if database_url:
         from langgraph.checkpoint.postgres import PostgresSaver
 
@@ -360,9 +427,11 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
         quota = PostgresQuota(pool, policy)
         settings_store = PostgresToolSettings(pool)
+        preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
     else:
         checkpointer, store, chats = InMemorySaver(), InMemoryResultsStore(), InMemoryChatStore()
         settings_store = InMemoryToolSettings()
+        preferences, usage_store = models.Preferences(), usage.UsageStore()
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
     registry = build_registry(tool_plugins)
     images = image_settings or {}
@@ -371,14 +440,23 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
                         comparator=LocalComparator(), pictures_check=PictureCheck(), registry=registry,
-                        search_model=chat_model)
+                        search_model=chat_model, lazy_pictures=True)
     service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats, catalog)
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
     service.tool_settings = ToolSettings(registry, settings_store, deployment)
     service.image_analyzer = analyzer
+    service.deps = deps
+    service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices
     return service
+
+
+def _usage_for_customer(turn: dict) -> dict:
+    """The message's usage for the chat page: totals only (developers get the details in the developer log)."""
+    return {k: turn.get(k) for k in ("model_calls", "tokens_in", "tokens_out", "cost_usd", "cost_source",
+                                     "cost_complete", "currency")} | {
+        "catalog_requests": sum((turn.get("catalog_requests") or {}).values())}
 
 
 def _mine(state: dict) -> list[int]:

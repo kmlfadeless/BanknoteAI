@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}How it works · {{ app_name }}{% endblock %}
+{% block content %}
+<h1>How the search works</h1>
+
+<details class="settings-card" open>
+    <summary><strong>What to write</strong></summary>
+    <p>Describe what you see, in English. Anything helps: the country or the words printed on it (in any script),
+    the value, the years, colours and pictures on each side. For example:</p>
+    <ul>
+        <li>“Ukrainian 100 hryvnias from 2014”</li>
+        <li>“A Zimbabwe note with a huge number of dollars”</li>
+        <li>“Not Russian, probably Ukrainian, says Національний банк України, around the 1990s”</li>
+        <li>“German note from 1923, printed on one side only”</li>
+        <li>“It says Banco Nacional, a red note with a ship”</li>
+        <li>“P-222a from Russia” (a catalogue number you read in a catalog)</li>
+    </ul>
+</details>
+
+<details class="settings-card">
+    <summary><strong>How sure the answer is</strong></summary>
+    <p>The assistant first forms its own ideas of what the item could be. These are guesses, never facts. Then it
+    looks in the Numista catalog (once per message) and orders the catalog items by how well they fit what
+    <em>you</em> said: the place, the value, the years and the pictures. When several items fit equally well, or
+    none fits everything, it says so. Open <strong>More details</strong> to see the catalog's own record and compare
+    it with your item.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Where the information comes from</strong></summary>
+    <ul>
+        <li><strong>Numista</strong>: catalog records, shown with “Source: Numista · N#…” and a link. They are kept only
+        while you use the chat (about an hour) and never saved.</li>
+        <li><strong>Wikimedia Commons</strong>: pictures with their author and licence.</li>
+        <li><strong>Our reference notes</strong>: short texts about issuers and currencies, each with its sources.</li>
+        <li><strong>The AI model</strong>: its general knowledge, always labelled as such.</li>
+    </ul>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Search settings and costs</strong></summary>
+    <p>In <a href="{{ url_for('chat.search_settings') }}">Search settings</a> you choose which tools the assistant
+    may use and which AI model answers. <strong>Local-only mode</strong> keeps everything on this server: no catalog
+    lookups and no pictures. Catalog lookups are limited (one per message, plus a daily limit); if something is not
+    found, the assistant offers <strong>One more search</strong> instead of searching again on its own. Each reply shows
+    what it cost: model calls, tokens and, when known, the price in US dollars.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Photos</strong></summary>
+    <p>Identification by photo is coming soon. Until then, please describe the item in words.</p>
+</details>
+{% endblock %}

@@ -98,6 +98,25 @@ CREATE TABLE IF NOT EXISTS api_quota_family (
     PRIMARY KEY (provider, period, family)
 );
 
+-- The customer's model choice and other preferences (app/services/models.py).
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id     text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    key         text NOT NULL,
+    value       text NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, key)
+);
+
+-- Usage per message (app/services/usage.py): counts, durations, model names and costs, no content.
+CREATE TABLE IF NOT EXISTS chat_usage (
+    id          bigserial PRIMARY KEY,
+    chat_id     text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    user_id     text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    summary     jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_usage_by_chat ON chat_usage (chat_id, id);
+
 -- The customer's tool switches ("Search settings", app/tools/settings.py).
 CREATE TABLE IF NOT EXISTS user_tool_settings (
     user_id     text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -217,6 +236,16 @@ class PostgresResultsStore:
                       r.side_mismatch, r.title, r.years, r.description, Jsonb([p.model_dump() for p in r.pictures]),
                       r.visible, r.chosen) for r in rows],
                 )
+
+    def set_pictures(self, chat_id: str, pictures: dict) -> None:
+        """Commons pictures found after the list was saved (lazy enrichment): the latest list of the chat."""
+        with self._pool.connection() as conn, conn.transaction():
+            for item_id, found in pictures.items():
+                conn.execute(
+                    """UPDATE search_results SET pictures = %s, updated_at = now()
+                       WHERE chat_id = %s AND item_id = %s
+                         AND search_no = (SELECT max(search_no) FROM search_results WHERE chat_id = %s)""",
+                    (Jsonb([p.model_dump() for p in found]), chat_id, item_id, chat_id))
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:
         with self._pool.connection() as conn:

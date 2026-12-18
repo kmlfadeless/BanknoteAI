@@ -196,6 +196,19 @@ def item_details(chat_id):
     return _run(lambda: service.details(chat_id, body.get("number"), session["user"]["id"], body.get("revision")))
 
 
+@bp.route("/api/chat/<chat_id>/pictures", methods=["POST"])
+@login_required
+def enrich_pictures(chat_id):
+    """{"revision": 3}: Commons pictures for the list the page shows (asked after the list is on screen)."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.enrich_pictures(session["user"]["id"], chat_id, body.get("revision")))
+
+
 @bp.route("/api/chat/<chat_id>/photo", methods=["POST"])
 @login_required
 def submit_photo(chat_id):
@@ -261,7 +274,9 @@ def search_settings():
     service = _service()
     if service is None or service.tool_settings is None:
         return render_template("chat_unavailable.html"), 503
-    return render_template("search_settings.html", view=service.tool_settings.view(session["user"]["id"]))
+    user_id = session["user"]["id"]
+    return render_template("search_settings.html", view=service.tool_settings.view(user_id),
+                           models=service.model_view(user_id))
 
 
 @bp.route("/api/settings/search", methods=["POST"])
@@ -278,3 +293,33 @@ def save_search_settings():
         return jsonify(service.tool_settings.update(session["user"]["id"], changes))
     except SettingsRefused as error:
         return jsonify(error=str(error)), 400
+
+
+@bp.route("/api/settings/model", methods=["POST"])
+@login_required
+def save_model_choice():
+    """{"model": "<allowed id>"}: the model for this customer's next messages (only allowlisted ids)."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    model_id = (request.get_json(silent=True) or {}).get("model") if request.is_json else None
+    try:
+        return jsonify(service.choose_model(session["user"]["id"], model_id))
+    except ChatStateError as error:
+        return jsonify(error=str(error)), 400
+
+
+@bp.route("/api/chat/<chat_id>/usage")
+@login_required
+def chat_usage(chat_id):
+    """This chat's usage so far (the owner only): messages, model calls, tokens, cost, catalog requests."""
+    service = _service()
+    if service is None or not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    return jsonify(service.usage_of(chat_id))
+
+
+@bp.route("/help")
+@login_required
+def help_page():
+    return render_template("help.html")

@@ -39,7 +39,7 @@ from app.agent.schemas import (
     SearchCriteria,
 )
 from app.knowledge.retriever import search_knowledge
-from app.services import evaluation
+from app.services import budget, evaluation
 from app.tools import build_registry, search_agent
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 from app.tools.search_agent import SearchJob
@@ -71,6 +71,46 @@ class Dependencies:
     registry: ToolRegistry = field(default_factory=build_registry)  # typed tools and plugins (app/tools)
     search_model: object | None = None  # a chat model with bind_tools: the tool-calling search step (None: plans)
     knowledge: Callable[..., list[dict]] = search_knowledge  # our reference notes (app/knowledge)
+    # True: the list is published first and the page asks for the Commons pictures afterwards (production).
+    lazy_pictures: bool = False
+
+
+def attach_pictures(deps: Dependencies, state: dict, chat_id: str, enabled: frozenset[str]) -> dict:
+    """Wikimedia Commons pictures for the shown items (the `find_pictures` tool), searched with our own data only
+    (the items' names from our LLM, the currency's names), matched to the items locally by their file names and then
+    compared with Numista's pictures (in memory only): a picture that looks different is never used (rejected), one
+    that could not be compared is "unverified" and never replaces a catalog picture on the page.
+    Used by the graph node, or after the list is published (`ChatService.enrich_pictures`)."""
+    refs = [ResultRef(**r) for r in state.get("results", [])]
+    if "find_pictures" not in enabled:  # switched off (or local-only mode): no Commons request
+        return {"picture_search": {"skipped": "switched off"}}
+    shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
+    plan = state.get("overview_plan") if state.get("overview") else None
+    info = CurrencyOverview(**plan["info"]) if plan and plan.get("info") else None
+    named = list({r.identification.title: r.identification for r in shown if r.identification}.values())
+    queries = pictures.queries(state["item_kind"], named, SearchCriteria(**state.get("criteria", {})), info)
+    turn = budget.current()
+    if turn is not None and queries:
+        allowed = max(0, min(len(queries), turn.remaining("picture_queries")))
+        queries = queries[:allowed]
+        if allowed:
+            turn.charge("picture_queries", allowed)
+    found = [Picture(**p) for p in deps.tools["find_pictures"].invoke({"queries": queries})] if queries else []
+    checked: dict[str, str] = {}
+    rejected = 0
+    for ref in shown:
+        item = deps.memory.get(chat_id, ref.id)
+        if item is None:
+            continue
+        fitting = pictures.fitting(item, found)
+        kept, verdict = deps.pictures_check(fitting, item.image_urls) if fitting else ([], "")
+        rejected += len(fitting) - len(kept)
+        state_of = "verified" if verdict and not verdict.startswith("not checked") else "unverified"
+        ref.pictures = [p.model_copy(update={"check": state_of}) for p in pictures.front_and_back(kept)]
+        if verdict:
+            checked[ref.numista_id] = verdict
+    return {"results": [r.model_dump() for r in refs],
+            "picture_search": {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}}
 
 
 def plans_left(state: dict) -> bool:
@@ -391,32 +431,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}}
 
     def find_pictures(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """After the Numista lookup: Wikimedia Commons pictures for the shown items (the `find_pictures` tool),
-        searched with our own data only (the items' names from our LLM, the currency's names), matched to the items
-        locally by their file names and then compared with Numista's pictures (in memory only): a picture that
-        looks different is not used (app/agent/pictures.py)."""
-        refs = [ResultRef(**r) for r in state.get("results", [])]
-        if "find_pictures" not in tools_on(runtime):  # switched off (or local-only mode): no Commons request
-            return {"picture_search": {"skipped": "switched off"}}
-        shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
-        plan = state.get("overview_plan") if state.get("overview") else None
-        info = CurrencyOverview(**plan["info"]) if plan and plan.get("info") else None
-        named = list({r.identification.title: r.identification for r in shown if r.identification}.values())
-        queries = pictures.queries(state["item_kind"], named, _criteria(state), info)
-        found = [Picture(**p) for p in deps.tools["find_pictures"].invoke({"queries": queries})] if queries else []
-        checked: dict[str, str] = {}
-        for ref in shown:
-            item = deps.memory.get(runtime.context.chat_id, ref.id)
-            if item is None:
-                continue
-            fitting = pictures.fitting(item, found)
-            kept, verdict = deps.pictures_check(fitting, item.image_urls) if fitting else ([], "")
-            state_of = "verified" if verdict and not verdict.startswith("not checked") else "unverified"
-            ref.pictures = [p.model_copy(update={"check": state_of}) for p in pictures.front_and_back(kept)]
-            if verdict:
-                checked[ref.numista_id] = verdict
-        return {"results": [r.model_dump() for r in refs],
-                "picture_search": {"queries": queries, "files": len(found), "checked": checked}}
+        """After the Numista lookup (when pictures are not loaded lazily by the page): Commons pictures."""
+        return attach_pictures(deps, state, runtime.context.chat_id, tools_on(runtime))
 
     def name_currency(state: SearchState) -> dict:
         """A currency in general: all its banknotes / coins in one list (app/agent/overview.py). Here our LLM names
@@ -702,7 +718,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                     ["report_search_error", "report_no_results", "compare_results"])
     graph.add_conditional_edges("compare_results", route_after_compare, ["ask_clarification", "name_items"])
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
-    graph.add_edge("name_items", "find_pictures")
+    graph.add_conditional_edges(
+        "name_items", lambda state: route_after_pictures(state) if deps.lazy_pictures else "find_pictures",
+        ["find_pictures", "present_overview", "present_results"])
     graph.add_conditional_edges("find_pictures", route_after_pictures,
                                 ["present_overview", "present_results"])
     graph.add_conditional_edges("name_currency", route_after_naming, ["browse_currency", END])

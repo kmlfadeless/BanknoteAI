@@ -80,6 +80,9 @@ class ResultsStore(Protocol):
         """The customer removed an item (or, without numista_id, the whole entry) from Found: it becomes invisible.
         Returns how many of the chat's items are still in Found."""
 
+    def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]]) -> None:
+        """Commons pictures found after the list was saved (lazy enrichment), for the chat's latest list."""
+
     def delete_chat(self, chat_id: str, keep_found: bool) -> None:
         """The chat is deleted: its results go, except those in Found when the customer keeps them."""
 
@@ -138,6 +141,13 @@ class InMemoryResultsStore:
                          if r.chat_id == chat_id and r.user_id == user_id and numista_id in (None, r.numista_id) else r
                          for r in self.rows]
             return sum(1 for r in self.rows if r.chat_id == chat_id and r.visible)
+
+    def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]]) -> None:
+        """Commons pictures found after the list was saved (lazy enrichment): the latest list of the chat."""
+        with self._lock:
+            latest = max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
+            self._update(chat_id, lambda r: {"pictures": pictures[r.item_id]}
+                         if r.search_no == latest and r.item_id in pictures else {})
 
     def delete_chat(self, chat_id: str, keep_found: bool) -> None:
         with self._lock:

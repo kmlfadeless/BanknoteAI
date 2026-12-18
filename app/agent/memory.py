@@ -18,6 +18,9 @@ from collections.abc import Callable
 from app.agent.schemas import ItemDetails
 
 DEFAULT_TTL_SECONDS = 60 * 60  # an hour of inactivity
+MAX_CHATS = 500  # bounded: the least recently used chat's data goes first
+MAX_ITEMS_PER_CHAT = 300
+PURGE_INTERVAL = 5 * 60  # scheduled expiry, also when nobody uses the app
 
 
 class ShortTermMemory:
@@ -32,7 +35,12 @@ class ShortTermMemory:
             self._expire()
             _, stored = self._chats.get(chat_id, (0.0, {}))
             stored.update({item.id: item.model_copy(deep=True) for item in items})
+            while len(stored) > MAX_ITEMS_PER_CHAT:  # oldest entries first (dicts keep insertion order)
+                stored.pop(next(iter(stored)))
             self._chats[chat_id] = (self._clock(), stored)
+            while len(self._chats) > MAX_CHATS:
+                oldest = min(self._chats, key=lambda c: self._chats[c][0])
+                del self._chats[oldest]
 
     def get(self, chat_id: str, item_id: str) -> ItemDetails | None:
         with self._lock:
@@ -47,6 +55,30 @@ class ShortTermMemory:
     def forget(self, chat_id: str) -> None:
         with self._lock:
             self._chats.pop(chat_id, None)
+
+    def purge(self) -> int:
+        """Drop expired chats now; returns how many chats are kept."""
+        with self._lock:
+            self._expire()
+            return len(self._chats)
+
+    def stats(self) -> dict:
+        """For developer diagnostics: counts only."""
+        with self._lock:
+            return {"chats": len(self._chats), "items": sum(len(s) for _, s in self._chats.values()),
+                    "ttl_seconds": self._ttl}
+
+    def start_janitor(self, interval: float = PURGE_INTERVAL) -> threading.Event:
+        """One daemon thread that expires data on schedule (reads by the page's polling do not keep it alive:
+        only catalog actions touch it). Returns the event that stops it."""
+        stop = threading.Event()
+
+        def run() -> None:
+            while not stop.wait(interval):
+                self.purge()
+
+        threading.Thread(target=run, name="short-term-memory-janitor", daemon=True).start()
+        return stop
 
     def _expire(self) -> None:
         now = self._clock()

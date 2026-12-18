@@ -224,3 +224,45 @@ def test_the_check_respects_a_refusal_and_pauses_instead_of_retrying():
     now[0] += 601
     check(found, ["https://en.numista.com/c.jpg"])
     assert len(session.urls) == 2
+
+
+# --- Lazy enrichment: the list first, the Commons pictures when the page asks -------------------------------------
+def test_the_list_is_published_before_the_pictures_and_enriched_once(chat):
+    from tests.test_graph import LIST
+
+    chat.graph_deps.lazy_pictures = True
+    chat.service.deps = chat.graph_deps
+    calls = []
+    real = chat.graph_deps.tools["find_pictures"]
+
+    class Counting:
+        def invoke(self, args):
+            calls.append(args)
+            return real.invoke(args)
+
+    chat.graph_deps.tools = {**chat.graph_deps.tools, "find_pictures": Counting()}
+    chat.start()
+    chat.say(intent="describe", criteria_update=LIST)
+    assert calls == [] and all(not r["pictures"] for r in chat.state()["results"])  # published without pictures
+    revision = chat.state()["published_revision"]
+    first = chat.service.enrich_pictures("user-1", chat.id, revision)
+    assert len(calls) == 1 and first["revision"] == revision
+    again = chat.service.enrich_pictures("user-1", chat.id, revision)  # a second click / reload: no new search
+    assert len(calls) == 1 and again == first
+    from app.agent.service import ChatStateError
+
+    with pytest.raises(ChatStateError):  # an older list's request
+        chat.service.enrich_pictures("user-1", chat.id, revision - 1)
+
+
+def test_an_unverified_picture_never_replaces_a_catalog_picture():
+    from app.agent.render import commons_pictures
+    from app.agent.schemas import Picture, ResultRef
+
+    unverified = Picture(file="File:x.jpg", image="https://upload.wikimedia.org/x.jpg", page="https://commons/x",
+                         check="unverified")
+    ref = ResultRef(id="a", number=1, kind="banknote", numista_id="N#1", pictures=[unverified])
+    assert commons_pictures(ref, has_catalog_pictures=True) == {}
+    assert commons_pictures(ref, has_catalog_pictures=False)["images"] == [unverified.image]
+    verified = unverified.model_copy(update={"check": "verified"})
+    assert commons_pictures(ref.model_copy(update={"pictures": [verified]}), has_catalog_pictures=True)

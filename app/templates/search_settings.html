@@ -30,11 +30,26 @@
 </section>
 {% endfor %}
 
+{% if models.choices | length > 1 %}
+<section class="settings-card">
+    <h2>AI model</h2>
+    <p><small>The model that reads your messages and writes the answers. Limits and data rules are the same for all.</small></p>
+    {% for choice in models.choices %}
+    <label class="setting">
+        <input type="radio" name="model" value="{{ choice.id }}" data-model {% if choice.id == models.chosen %}checked{% endif %}>
+        <span><strong>{{ choice.label }}</strong>{% if choice.id == models.default %} <span class="tag">default</span>{% endif %}</span>
+    </label>
+    {% endfor %}
+</section>
+{% endif %}
+
 <section class="settings-card">
     <h2>Always on</h2>
     <p><small>These keep searches correct and safe and cannot be switched off:
     {{ view.always_on | map(attribute="title") | join(", ") }}. Catalog request limits apply to everyone.</small></p>
 </section>
 <p id="settings-status" class="source" role="status"></p>
-<script src="{{ url_for('static', filename='settings.js') }}" data-save-url="{{ url_for('chat.save_search_settings') }}"></script>
+<p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
+<script src="{{ url_for('static', filename='settings.js') }}" data-save-url="{{ url_for('chat.save_search_settings') }}"
+        data-model-url="{{ url_for('chat.save_model_choice') }}"></script>
 {% endblock %}

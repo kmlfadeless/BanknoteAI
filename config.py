@@ -25,6 +25,17 @@ class Config:
     OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
     LLM_MODEL = os.environ.get("LLM_MODEL", "google/gemini-3.8-flash")
     LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    # Models a customer may choose (app/services/models.py): "id|Label|tools,structured" separated by ";". The
+    # default model above is always allowed. Check the ids on openrouter.ai/models before deploying.
+    LLM_MODEL_CHOICES = os.environ.get("LLM_MODEL_CHOICES",
+                                       "anthropic/claude-haiku-5.5|Claude Haiku 5.5|tools,structured")
+    # Role defaults (empty: LLM_MODEL).
+    LLM_MODEL_ANALYSIS = os.environ.get("LLM_MODEL_ANALYSIS", "")
+    LLM_MODEL_SEARCH = os.environ.get("LLM_MODEL_SEARCH", "")
+    LLM_MODEL_QA = os.environ.get("LLM_MODEL_QA", "")
+    # Cost when the provider reports none: "model=input/output USD per million tokens;..." and its version (date).
+    LLM_PRICES = os.environ.get("LLM_PRICES", "")
+    LLM_PRICE_TABLE_VERSION = os.environ.get("LLM_PRICE_TABLE_VERSION", "")
 
     # Catalog: Numista API (free key from numista.com). No key = made-up demo items.
     NUMISTA_API_KEY = os.environ.get("NUMISTA_API_KEY", "")
