@@ -9,6 +9,11 @@ Missing evidence is not a contradiction: a summary without side descriptions giv
 match. A catalogue number counts only when VERIFIED on the record (full details) and equal including its suffix:
 a lookup for P-222 never verifies P-222a, and the number we asked for is never evidence.
 
+Identity confidence and theme verification are separate. A required theme ("a cow", "a squirrel") is verified only by
+the record's own side descriptions; a summary leaves it unverified, and a hypothesis that claims it is still only a
+hypothesis. Country and period alone are generic: they never make a result "strong" while the defining theme is
+unchecked. A verified catalogue number or the customer's face value is discriminating evidence and may.
+
 The result (codes, scores, confidence) is transient: it lives with the catalog record in short-term memory. Only the
 coarse confidence label reaches the saved state. No calibrated probabilities are claimed.
 """
@@ -44,6 +49,15 @@ class Code(StrEnum):
     HYPOTHESIS_VALUE = "hypothesis_value"
     HYPOTHESIS_YEARS = "hypothesis_years"
     HYPOTHESIS_VALUE_CONFLICT = "hypothesis_value_conflict"
+    THEME_VERIFIED = "theme_verified"  # the record's side descriptions show the theme
+    THEME_HYPOTHESIS = "theme_hypothesis"  # only our model's hypothesis claims the theme
+    THEME_UNVERIFIED = "theme_unverified"  # no side descriptions (a summary): not checked
+    THEME_NOT_FOUND = "theme_not_found"  # the full record's descriptions do not mention it
+    THEME_EXCLUDED = "theme_excluded"  # the record shows a theme the customer ruled out
+
+
+GENERIC = (Code.COUNTRY_MATCH, Code.YEARS_MATCH)  # fit many records at once
+DISCRIMINATING = (Code.NUMBER_VERIFIED, Code.VALUE_MATCH, Code.SIDE_FEATURE_MATCH, Code.THEME_VERIFIED)
 
 
 @dataclass(frozen=True)
@@ -80,6 +94,10 @@ class Customer:
     year_from: int | None = None
     year_to: int | None = None
     side_words: list[tuple[str, set[str]]] = field(default_factory=list)  # (claimed side, words)
+    # Required / excluded themes: each theme is a list of alternatives, each alternative the set of words that must
+    # ALL appear ("steam locomotive" needs both words; "cow" or "cattle" or "bovine" are alternatives).
+    themes: list[list[frozenset[str]]] = field(default_factory=list)
+    excluded_themes: list[list[frozenset[str]]] = field(default_factory=list)
 
 
 @dataclass
@@ -91,6 +109,7 @@ class Hypothesis:
     year_from: int | None
     year_to: int | None
     number: str | None  # normalized, suffix kept: "222a"
+    depicts: set[str] = field(default_factory=set)  # words of its own design description (our model's)
 
 
 @dataclass
@@ -118,6 +137,8 @@ class Ranked:
     conflicts: int
     hypothesis: int | None  # index of the hypothesis it agrees with best
     confidence: str = "weak"  # strong | tentative | weak (coarse; set by `rank`)
+    theme_status: str = "not_required"  # verified | hypothesis | unverified | not_found | not_required
+    verification: str = "unverified"  # verified | partially_verified | unverified | contradicted (set by `rank`)
 
     @property
     def total(self) -> float:
@@ -137,6 +158,11 @@ def years_of(text: str) -> list[int]:
     if len(years) >= 2 and "-" in (text or ""):
         return list(range(min(years), max(years) + 1))
     return years
+
+
+def shows(theme: list[frozenset[str]], words: set[str]) -> bool:
+    """Does a text (its words) show a theme: all words of one of its alternatives?"""
+    return any(alternative and alternative <= words for alternative in theme)
 
 
 def _overlaps(years: list[int], low: int | None, high: int | None) -> bool | None:
@@ -202,6 +228,22 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
                     points += weights.side_feature
                     if claimed in record.sides and claimed not in hits:
                         evidence.append(Code.SIDE_MISMATCH)
+    # Required themes: only the record's own side descriptions verify them.
+    theme_status = "not_required"
+    if customer.themes:
+        if record.sides is None:
+            theme_status = "unverified"
+        else:
+            words = set().union(*record.sides.values())
+            theme_status = "verified" if all(shows(t, words) for t in customer.themes) else "not_found"
+    if customer.excluded_themes and record.sides is not None:
+        words = set().union(*record.sides.values())
+        if any(shows(t, words) for t in customer.excluded_themes):
+            evidence.append(Code.THEME_EXCLUDED)
+            conflicts += 1
+    if theme_status == "verified":
+        evidence.append(Code.THEME_VERIFIED)
+        points += weights.side_feature
     # Hypotheses: only fields the customer did not state; the verified number always.
     best_index, best_points, hypothesis_codes = None, 0.0, []
     for index, hypothesis in enumerate(hypotheses):
@@ -233,10 +275,20 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
             hypothesis_codes = h_codes
     if best_index is not None:
         evidence += hypothesis_codes
+    linked_index = best_index if best_points > 0 or (linked is not None and best_index == linked) else None
+    if theme_status == "unverified" and linked_index is not None and all(
+            shows(t, hypotheses[linked_index].depicts) for t in customer.themes):
+        theme_status = "hypothesis"
+    if theme_status == "unverified":
+        evidence.append(Code.THEME_UNVERIFIED)
+    elif theme_status == "hypothesis":
+        evidence.append(Code.THEME_HYPOTHESIS)
+    elif theme_status == "not_found":
+        evidence.append(Code.THEME_NOT_FOUND)
     prior = -weights.prior_step * prior_index
     return Ranked(item_id=record.item_id, customer_score=points - weights.conflict * conflicts,
                   hypothesis_score=best_points if best_index is not None else 0.0, prior=prior, evidence=evidence,
-                  conflicts=conflicts, hypothesis=best_index if best_points > 0 else None)
+                  conflicts=conflicts, hypothesis=linked_index, theme_status=theme_status)
 
 
 def rank(scored: list[Ranked], weights: Weights = WEIGHTS) -> tuple[list[Ranked], str]:
@@ -247,9 +299,16 @@ def rank(scored: list[Ranked], weights: Weights = WEIGHTS) -> tuple[list[Ranked]
     ordered = sorted(scored, key=lambda r: (r.conflicts > 0, -r.total))
     for r in ordered:
         clean = r.conflicts == 0
-        solid = sum(1 for c in r.evidence if c in (Code.COUNTRY_MATCH, Code.VALUE_MATCH, Code.YEARS_MATCH,
-                                                   Code.NUMBER_VERIFIED, Code.SIDE_FEATURE_MATCH)) >= 2
-        r.confidence = "strong" if clean and solid else "tentative" if clean else "weak"
+        solid = sum(1 for c in r.evidence if c in (*GENERIC, *DISCRIMINATING)) >= 2
+        discriminating = any(c in r.evidence for c in DISCRIMINATING)
+        theme_open = r.theme_status in ("unverified", "hypothesis", "not_found")
+        # Two generic matches (country, period) are not enough while the defining theme is unchecked.
+        strong = clean and solid and (discriminating or not theme_open)
+        r.confidence = "strong" if strong else "tentative" if clean else "weak"
+        customer_fact = any(c in r.evidence for c in (*GENERIC, *DISCRIMINATING, Code.COUNTRY_RELATED,
+                                                      Code.REGION_MATCH))
+        r.verification = ("contradicted" if not clean else "verified" if strong and not theme_open
+                          else "partially_verified" if customer_fact else "unverified")
     best = ordered[0]
     if best.conflicts:
         return ordered, "weak"
