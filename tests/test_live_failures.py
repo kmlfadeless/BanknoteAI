@@ -110,6 +110,50 @@ def test_a_material_or_shape_is_the_theme_of_a_discovery_search(update, after, t
     assert decision.action == "search"  # never a question about a theme the customer already gave
 
 
+@pytest.mark.parametrize("text, update, material, theme", [
+    # F05 and F09 as read live: the trait left out, the mode left at identification (or not given at all).
+    ("Show me polymer banknotes from different countries", {"unrestricted_fields": ["country"]}, "polymer",
+     "polymer"),
+    ("Show me banknotes with unusual shapes", {}, None, "unusual shape"),
+    ("Which banknotes are made of plastic?", {}, "polymer", "polymer"),
+    ("Are there any triangular banknotes?", {}, None, "triangular shape"),
+])
+@pytest.mark.parametrize("proposed", [None, SearchMode.IDENTIFICATION])
+def test_a_trait_the_reading_left_out_is_read_locally_and_searched_as_a_theme(text, update, material, theme,
+                                                                                proposed):
+    result = turn(text, update, SearchCriteria(), proposed=proposed)
+    assert result.criteria.material == material
+    assert result.objective.mode == SearchMode.THEMATIC_SEARCH and result.objective.required_themes() == [theme]
+    assert dialogue.decide(result.objective, result.criteria, 0, 3).action == "search"
+
+
+@pytest.mark.parametrize("text, material, shapes", [
+    ("My note has a silver strip and a round seal", None, []),  # a colour and a design part, not the item
+    ("Show me banknotes that are not polymer", None, []),
+    ("Non-polymer notes please", None, []),
+    ("Silver coins from Austria", "silver", []),
+    ("Round-shaped notes", None, ["round shape"]),
+    ("Notes with an odd shape", None, ["unusual shape"]),
+])
+def test_the_local_trait_reading_needs_the_item_and_respects_a_negation(text, material, shapes):
+    assert dialogue.local_traits(text) == (material, shapes)
+
+
+@pytest.mark.parametrize("text, after", [
+    ("I have a polymer note, what is it?", SearchCriteria()),  # one item in hand: identified, not examples
+    ("Show me the 5 dollar polymer note", SearchCriteria(denomination="5 dollars")),  # one face value: one item
+])
+def test_one_item_with_a_trait_stays_an_identification(text, after):
+    result = turn(text, {}, after, proposed=SearchMode.IDENTIFICATION)
+    assert result.objective.mode == SearchMode.IDENTIFICATION and result.criteria.material == "polymer"
+
+
+def test_the_first_reading_always_answers_material_and_other():
+    from app.agent.schemas import FirstDescription
+    required = compact_schema(FirstDescription)["parameters"]["required"]
+    assert {"material", "other"} <= set(required)
+
+
 OVERVIEW = SearchObjective(mode=SearchMode.CURRENCY_OVERVIEW)
 YEN = SearchCriteria(countries=["jp"], denomination="1000 yen", currency="yen")
 FUJI = {"sides": [{"features": ["Mount Fuji"]}]}

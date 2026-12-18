@@ -109,6 +109,12 @@ place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) vali
   the place, and no "I'm sure") stays uncertain even when the reading made it certain (`dialogue.hedges_place`);
 - a discovery search by a physical trait ("polymer banknotes", "banknotes with unusual shapes") takes the material
   or the trait as its required theme when it has no other (our vocabulary knows "polymer" and "unusual shape");
+  a material or shape the reading left out is read locally (`dialogue.local_traits`: "polymer", "plastic",
+  "bimetallic" anywhere; "paper", "silver", "gold", ... and "round", "triangular", ... only next to the item, as in
+  "silver coins" or "round-shaped notes"; never when negated), and a request for examples of it ("show me",
+  "which banknotes ...", "from different countries"; no face value, catalogue number or item in hand) is a
+  thematic search even when the reading proposed identification (code `trait_discovery`). The first-message schema
+  always asks for `material` and `other`;
 - a design clue about the customer's own note after a currency overview ("Mine has Mount Fuji on it"), not a
   hedged or preferred one, switches to identification;
 - "Only Germany" about zero euro souvenir notes keeps their issuer first (`zero_euro`, then the country): the
