@@ -411,7 +411,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 continue
             fitting = pictures.fitting(item, found)
             kept, verdict = deps.pictures_check(fitting, item.image_urls) if fitting else ([], "")
-            ref.pictures = pictures.front_and_back(kept)
+            state_of = "verified" if verdict and not verdict.startswith("not checked") else "unverified"
+            ref.pictures = [p.model_copy(update={"check": state_of}) for p in pictures.front_and_back(kept)]
             if verdict:
                 checked[ref.numista_id] = verdict
         return {"results": [r.model_dump() for r in refs],

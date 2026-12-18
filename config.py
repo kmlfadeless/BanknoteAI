@@ -35,6 +35,14 @@ class Config:
     NUMISTA_USER_DAILY_LIMIT = os.environ.get("NUMISTA_USER_DAILY_LIMIT", "40")
     NUMISTA_USAGE_OFFSET = os.environ.get("NUMISTA_USAGE_OFFSET", "")
 
+    # Identification from the customer's photos (app/domain/images.py): prepared, not implemented yet. Both stay
+    # false; while false the photo button says "Coming soon" and photo submissions are refused.
+    ENABLE_IMAGE_RECOGNITION = os.environ.get("ENABLE_IMAGE_RECOGNITION", "false").lower() == "true"
+    ENABLE_OCR = os.environ.get("ENABLE_OCR", "false").lower() == "true"
+
+    # Trusted tool plugins (module names in app/plugins, comma separated).
+    TOOL_PLUGINS = os.environ.get("TOOL_PLUGINS", "calendar_years")
+
     # Wikimedia Commons pictures (no key). Its API etiquette asks for a User-Agent with the app's name and a contact,
     # e.g. "BanknoteAI/1.0 (https://example.org; admin@example.org)"; empty = a generic one (throttled sooner).
     COMMONS_USER_AGENT = os.environ.get("COMMONS_USER_AGENT", "")

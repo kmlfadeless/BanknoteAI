@@ -31,6 +31,7 @@ from app.agent.picture_check import PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
+from app.domain.images import DisabledImageAnalyzer, ImageAnalyzer, ImageUnavailable, analyzer_for
 from app.services import budget
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
@@ -69,6 +70,7 @@ class ChatService:
         self.progress = Tracker()  # what a running request is doing: the waiting animation
         self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
         self.quota = None
+        self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # identification by photo: not yet
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         self._chats.remember_user(user_id, name, email)
@@ -148,6 +150,13 @@ class ChatService:
             raise ChatStateError("Identification by photo is not available yet.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"By {method}")], "method": method},
                          lambda phase: phase == "choose_method", "The way to identify was already chosen.")
+
+    def submit_photo(self, user_id: str, chat_id: str) -> dict:
+        """A photo sent directly (not through the page): refused while photo identification is unavailable. The
+        request body is never read or stored."""
+        if not self.image_analyzer.available():
+            raise ImageUnavailable()
+        raise ImageUnavailable("not_implemented", "Identification by photo is coming soon.")
 
     def choose_period(self, user_id: str, chat_id: str, period: str) -> dict:
         """A click on Modern / Old / I don't know. Program logic: no LLM call."""
@@ -327,7 +336,8 @@ class ChatService:
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "",
-                        quota_settings: dict | None = None, tool_plugins: str | None = None) -> ChatService:
+                        quota_settings: dict | None = None, tool_plugins: str | None = None,
+                        image_settings: dict | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
     chat_model = create_chat_model(api_key, model, base_url)
@@ -355,7 +365,9 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         settings_store = InMemoryToolSettings()
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
     registry = build_registry(tool_plugins)
-    deployment = {"catalog": "numista" if numista_api_key else "demo"}
+    images = image_settings or {}
+    analyzer = analyzer_for(bool(images.get("recognition")), bool(images.get("ocr")))
+    deployment = {"catalog": "numista" if numista_api_key else "demo", "image_recognition": analyzer.available()}
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
                         comparator=LocalComparator(), pictures_check=PictureCheck(), registry=registry,
@@ -365,6 +377,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
     service.tool_settings = ToolSettings(registry, settings_store, deployment)
+    service.image_analyzer = analyzer
     return service
 
 

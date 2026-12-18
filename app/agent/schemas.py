@@ -257,6 +257,9 @@ class Picture(BaseModel):
     author: str = ""
     licence: str = ""
     side: Literal["obverse", "reverse", ""] = ""
+    # Compared with the catalog's own picture (in memory only): verified (looks alike), unverified (could not be
+    # compared). Rejected ones (look different) are never shown or saved.
+    check: Literal["verified", "unverified", ""] = ""
 
 
 class ResultRef(BaseModel):

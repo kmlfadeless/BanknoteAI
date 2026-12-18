@@ -7,6 +7,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
 
 from app.agent import devlog
 from app.agent.service import ChatStateError
+from app.domain.images import ImageUnavailable
 from app.tools.settings import SettingsRefused
 
 bp = Blueprint("chat", __name__)
@@ -193,6 +194,21 @@ def item_details(chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
     return _run(lambda: service.details(chat_id, body.get("number"), session["user"]["id"], body.get("revision")))
+
+
+@bp.route("/api/chat/<chat_id>/photo", methods=["POST"])
+@login_required
+def submit_photo(chat_id):
+    """Photo identification is not available yet: refused without reading or storing the upload."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    try:
+        return jsonify(service.submit_photo(session["user"]["id"], chat_id))
+    except ImageUnavailable as error:
+        return jsonify(error=error.message, reason=error.reason), 503
 
 
 @bp.route("/api/chat/<chat_id>/progress")
