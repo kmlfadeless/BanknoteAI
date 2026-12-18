@@ -64,9 +64,15 @@ def test_a_pick_number_decides_and_another_country_does_not_fit():
 def test_queries_are_short_and_built_from_our_own_data():
     one = Identification(title="1 000 000 Karbovantsiv 1995", country="Ukraine", denomination="1 000 000",
                          currency="Ukrainian karbovanets", year_from=1995, description="")
-    assert queries("banknote", [one], SearchCriteria()) == ["karbovanets 1995", "Ukraine banknote 1995"]
+    # The face value in every query of an identification that has one (grouped digits as one word).
+    assert queries("banknote", [one], SearchCriteria()) == ["1000000 karbovanets 1995", "1000000 Ukraine banknote"]
     undated = one.model_copy(update={"year_from": None})
-    assert queries("banknote", [undated], SearchCriteria()) == ["1 000 000 karbovanets"]
+    assert queries("banknote", [undated], SearchCriteria()) == ["1000000 karbovanets", "1000000 Ukraine banknote"]
+    hryvnia = Identification(title="1000 Hryvnia 2019", country="Ukraine", denomination="1000 hryvnia",
+                             currency="Hryvnia", year_from=2019, description="")
+    assert queries("banknote", [hryvnia], SearchCriteria()) == ["1000 Hryvnia 2019", "1000 Ukraine banknote"]
+    unvalued = one.model_copy(update={"denomination": None})
+    assert queries("banknote", [unvalued], SearchCriteria()) == ["karbovanets 1995", "Ukraine banknote 1995"]
     info = CurrencyOverview(country="Ukraine (1991-1996)", currency="Karbovanets", catalog_words=["Karbovantsiv"],
                             year_from=1991, year_to=1996)
     assert queries("banknote", [], SearchCriteria(), info) == ["Karbovantsiv", "Ukraine banknote"]

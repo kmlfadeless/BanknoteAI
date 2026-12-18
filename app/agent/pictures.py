@@ -131,7 +131,9 @@ def _short_place(name: str) -> str:
 
 def queries(kind: ItemKind, identifications: list[Identification], criteria: SearchCriteria,
             overview: CurrencyOverview | None = None) -> list[str]:
-    """Short queries (Commons needs every word): "karbovanets 1995", "Ukraine banknote 1995", "Karbovantsiv"."""
+    """Short queries (Commons needs every word): "1000 hryvnia 2019", "1000 Ukraine banknote", "Karbovantsiv".
+    The face value goes into every query of an identification that has one: without it, a currency and a year
+    find dozens of other notes of that year (live, 19 Dec 2026: "Hryvnia 2019" matched none of 50 files)."""
     noun = "banknote" if kind == "banknote" else "coin"
     found: list[str] = []
     if overview is not None:
@@ -139,12 +141,16 @@ def queries(kind: ItemKind, identifications: list[Identification], criteria: Sea
         found.append(f"{_short_place(overview.country)} {noun}")
     for one in identifications:
         unit = (one.currency or "").split()[-1:]  # "Ukrainian karbovanets" -> "karbovanets"
+        value = _value_words(one.denomination)
+        if value:
+            found.append(" ".join(str(w) for w in (value, unit[0] if unit else noun, one.year_from) if w))
+            if one.country:
+                found.append(f"{value} {_short_place(one.country)} {noun}")
+            continue
         if unit and one.year_from:
-            found.append(f"{unit[0]} {one.year_from}")  # "karbovanets 1995": the best finder in tests
+            found.append(f"{unit[0]} {one.year_from}")  # "karbovanets 1995"
         if one.country and one.year_from:
             found.append(f"{_short_place(one.country)} {noun} {one.year_from}")
-        elif one.denomination:
-            found.append(f"{one.denomination} {unit[0] if unit else noun}")
     if not found:  # no identification: the customer's own words
         place = criteria.place_text or ""
         value = " ".join(v for v in (criteria.denomination, criteria.currency) if v)
@@ -154,6 +160,15 @@ def queries(kind: ItemKind, identifications: list[Identification], criteria: Sea
             found.append(" ".join(str(v) for v in (place, noun, criteria.year_from) if v))
     unique = list(dict.fromkeys(q.strip() for q in found if q.strip()))
     return unique[:MAX_QUERIES]
+
+
+def _value_words(denomination: str | None) -> str:
+    """The face value as one word for a search: "1 000 000" / "1,000,000 Karbovantsiv" -> "1000000"; "" if none."""
+    match = re.match(r"\s*(\d[\d\s.,']*)", denomination or "")
+    if not match:
+        return ""
+    number = match.group(1).strip(" .,'")
+    return re.sub(r"(?<=\d)[\s.,'](?=\d{3}(?!\d))", "", number) if _GROUPED.fullmatch(number) else number
 
 
 # --- Which files show the item: local program logic ------------------------------------------------------------
