@@ -58,6 +58,28 @@ ROWS = [
 ]
 TAGS = {row[0]: set(row[-1].split()) for row in ROWS}
 ISSUER = {row[0]: row[1] for row in ROWS}
+DESIGN = {row[0]: row[5] for row in ROWS}
+
+
+class ObservedCatalog(SyntheticCatalog):
+    """Keep the page available to the ranker, including items subsequently discarded."""
+
+    def __init__(self, items):
+        super().__init__(items)
+        self.pages = []
+
+    def _record(self, items):
+        self.pages.append([item.id for item in items])
+        return items
+
+    def browse(self, *args, **kwargs):
+        return self._record(super().browse(*args, **kwargs))
+
+    def search(self, *args, **kwargs):
+        return self._record(super().search(*args, **kwargs))
+
+    def find_by_number(self, *args, **kwargs):
+        return self._record(super().find_by_number(*args, **kwargs))
 
 
 def catalog():
@@ -68,4 +90,4 @@ def catalog():
         if "polymer" in tags.split():
             item.material = "polymer"
         items.append(item)
-    return SyntheticCatalog(items)
+    return ObservedCatalog(items)

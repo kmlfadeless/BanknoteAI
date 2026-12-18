@@ -10,9 +10,9 @@ or choose one group. These are **paid** commands. No live evaluation was run dur
 | `make test-llm-extended GROUP=territories` | 6 | 9–18 |
 | `make test-llm-extended GROUP=ambiguous` | 8 | 8–32 |
 | `make test-llm-extended GROUP=denominations` | 8 | 8 |
-| `make test-llm-extended GROUP=discovery` | 10 | 10–40 |
+| `make test-llm-extended GROUP=discovery` | 10 | 10–72 |
 | `make test-llm-extended GROUP=dialogue` | 8 | 26–104 |
-| All | 56 | 85–250 |
+| All | 56 | 85–282 |
 
 Planning ranges assume one extraction, two calls for extraction plus hypotheses, and typically
 one to four per workflow message (26 dialogue messages). Tool loops, QA and truncated identification
@@ -27,8 +27,10 @@ Only the extended target changes pytest discovery to `cases.py`. No scripted cha
 Single-stage evaluations call the real first-description reader. Two-stage evaluations merge its
 output into SearchCriteria, resolve stated places locally and pass the original description to identify.
 Those cases measure the semantic stages, independent of graph routing. Other cases use the production
-graph, search model, QA agent and in-memory stores. Only the kind button is selected. There are no
-invented scope answers, era hints or extra follow-ups. A dialogue is one uninterrupted thread.
+graph, search model, QA agent and in-memory stores. Only the kind button is selected. A dialogue
+is one uninterrupted thread. For open-geography discovery requests only, an unanswered country
+or region question gets one neutral reply, “Any country is fine.” This can add up to eight turns.
+Both turns are recorded. The follow-up never supplies candidates or any missing subject matter.
 
 ## Reading the results
 
@@ -39,11 +41,42 @@ transcripts are saved. Numbers are per-scenario deltas from the existing request
 reported USD subtotal with a missing-price count, or null when wholly unavailable. The retry count
 observes the application's shorter identification retry. Transport retries remain off.
 
-PASS and FAIL are judged cases. Rates divide passes by judged cases, with ERROR and SKIPPED shown
-separately. Provider failures, unsupported fixture-only judgments and execution errors do not count as
-model failures. Budget-interrupted and unstarted cases are SKIPPED. The existing budget exit behavior
-applies. A failed check is evidence for review, not proof of root cause. Compare extracted fields with
-merged facts, then hypotheses with the displayed records to distinguish model, state and search problems.
+Each new report stores the SHA-256 of `scenarios.json`, rubric version 2 and the application Git
+HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive creation.
+Earlier reports retain their original rubric and should be compared by scenario and turn.
+
+| Status | Meaning |
+|---|---|
+| PASS | All applicable checks succeeded. |
+| FAIL | A functional expectation failed. Per-turn checks distinguish extraction, hypotheses, state, retrieval and ranking. |
+| ERROR | Provider, model invocation or execution failure. |
+| INCONCLUSIVE | A fixture limitation or insufficient evidence prevents judgment. Pytest represents these as skips. |
+| SKIPPED | Budget stop or unexecuted case. |
+
+Pass rates use PASS and FAIL only. A fixture gap cannot cancel an independent violation.
+The `fixture` check marks insufficient synthetic evidence. The `inconclusive` check marks cases
+requiring human review, such as a prose-only list of issuers. Inspect the returned pages, cached
+IDs, active facts and shown cards before attributing a failure to a model or the application.
+An empty synthetic page alone cannot establish whether the real catalog would have had a match.
+
+## Changes to expectations in rubric 2
+
+| Cases | Change and reason |
+|---|---|
+| A01 | Score the Zimbabwe hypothesis separately. Record whether magnitude reached identification in structured fields or in the original description. Absence of a dedicated field does not imply the clue was lost. Invented numeric facts still fail. |
+| A05, A07, B01, B04, B05, B07 | Internal candidates and empty result lists could satisfy checks without useful output. Require relevant visible records or useful clarification and flag insufficient page coverage. |
+| C01, C02, C04 | Recognize ruble and rouble variants. Currency and issuer accuracy matter independently of routing. An informative C01 currency answer can stand alone. An internal currency plan alone cannot. |
+| D03, D06 | Normalize place whitespace and accept relevant country examples or clarification. A scoped overview need not hedge as though it identified an individual note. Wrong issuers and unsupported certainty still fail. |
+| F01–F03, F05–F07, F09–F10 | A genuine scope question is an intermediate turn. Check request counts, constraints and unsupported claims immediately, then score retrieval, scope and refinement after the answer. Already answered requests and unrelated questions get no continuation. |
+| F01–F10 | A mode label alone cannot establish quality. Check content, exclusions, bounded presentation and diversity. F08 requires both currency periods in the response. F10 accepts issuers beyond the synthetic set for review without treating them as false. |
+| F05, F06, F10 | Compare diversity against available evidence. Different note IDs can depict the same scientist. A page with only one category cannot test the ranker's choice between categories. |
+| G03–G06, G08 | Judge rejection by the pause and request for new evidence, thematic refinement by active constraints, Japanese overview by content and Hungary by issuer evidence. An absent Fuji, steam or Gate fixture cannot demonstrate bad ordering. When supplied, relevant records must still rank correctly. Corrections, uncertainty and preferences remain required. |
+
+Candidate descriptions are assessed for theme evidence without demanding any invented country,
+year or face-value combination. Only supplied synthetic pages and the application's cache are used
+to judge ordering. Ignoring available evidence, displaying an excluded design or making extra
+requests remains a failure. Missing examples after no retrieval attempt still fail unless an
+informational answer needs separate review.
 
 ## Scope and known limitations
 
@@ -60,8 +93,7 @@ merged facts, then hypotheses with the displayed records to distinguish model, s
   additional issuers needs independent verification. Coverage is limited to the tagged fixtures.
 * Semantic checks use aliases, numeric meaning and coarse prose signals. Negation, alternate transliterations,
   unfamiliar synonyms and implicit corrections may need human review. Review unexpected diagnostics against
-  the rubric before assigning a defect. Discovery expects useful examples on the supplied turn. A scope-only
-  clarification can therefore fail the discovery goal even if it is intentional dialogue policy.
+  the rubric before assigning a defect. A second unanswered scope question does not earn another turn.
 * The existing country resolver aliases Zanzibar to Tanzania and Scotland to the UK. The compact first
   extraction has no dedicated issuing-bank or preference field. G03's graph policy can keep a previously
   rejected list available. A repeated card is accepted only with new Fuji evidence. These are risks from
@@ -74,5 +106,6 @@ merged facts, then hypotheses with the displayed records to distinguish model, s
 
 In the test image, with the project mounted at /app, networking disabled and no credentials, run
 `python -m tests.live.extended.validate`. This checks the dataset, fixture IDs, scoring controls,
+real ranking and filtering with fixed Fuji, Gate, steam and bird-exclusion evidence,
 temporary JSON round trip, default discovery and all group selectors. All pytest subprocesses use
 `--collect-only`. It does not open the live budget file or create a live report.
