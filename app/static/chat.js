@@ -367,6 +367,12 @@
       about.textContent = data.about;
       body.appendChild(about);
     }
+    if (data.check) {  // the full record checked again against what was described (our own words)
+      const check = document.createElement("p");
+      check.className = "item-note";
+      check.textContent = data.check;
+      body.appendChild(check);
+    }
     if (data.expired) {
       const note = document.createElement("p");
       note.className = "item-note";

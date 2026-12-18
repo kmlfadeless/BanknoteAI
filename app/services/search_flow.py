@@ -16,9 +16,10 @@ import json
 
 from app.agent import countries, lookup, prompts
 from app.agent.catalog import CatalogError, numista_url
-from app.agent.schemas import Identification, ResultRef, SearchCriteria
+from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
+from app.domain.ranking import Code
 from app.knowledge import themes as theme_data
 from app.services import dialogue, evaluation, presentation
 from app.tools import search_agent
@@ -38,9 +39,13 @@ def unavailable_reply(error: CatalogError) -> str:
     return prompts.SEARCH_FAILED
 
 
-def ambiguous_issuer(deps, criteria: SearchCriteria) -> str | None:
-    """Words that several issuers print ("Banco Nacional") and no country: ask before spending a request."""
-    if criteria.countries or criteria.regions:
+THEME_NOTES, ISSUER_NOTES = "search_theme_knowledge", "search_issuer_knowledge"  # the customer's switches
+
+
+def ambiguous_issuer(deps, criteria: SearchCriteria, enabled: frozenset[str]) -> str | None:
+    """Words that several issuers print ("Banco Nacional") and no country: ask before spending a request (a sourced
+    note: only while the customer's issuer knowledge is on)."""
+    if criteria.countries or criteria.regions or ISSUER_NOTES not in enabled:
         return None
     words = " ".join(v for v in (criteria.place_text, criteria.currency, *criteria.other) if v)
     if not words.strip():
@@ -52,17 +57,33 @@ def ambiguous_issuer(deps, criteria: SearchCriteria) -> str | None:
     return None
 
 
-def knowledge_notes(deps, criteria: SearchCriteria, objective: SearchObjective) -> list[dict]:
-    """Our sourced notes for the objective: motifs of the required themes first, then issuer notes."""
+def knowledge_notes(deps, criteria: SearchCriteria, objective: SearchObjective, enabled: frozenset[str]) -> list[dict]:
+    """Our sourced notes for the objective, shown to the customer: motifs of the required themes first, then issuer
+    notes. Only notes that fit the customer's place and period and none of their exclusions (an India elephant
+    search never answers with a Kenyan note). Each kind of note only while the customer's tool for it is on."""
     notes = []
     ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
-    if ids and all(ids):
-        notes += theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 3)
+    if ids and all(ids) and THEME_NOTES in enabled:
+        excluded = [i for i in (theme_data.expand(t).theme_id for t in objective.excluded_themes()) if i]
+        notes += theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 3,
+                                   excluded_places=criteria.excluded_countries, excluded_themes=excluded)
     words = " ".join(v for v in (criteria.place_text, criteria.currency, criteria.denomination, *criteria.other) if v)
-    if words.strip():
+    if words.strip() and ISSUER_NOTES in enabled:
         hits = deps.knowledge(words, criteria.year_from, criteria.year_to, 2)
-        notes += [n for n in hits if n.get("kind") not in ("country", "theme") or len(hits) == 1]
+        notes += [n for n in hits
+                  if (n.get("kind") not in ("country", "theme") or len(hits) == 1) and _fits(n, criteria)]
     return notes[:4]
+
+
+def _fits(note: dict, criteria: SearchCriteria) -> bool:
+    """A note of another place or period than the customer's (or of an excluded place) is not an answer."""
+    places = set(note.get("places") or ())
+    if places & set(criteria.excluded_countries):
+        return False
+    if places and criteria.countries and not places & {*criteria.countries, *criteria.related_countries}:
+        return False
+    low, high = (list(note.get("years") or ()) + [None, None])[:2]
+    return theme_data.fits_years(low, high, criteria.year_from, criteria.year_to)
 
 
 def notes_text(notes: list[dict]) -> list[str]:
@@ -70,25 +91,25 @@ def notes_text(notes: list[dict]) -> list[str]:
             else f"- **{n['title']}**: {n['text']}" for n in notes]
 
 
-def local_only_reply(deps, criteria: SearchCriteria, objective: SearchObjective) -> str:
-    notes = knowledge_notes(deps, criteria, objective)
+def local_only_reply(deps, criteria: SearchCriteria, objective: SearchObjective, enabled: frozenset[str]) -> str:
+    notes = knowledge_notes(deps, criteria, objective, enabled)
     if not notes:
         return f"{prompts.LOCAL_ONLY} {prompts.LOCAL_ONLY_NOTHING}"
     return "\n".join([prompts.LOCAL_ONLY, "", prompts.LOCAL_ONLY_NOTES, *notes_text(notes), "",
                       prompts.LOCAL_ONLY_NOTHING])
 
 
-def reference_hypotheses(criteria: SearchCriteria, objective: SearchObjective,
-                         known: list[Identification]) -> list[Identification]:
+def reference_hypotheses(criteria: SearchCriteria, objective: SearchObjective, known: list[Identification],
+                         enabled: frozenset[str]) -> list[Identification]:
     """Sourced reference notes of items showing the required themes, as hypotheses with source "reference" (only
     those that fit the customer's place and years; not already proposed by our model)."""
     ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
-    if not ids or not all(ids):
+    if not ids or not all(ids) or THEME_NOTES not in enabled:
         return []
     out = []
-    for note in theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 4):
-        if not (note["fits_place"] and note["fits_years"]):
-            continue
+    excluded = [i for i in (theme_data.expand(t).theme_id for t in objective.excluded_themes()) if i]
+    for note in theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 4,
+                                  excluded_places=criteria.excluded_countries, excluded_themes=excluded):
         country = countries.name_of(note["places"][0]) if note["places"] else ""
         year_from, year_to = note["years"]
         if any(evaluation.face_value(k.denomination) == evaluation.face_value(note["denomination"])
@@ -136,22 +157,23 @@ def may_ask(state: dict, objective: SearchObjective, field_name: str) -> bool:
         and not objective.was_asked(field_name, objective.mode)
 
 
-def issuer_question(deps, state: dict, criteria: SearchCriteria, objective: SearchObjective) -> str | None:
+def issuer_question(deps, state: dict, criteria: SearchCriteria, objective: SearchObjective,
+                    enabled: frozenset[str]) -> str | None:
     """The informative "which issuer?" question, once per mode (then the customer's answer, or "no idea", stands)."""
     if not may_ask(state, objective, "country") or objective.explicit("country") in SETTLED:
         return None
-    return ambiguous_issuer(deps, criteria)
+    return ambiguous_issuer(deps, criteria, enabled)
 
 
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
                objective: SearchObjective) -> dict:
     criteria = SearchCriteria(**state.get("criteria", {}))
     if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
-        return {"search_failed": True, "search_error": local_only_reply(deps, criteria, objective),
+        return {"search_failed": True, "search_error": local_only_reply(deps, criteria, objective, enabled),
                 "catalog_hits": [], "search_decision": {"by": "deterministic", "outcome": "finished",
                                                         "code": "catalog_switched_off"},
                 "last_search": {"skipped": "catalog switched off (local-only mode)", "requests": 0}}
-    if not more and (question := issuer_question(deps, state, criteria, objective)):  # no request
+    if not more and (question := issuer_question(deps, state, criteria, objective, enabled)):  # no request
         asked = dialogue.ask_record(objective, dialogue.Decision("ask", ["country"], "ambiguous_issuer"))
         return {"search_failed": True, "search_error": question, "catalog_hits": [],
                 "objective": asked.model_dump(mode="json"),
@@ -369,6 +391,42 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
     return {"results": [r.model_dump() for r in refs], "results_saved": False,
             "overview": False, "search_outcome": outcome, "result_revision": revision,
             "considered": considered, "presentation": selection.to_dict()}
+
+
+_DISAGREES = {Code.VALUE_CONFLICT: "the face value", Code.YEARS_CONFLICT: "the years",
+              Code.COUNTRY_CONFLICT: "the country", Code.COUNTRY_EXCLUDED: "a country you ruled out",
+              Code.THEME_EXCLUDED: "a design you ruled out", Code.SIDE_MISMATCH: "the side you named",
+              Code.HYPOTHESIS_VALUE_CONFLICT: "the face value our AI expected",
+              Code.NUMBER_CONFLICT: "the catalogue number our AI expected"}
+
+
+def recheck(item: ItemDetails, ref: ResultRef, state: dict) -> tuple[ItemDetails, str]:
+    """"More details": the record is evaluated again with the same ranking (the customer's criteria and themes, the
+    hypothesis the item was linked to). Only the transient match in short-term memory changes: the published list,
+    its numbers and its revision stay; no search, no model call. Returns the item and, when the check changed
+    something meaningful, a note in our own words (no catalog text)."""
+    objective = dialogue.objective_of(state)
+    hypotheses = [ref.identification] if ref.identification else []
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    [ranked], _ = evaluation.evaluate([(item, 0 if hypotheses else None, 0)], criteria, hypotheses, item.kind,
+                                      objective.required_themes(), objective.excluded_themes())
+    item = item.model_copy(update={"match": evaluation.match_info(ranked)})
+    themes = " and ".join(objective.required_themes())
+    disagrees = [_DISAGREES[c] for c in ranked.evidence if c in _DISAGREES]
+    if disagrees:
+        note = "The full catalog record does not fit " + ", ".join(dict.fromkeys(disagrees)) + "."
+    elif item.record != "full":
+        note = f"Only the catalog summary is available: {themes or 'the design'} is not checked." if themes else ""
+    elif ranked.theme_status == "verified" and ref.theme_status != "verified":
+        note = f"The full catalog description shows {themes}: checked."
+    elif ranked.theme_status == "not_found":
+        note = (f"The full catalog description does not mention {themes}. That does not rule it out (descriptions "
+                "are often short), but it is not confirmed.")
+    elif Code.NUMBER_VERIFIED in ranked.evidence:
+        note = "Its catalogue number matches our AI's hypothesis."
+    else:
+        note = ""
+    return item, note
 
 
 def unchecked_hypotheses(state: dict) -> list[Identification]:
