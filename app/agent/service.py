@@ -229,9 +229,10 @@ class ChatService:
         items = {}
         for ref in shown(state).values():
             item = render.catalog_item(self._memory, chat_id, ref)
-            commons = render.commons_pictures(ref, has_catalog_pictures=bool(item and item.image_urls))
-            if commons:
-                items[ref.number] = commons
+            found = render.commons_pictures(ref, has_catalog_pictures=bool(item and item.image_urls)) \
+                | render.museum_links(ref)
+            if found:
+                items[ref.number] = found
         return {"items": items, "revision": state.get("published_revision", 0)}
 
     def usage_of(self, chat_id: str) -> dict:

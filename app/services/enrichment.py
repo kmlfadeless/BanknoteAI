@@ -3,10 +3,14 @@
 (`ChatService.enrich_pictures`).
 
 The sources, in priority order: Wikimedia Commons, then the fallback sources whose credentials are set
-(Smithsonian Open Access, Europeana, Openverse: app/integrations/open_sources.py). An item's picture search stops at
-the first source whose pictures fit it and pass the check; museum facts are collected from Smithsonian first, and
-Europeana only fills the fields still missing. One switch (`find_pictures`, off in local-only mode) turns them all
-off.
+(Smithsonian Open Access, Europeana, Openverse: app/integrations/open_sources.py).
+* Pictures: an item keeps the pictures of the first source whose pictures fit it and pass the check (Commons,
+  Smithsonian, Europeana, Openverse; Numista's in memory otherwise): a later source never replaces them.
+* Museum records: Smithsonian and Europeana are always asked (when configured), also for items that already have a
+  picture or every fact, so the item gets the link to its page there. Smithsonian's record keeps all its facts;
+  Europeana's adds its link and only the facts still missing.
+* Openverse has pictures only: it is asked only while a shown item still has none.
+One switch (`find_pictures`, off in local-only mode) turns them all off.
 """
 
 from __future__ import annotations
@@ -78,14 +82,15 @@ def _match(deps, chat_id: str, ref: ResultRef, found: list[Picture]) -> tuple[li
 
 
 def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], turn) -> dict:
-    """The fallback sources in their order, each only while a shown item still needs pictures (or, for a museum
-    source, facts): at most OPEN_SOURCE_QUERIES searches each, within the turn's `open_source_queries`."""
+    """The fallback sources in their order: a museum source for every shown item (its record links), Openverse only
+    while a shown item still has no picture. At most OPEN_SOURCE_QUERIES searches each, within the turn's
+    `open_source_queries`."""
     report: dict[str, dict] = {}
     for source in deps.open_sources:
-        wants_pictures = [r for r in shown if not r.pictures]
-        wants_facts = [r for r in shown if source.has_facts and _facts_missing(r)]
-        if not (wants_pictures or wants_facts):
-            break
+        targets = shown if source.has_facts else [r for r in shown if not r.pictures]
+        if not targets:
+            report[source.name] = {"skipped": "every item has a picture"}
+            continue
         asked = queries[:OPEN_SOURCE_QUERIES]
         if turn is not None:
             asked = asked[:max(0, turn.remaining("open_source_queries"))]
@@ -96,25 +101,25 @@ def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], tur
                 asked = []
         if not asked:
             report[source.name] = {"skipped": "budget"}
-            break
+            continue
         finds = _search(source, asked)
         by_image = {f.picture.image: f for f in finds}
         found = [f.picture for f in finds]
-        given, rejected = 0, 0
-        for ref in {id(r): r for r in wants_pictures + wants_facts}.values():
+        given, linked, rejected = 0, 0, 0
+        for ref in targets:
             kept, _, gone = _match(deps, chat_id, ref, found)
             rejected += gone
             if not kept:
                 continue
-            if not ref.pictures:  # the first source whose pictures fit stops this item's picture search
+            if not ref.pictures:  # an earlier source's pictures are never replaced
                 ref.pictures = kept
                 given += 1
-            for picture in kept:
-                facts = by_image[picture.image].facts if picture.image in by_image else None
-                if facts is not None:
-                    _add_facts(ref, facts)
+            facts = next((by_image[p.image].facts for p in kept if p.image in by_image and by_image[p.image].facts),
+                         None)
+            if facts is not None and _add_facts(ref, facts):
+                linked += 1
         report[source.name] = {"queries": len(asked), "records": len(finds), "pictures_for": given,
-                               "rejected": rejected}
+                               "linked": linked, "rejected": rejected}
     return report
 
 
@@ -131,27 +136,15 @@ def _search(source, queries: list[str]) -> list:
     return merged
 
 
-def _facts_missing(ref: ResultRef) -> bool:
-    """Is any museum fact still unknown for this item (no record yet, or the records so far lack one)?"""
-    if not ref.open_sources:
-        return True
-    return bool(set.intersection(*(f.missing() for f in ref.open_sources)))
-
-
-def _add_facts(ref: ResultRef, facts: OpenSourceFact) -> None:
-    """The first record keeps all its facts; a later one (Europeana after Smithsonian) adds only the fields none
-    of the earlier records has, never overwriting them. A record adding nothing is not kept."""
-    if any(f.url == facts.url for f in ref.open_sources):
-        return
-    if not ref.open_sources:
-        ref.open_sources.append(facts)
-        return
+def _add_facts(ref: ResultRef, facts: OpenSourceFact) -> bool:
+    """One record per museum (its link, the item's page there). The first record keeps all its facts; a later one
+    (Europeana after Smithsonian) keeps its link and only the facts none of the earlier records has, never
+    overwriting them. False: that museum's record is already there."""
+    if any(f.source == facts.source for f in ref.open_sources):
+        return False
     known = {name for f in ref.open_sources for name in OpenSourceFact.FIELDS if getattr(f, name)}
-    added = {name: getattr(facts, name) for name in OpenSourceFact.FIELDS
-             if name not in known and getattr(facts, name)}
-    if added:
-        ref.open_sources.append(facts.model_copy(update={name: "" for name in OpenSourceFact.FIELDS
-                                                         if name not in added}))
+    ref.open_sources.append(facts.model_copy(update={name: "" for name in known}))
+    return True
 
 
 def _claim(ref: ResultRef) -> ItemDetails:

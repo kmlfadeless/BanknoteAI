@@ -185,7 +185,7 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         else:
             entry |= _own(ref)
         catalog_pictures = list(entry.get("images") or [])
-        entry |= _commons(ref, has_catalog_pictures=bool(catalog_pictures))
+        entry |= _commons(ref, has_catalog_pictures=bool(catalog_pictures)) | museum_links(ref)
         if entry.get("images") != catalog_pictures:  # Commons shown: the catalog's pictures if a file fails to load
             entry["fallbacks"] = catalog_pictures
         items.append(entry)
@@ -247,7 +247,7 @@ def card_view(message: BaseMessage, memory: ShortTermMemory, chat_id: str) -> di
             card |= {"title": own["title"], "rows": [[label, value] for label, value in
                                                      (("Country", own["country"]), ("Years", own["years"])) if value],
                      "about": known.description if known else ""}
-        card |= _commons(ref)
+        card |= _commons(ref) | museum_links(ref)
         cards.append(card)
     return {"cards": cards, "footer": view["footer"] + _expired_note(view, memory, chat_id)}
 
@@ -274,6 +274,12 @@ def _commons(ref: ResultRef, has_catalog_pictures: bool = False) -> dict:
 
 
 commons_pictures = _commons  # for the lazy enrichment (app/agent/service.py)
+
+
+def museum_links(ref: ResultRef) -> dict:
+    """The item's pages in the museum collections (Smithsonian, Europeana), shown next to its Numista link."""
+    links = [{"source": f.source, "url": f.url} for f in ref.open_sources if f.url]
+    return {"museum": links} if links else {}
 
 
 def _expired_note(view: dict, memory: ShortTermMemory, chat_id: str) -> str:
