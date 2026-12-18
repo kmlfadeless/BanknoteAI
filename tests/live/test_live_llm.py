@@ -69,9 +69,11 @@ def live(request):
                 service.choose_period("user-1", chat_id, era)
 
         def say(self, text):
-            before = sum(catalog.calls.values())
+            lookups = ("search", "browse", "number")  # details are apart: one strong match may be preloaded
+            before, details = sum(catalog.calls[f] for f in lookups), catalog.calls["details"]
             reply = service.send("user-1", chat_id, text)
-            assert sum(catalog.calls.values()) - before <= 1  # zero or one catalog request per message
+            assert sum(catalog.calls[f] for f in lookups) - before <= 1  # zero or one search per message
+            assert catalog.calls["details"] - details <= 1
             return reply
 
         def state(self):
@@ -259,4 +261,6 @@ def test_production_correction_replaces_the_issuer(production):
     production.say("A Russian 1 ruble note from 1961")
     production.say("Sorry, it is Belarusian, 5 rubles from 1992")
     state = production.state()
-    assert state["criteria"]["countries"] == ["by"] and production.results()[:1] == ["bx-5"]
+    assert state["criteria"]["countries"] == ["by"], facts(state)
+    assert face_value(state["criteria"]["denomination"]) == 5, facts(state)
+    assert production.results()[:1] == ["bx-5"], f"{facts(state)} results={production.results()}"
