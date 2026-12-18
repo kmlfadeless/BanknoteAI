@@ -30,6 +30,9 @@ Plugins (`app/plugins/`) add tools at start-up. `TOOL_PLUGINS=calendar_years` lo
 | `resolve_period` | local | yes | reads years, eras and "about 1920" |
 | `search_issuer_knowledge` | local | yes | agentic RAG over our reference notes, with sources |
 | `resolve_currency` | local | yes | currency names and the countries using them |
+| `search_theme_knowledge` | local | yes | what a theme means (same / related / distinct terms) and our sourced motif notes |
+| `ask_customer` | none | always on | the search step's decision to ask ONE question instead of searching |
+| `finish_without_catalog` | none | always on | the search step's decision that no lookup can help now (with a reason) |
 | `search_catalog` | catalog | yes | runs ONE of our search options (country, description) |
 | `search_by_catalog_number` | catalog | yes | a catalog-number search (P-, KM#, N#) |
 | `browse_currency` | catalog | graph only | a currency overview page |
@@ -48,8 +51,12 @@ When a turn has more than one way to search, the search model gets our options a
 through `bind_tools`, and chooses. `SearchJob` makes sure at most **one** catalog lookup runs per turn, whatever
 the model asks. The metered transport enforces the same limit for Numista. Catalog records go to the graph, never
 to the model: the model learns counts and which of **our** hypotheses were confirmed. The loop has at most 4
-rounds and ends right after the catalog lookup. If the model searches nothing, the graph runs the best plan (fast
-path).
+rounds and ends at the first settled decision: a lookup, `ask_customer` or `finish_without_catalog` (any later call
+of the same reply is recorded as refused). A reply without a decision, a provider error, an exhausted budget or the
+round limit is reported as a failure outcome; the graph then searches only in a documented safe case (the
+customer's catalogue number, or one page of the country the customer named), never "option zero" by default.
+Deterministic fast paths skip the model when the choice is obvious (see [agent-graph.md](agent-graph.md), "The
+search step").
 
 Example sequences:
 
@@ -75,14 +82,25 @@ registry, with middleware (`app/agent/middleware.py`): chat-scoped item numbers,
 
 `app/knowledge/` is our own reference data. It is validated JSON, so it is safe to show and to send to a model:
 - `countries.json`: 282 countries and issuers, 983 aliases in several languages and scripts, periods, relations;
-- `issuers.json`: notes on ambiguous issuers and historical changes, each with sources.
+- `issuers.json`: notes on ambiguous issuers and historical changes, each with sources;
+- `themes.json`: 27 themes (animals, vehicles, buildings, landscapes, portrait, polymer) with the same, related and
+  distinct terms. Expansion is conservative: "steam locomotive" is not every train, "trains" is not "electric
+  trains". `app/knowledge/themes.py` expands a customer's word, typo-tolerant ("squarrel");
+- `motifs.json`: a small seed of sourced motif notes (which issue shows which theme), each with its Wikipedia source
+  and only the facts stated there (Belarus 1992 squirrel, Indian rupee animals, Kenya 2019 series, Swiss 50
+  francs 1978 eagle owl). No Numista data, nothing invented; a theme without a verified note (for example cows on
+  Indian notes) has none. Validated by `python -m app.knowledge.validate`.
 
 `retriever.py` combines several ways to find a note, all local:
 - exact alias match;
 - fuzzy match;
 - BM25;
 - character n-gram vectors (multilingual and typo-tolerant), or multilingual-e5-small embeddings when
-  `KNOWLEDGE_EMBEDDINGS=e5` and the model is installed;
+  `KNOWLEDGE_EMBEDDINGS=e5` and the model is installed. To install it, build with `--build-arg WITH_E5=1`
+  (`requirements-e5.txt`, CPU torch; the model is downloaded into the image at build time, because the container
+  file system is read-only). Without it, or if loading fails, the n-gram vectors are used and a warning is logged.
+  **Not tested:** the e5 path was not built or run in this project's test runs (the suite runs offline without the
+  model); its retrieval quality has not been measured against the n-gram vectors;
 - a filter by period.
 
 The ranked lists are fused with reciprocal rank fusion. The retrieval is *agentic*: the search model decides when

@@ -20,47 +20,131 @@ flowchart TD
     START([run]) --> first{what came in?<br/><i>program logic, no LLM</i>}
     first -->|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
     first -->|button Banknote / Coin| setkind[set_item_kind] --> askmethod[ask_method<br/><i>buttons By photo: later, disabled<br/>/ By description</i>]
-    first -->|button By description| setmethod[set_method] --> askdesc[ask_description]
-    first -->|button Modern / Old / I don't know| setperiod[set_period<br/><i>era current / old / unknown</i>]
-    setperiod -->|Old| askyears[ask_years<br/><i>approximate period is fine</i>]
-    setperiod -->|Modern / I don't know| gate
-    first -->|text, mostly non-Latin letters| notenglish[reply_not_english<br/><i>English only</i>]
-    first -->|text| analyze[analyze_input<br/><i>LLM: intent, new details, item numbers,<br/>about all?, defect?, English?</i>]
+    first -->|button By description| setmethod[set_method<br/><i>new search objective</i>] --> askdesc[ask_description]
+    first -->|button Modern / Old / I don't know| setperiod[set_period<br/><i>period status, then the policy decides</i>]
+    first -->|button One more search| more[search_more<br/><i>exactly one more lookup</i>]
+    first -->|button This is mine / Save to Found| mine
+    first -->|text, mostly non-Latin letters| notenglish[reply_not_english]
+    first -->|text| analyze[analyze_input<br/><i>LLM: intent, search mode proposal,<br/>details, unknown / any / removed / excluded</i>]
 
     analyze -->|not English| notenglish
-    analyze -->|asks about misprints / defects| defect[defect_notice] --> route
-    analyze --> route{route by phase<br/>and intent}
-
+    analyze -->|defects| defect[defect_notice] --> route
+    analyze --> route{route by phase<br/>and turn intent}
     route -->|off topic| offtopic[reply_off_topic]
-    route -->|describe, years typed for the period question;<br/>or more details after a result| merge[merge_criteria<br/><i>local first: find_country, period reader;<br/>the LLM's reading only as fallback</i>]
-    route -->|results: not the right one| reject[reject_results<br/><i>leave out the named, the marked<br/>or the only item</i>]
-    reject -->|with new details| merge
-    reject -->|no details| askmore[ask_more_details<br/><i>LLM</i>]
+    route -->|describe / refine / correct / relax /<br/>change mode; any text while describing| merge[merge_criteria<br/><i>local place and period readers, then<br/>dialogue.apply_turn: objective, statuses, themes;<br/>dialogue.decide: the next step</i>]
+    route -->|not the right one| reject[reject_results] -->|details| merge
+    reject -->|no details| askmore[ask_more_details]
+    route -->|show more results| considered[show_considered<br/><i>rest of the same page, no request</i>]
+    route -->|show more, page used up| more
+    route -->|this is mine / save| mine[mark_mine<br/><i>identification: Found keeps it;<br/>thematic: added to Found</i>]
+    route -->|question / compare| qa[answer_question]
+    route -->|new item| newchat[suggest_new_chat]
+    route -->|done| finish
 
-    merge -->|no period yet, not asked| askperiod[ask_period<br/><i>buttons Modern / Old / I don't know,<br/>or type the years</i>]
-    merge --> gate{specific<br/>enough?}
-    gate -->|too broad and rounds left| clarify[ask_clarification<br/><i>LLM</i>]
-    gate -->|specific enough, or out of rounds| identify[identify_item<br/><i>LLM: candidates with<br/>Pick / KM numbers</i>]
-    identify --> search[search_catalog<br/><i>one country + years lookup, numbers only if needed,<br/>description last; data to short-term memory</i>]
-    search -->|catalog not reachable| searcherr[report_search_error]
-    search -->|nothing| none[report_no_results<br/><i>phase = describe</i>]
-    search --> compare[compare_results<br/><i>local code: confirms each item,<br/>LLM order, references with N#</i>]
-    compare -->|too many and rounds left| clarify
-    compare -->|1 to 8, or too many and out of rounds| names[name_items<br/><i>our own names: LLM identification,<br/>or our LLM's list of the notes</i>]
-    names --> pics[find_pictures<br/><i>Wikimedia Commons, after the lookup;<br/>compared with Numista's picture</i>]
-    pics -->|1 to 8| list[present_results<br/><i>numbered list, More details folded,<br/>Source: Numista · N#; all saved to Found</i>]
+    merge & setperiod --> decision{decision<br/><i>app/services/dialogue.py</i>}
+    decision -->|ask: one field, most informative,<br/>never twice| clarify[ask_clarification<br/><i>fixed question per field and mode;<br/>or the search step's own question</i>]
+    decision -->|ask_period| askperiod[ask_period / ask_years]
+    decision -->|nothing new after a list| ack[acknowledge<br/><i>no request</i>]
+    decision -->|nothing to search| insufficient[explain_insufficient<br/><i>sourced notes, no request</i>]
+    decision -->|currency overview| namecur[name_currency] --> browse[browse_currency<br/><i>one page</i>] --> names
+    decision -->|search| identify[identify_item<br/><i>model hypotheses + sourced reference<br/>motifs (thematic: items showing the theme)</i>]
+    identify --> search[search_catalog<br/><i>search step decides: search / ask / finish;<br/>safe deterministic fallback only;<br/>equivalent request never paid twice</i>]
+    search & more -->|ask| clarify
+    search & more -->|finished, no request| without[report_without_catalog]
+    search & more -->|catalog unavailable| searcherr[report_search_error]
+    search & more -->|nothing| none[report_no_results]
+    search & more --> compare[compare_results<br/><i>local ranking + presentation policy:<br/>presented / considered</i>]
+    compare -->|nothing linked| unconfirmed[report_unconfirmed]
+    compare -->|identification, too many| clarify
+    compare --> names[name_items] --> pics[find_pictures<br/><i>unless lazy</i>]
+    pics --> list[present_results<br/><i>statuses; grouped hypothesis;<br/>thematic: nothing auto-saved</i>]
+    pics --> overview[present_overview<br/><i>honest page coverage</i>]
 
-    route -->|results: 'number 3 is mine'| mine[mark_mine<br/><i>Found keeps only that item</i>]
-    first -->|button This is mine| mine
-    route -->|results: a question about the items<br/>'tell me more about number 3'| qa[answer_question<br/><i>agent: our own data only</i>]
-    route -->|a different item| newchat[suggest_new_chat]
-    route -->|thanks, done| finish
-
-    askkind & askmethod & askdesc & askperiod & askyears & notenglish & offtopic & askmore & clarify & searcherr & none & list & mine & qa & newchat & finish --> END([reply])
+    askkind & askmethod & askdesc & askperiod & notenglish & offtopic & askmore & clarify & ack & insufficient & without & searcherr & none & unconfirmed & considered & list & overview & mine & qa & newchat & finish --> END([reply])
 ```
 
-The same diagram as a picture: [agent-graph.png](agent-graph.png). The diagram LangGraph draws from the code
-(`graph.get_graph().draw_mermaid()`) has the same nodes and edges; this one adds the conditions.
+The diagram LangGraph draws from the code (`graph.get_graph().draw_mermaid()`) has the same nodes and edges; this
+one adds the conditions. ([agent-graph.png](agent-graph.png) is the picture of the earlier version, before the search
+objective; the Mermaid source above is current.)
+
+## Search objective and dialogue policy
+
+What the customer is trying to achieve is kept for the whole chat in `state["objective"]` (`app/domain/objective.py`),
+separately from what one message does (the turn intent):
+
+| Search mode | Means | Typical start |
+|---|---|---|
+| `identification` | one item the customer has or saw | "I have a green note with a train" |
+| `thematic_search` | items showing a theme (animal, vehicle, building, person, material) | "banknotes with steam locomotives" |
+| `currency_overview` | a currency or a country's issues in general | "show me all Indian banknotes" |
+| `catalog_lookup` | a catalogue number to look up | "Belarus Pick P-1" |
+
+Turn intents: describe, refine, correct, relax_constraint, change_search_mode, select, reject, question, compare,
+request_more_results, finish, off_topic (and `overview`, read only for older chats). The mode changes only when
+the customer states a different goal (the analyzer's proposal backed by the words, or "forget the cows, show all
+denominations"); a **short reply** ("any", "all", "I don't know", "nothing specific") answers the question asked
+last, is read locally (`app/domain/replies.py`) and never changes the mode or drops a theme.
+
+Each field (country, denomination, period, theme, colors, currency, catalog number, material) has a status:
+unspecified, unknown, unrestricted ("any"), required, preferred, excluded or uncertain ("probably Russian"). A new
+value replaces an earlier status ("Actually Belarusian"); "forget the cow" removes a theme; "but not electric trains"
+excludes one (directional matching: "electric trains" is not "trains"). The questions asked are recorded, so the
+same field is never asked twice in one mode. Older chats get an objective built from their criteria
+(`objective_from_legacy`).
+
+`dialogue.decide` chooses the next step (no LLM):
+- **Currency overview**: browse once, or ask for the country.
+- **Catalogue lookup**: ask for the issuer if missing, else search.
+- **Thematic search**: a theme is required. The scope ("a particular country, or worldwide?") is asked once when no
+  country is known. A period or a denomination is never required.
+- **Identification**: search when the description is specific enough (`specificity() >= 4`). Otherwise ask the open
+  field with the highest information gain (country 3, denomination 2, theme 2, period 1.5, colours 1); the period
+  gets the Modern / Old / I don't know buttons. Otherwise search with what is known if it is searchable, or explain
+  that there is not enough to search.
+- **After a list**: a message that changes nothing gets an acknowledgement, not a new paid search.
+
+`MAX_CLARIFICATION_ROUNDS` (3) is only a safety limit.
+
+### The search step (`app/services/search_flow.py`, `app/tools/search_agent.py`)
+
+At most one catalog lookup per turn. Outcomes:
+- **searched**: the model chose a plan.
+- **clarify**: the model called `ask_customer`. Its question is sent, with no request.
+- **finished**: the model called `finish_without_catalog`, with a reason (insufficient information, answered from
+  knowledge, no plausible candidates, the catalog cannot verify the theme). No request.
+- **Failures**: no_decision, provider_error, budget_exhausted, round_limit. A failure is never turned into "option
+  zero" by itself. A deterministic search runs only in two documented safe cases: the customer's own catalogue
+  number, or one page of the country the customer named, covering our hypotheses. Otherwise nothing is requested.
+- **Deterministic fast paths, without a model call**: the customer's catalogue number, or a single plan for the
+  customer's country (identification).
+- **Thematic search without any hypothesis**: no request (a catalog page cannot show what is depicted).
+
+An equivalent request already made in the chat (same plan, and for a text search the same words) is not sent again.
+Its page is ranked again from short-term memory while it is there. `search_decision` records who decided (`model`
+or `deterministic`), the outcome, the code and whether a fallback rule was used.
+
+### Ranking and presentation (`app/domain/ranking.py`, `app/services/presentation.py`)
+
+The comparator links records to hypotheses but drops nothing: every record of the page is ranked. Separate statuses:
+- `confidence`: strong / tentative / weak.
+- `verification`: verified / partially_verified / unverified / contradicted.
+- `theme_status`: verified (the catalog's own side description shows it), hypothesis (our model's assumption),
+  reference (our sourced note), unverified, not_found.
+- Coverage of the page: complete / partial.
+
+Country + period alone never make a result strong while the defining visual feature is unverified.
+Model-proposed Pick / KM numbers stay hypotheses until the catalog confirms them.
+
+The presentation policy then sorts the page:
+- **Presented**: linked to a hypothesis, supported by a value, number, side or theme match, or the customer's own
+  text search when no unverified required theme is at stake. A thematic list is at most 8.
+- **Considered**: the rest, shown only on "show the others" (no new request).
+- **Several records sharing one hypothesis**: grouped. Each gets a neutral label ("Possible catalog entry for …")
+  instead of the same precise title and description.
+- **Counts**: raw hits, considered, presented, saved and confirmed by the customer are kept apart. Identification
+  lists are saved to Found as possible matches ("This is mine" narrows them). A thematic list saves nothing until
+  the customer presses **Save to Found**. An overview states when it shows one catalog page, not the whole
+  collection.
 
 ### Phases
 
@@ -83,8 +167,8 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Photo or description | buttons after the kind (`POST /api/chat/<id>/method` → `set_method`); photo is disabled and refused by the server |
 | English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
-| Too broad / too many results: ask more | `specificity()` < 4 or more than 8 results → `ask_clarification`, at most 3 rounds, then search anyway |
-| The list is the answer | `present_results` (1 to 8 items) and `present_overview` (all values) save the whole list to Found; every item's details are folded under **More details** |
+| Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |
+| The list is the answer | identification: `present_results` saves the list to Found as possible matches; thematic: nothing until **Save to Found**; `present_overview` saves the page and says when it is one page only; every item's details are folded under **More details** |
 | "This one is mine" | the **This is mine** button (`POST /api/chat/<id>/mine`, not shown in a currency overview: the customer asked about the whole collection) or the analyzer's `select` → `mark_mine`: Found keeps only the item(s) named, the list stays. Changing it later works the same way |
 | A question about an item | intent `question` → `answer_question` with the items named (number, name, year) or all of them; Found is unchanged. If unclear, the agent asks which number |
 | Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
@@ -206,8 +290,9 @@ Customers often know no exact year. The period is read from their words by local
 | "I don't know the year" | era unknown: no period |
 
 A bare number without "from", "year" and similar is left to the analyzer: in "1000 rubles 1961", the 1000 is a face
-value. If the description has no period, `ask_period` asks once per chat with the buttons **Modern (still in
-use)**, **Old** and **I don't know**; the customer can also type the years. **Old** asks for approximate years next.
+value. The period is not a mandatory question: `ask_period` (buttons **Modern (still in use)**, **Old** and **I don't
+know**; or typed years) is asked only when the dialogue policy finds it the most informative open field of an
+identification, and never in a thematic search or an overview. **Old** asks for approximate years next.
 
 ## Names of our own (`name_items`)
 
@@ -413,11 +498,21 @@ the question is about, and a kept question.
 
 For accounts listed in `DEVELOPER_EMAILS`, the chat page has a **Load logs** button: a JSON file of the chat
 (`app/agent/devlog.py`), built from its saved graph steps and results.
-- per turn: the customer's message or button, every node that ran with what it changed (the analyzer's reading,
-  criteria, the place finder's countries, our LLM identifications, the search: places used, each query to Numista
-  with its hit count, then every result's N#, score, description match, agreement and its reasons), and the replies
-- the results table with the visibility flags, the thresholds in use, and the LangSmith thread id
-- our own data only, like the state: no Numista titles, descriptions or mintages (open the N# links)
+- per turn, the customer's message or button, the replies, and every node that ran with what it changed. That is
+  allowlisted fields only:
+  - the analyzer's reading and the proposed mode;
+  - `dialogue`: the turn's changes and statuses, and the decision with its code;
+  - `objective` before and after;
+  - criteria, and our hypotheses with their source;
+  - `search_decision`: model or deterministic, outcome, fallback rule;
+  - the search step's tools offered and invoked, the retrieval used;
+  - each catalog query with its family and hit count, page coverage;
+  - presentation counts (presented / considered / shared hypotheses);
+  - result statuses (confidence, verification, theme status)
+- the results table (visibility and chosen flags, no account id), the chat's usage totals (calls, tokens, cost,
+  duration), sanitized failures, the thresholds in use, and the LangSmith thread id
+- our own data only, like the state: no Numista titles, descriptions or mintages (open the N# links); everything
+  passes the central redaction (see [operations.md](operations.md))
 
 From the command line: `docker compose exec web python -m app.agent.devlog <chat id> > chat-log.json`.
 

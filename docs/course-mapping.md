@@ -25,8 +25,8 @@
 | M6 5+ tools, UI to enable/disable, plugin system | done | [tools.md](tools.md), `/settings/search`, `app/plugins/` |
 | M7 multi-model support | done | allowlist of models from several providers via OpenRouter, role defaults |
 | M8 security guard | done | per-call permission checks, chat-scoped item numbers, English-only guard, budgets; developer settings kept apart |
-| H1 agentic RAG | done | `search_issuer_knowledge` chosen by the search model; hybrid multilingual retriever ([tools.md](tools.md#retrieval)) |
-| H2 observability | done | LangSmith tracing (our data only), developer log |
+| H1 agentic RAG | done | `search_issuer_knowledge` and `search_theme_knowledge` chosen by the search model; hybrid multilingual retriever over issuers, themes and sourced motif notes ([tools.md](tools.md#retrieval)) |
+| H2 observability | done | LangSmith tracing (our data only, redacted), developer log (allowlisted, pseudonymous; [operations.md](operations.md#redaction-and-privacy-of-diagnostics-appservicesredactionpy)) |
 | H5 external data sources | done | Numista catalog, Wikimedia Commons |
 
 That is well over "2 medium and 1 hard".
