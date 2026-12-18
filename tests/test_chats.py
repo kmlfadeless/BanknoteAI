@@ -106,6 +106,56 @@ def test_chat_page_lists_the_chats_and_opens_the_latest(chat, client):
     assert new != chat.id and client.get("/chat").headers["Location"].endswith(f"/chat/{new}")
 
 
+@pytest.mark.parametrize("payload", [
+    {"json": {}},
+    {"json": {"text": " \t\n "}},
+    {"data": '{"text":', "content_type": "application/json"},
+    {"data": {"text": "a forged form submission"}},
+])
+def test_rejected_message_does_not_consume_the_next_answer(chat, client, payload):
+    base = f"/api/chat/{chat.id}"
+    assert client.post(f"{base}/kind", json={"kind": "banknote"}).status_code == 200
+    assert client.post(f"{base}/period", json={"period": "unknown"}).status_code == 200
+    chat.brain.queue(intent="describe", criteria_update=LIST)
+    before = chat.service.view(chat.id)["messages"]
+    rejected = client.post(f"{base}/messages", **payload)
+    assert rejected.status_code == 400 and rejected.json["error"] == "Empty message."
+    assert chat.service.view(chat.id)["messages"] == before
+    assert not chat.brain.seen
+
+    response = client.post(f"{base}/messages", json={"text": "Demo Republic dollars"})
+    assert response.status_code == 200
+    assert found_ids(chat) == [["N#D1", "N#D2", "N#D3"]]
+
+
+def test_stale_selection_then_correction_and_reopening_found(chat, client):
+    describe(chat)
+    base = f"/api/chat/{chat.id}"
+    revision = chat.state()["published_revision"]
+    stale = client.post(f"{base}/mine", json={"number": 2, "revision": revision - 1})
+    assert stale.status_code == 409 and stale.json["error"]
+    assert found_ids(chat) == [["N#D1", "N#D2", "N#D3"]]
+    for number in (2, 3):
+        saved = client.post(f"{base}/mine", json={"number": number, "revision": revision})
+        assert saved.status_code == 200 and saved.json["mine"] == [number]
+        assert found_ids(chat) == [[f"N#D{number}"]]
+    assert client.post(f"{base}/delete", json={"keep_found": True}).status_code == 200
+    page = client.get("/found").get_data(as_text=True)
+    assert "N#D3" in page and "N#D2" not in page and "N#D1" not in page
+
+
+def test_switching_accounts_in_an_open_tab_cannot_change_results(chat, client):
+    describe(chat)
+    base = f"/api/chat/{chat.id}"
+    with client.session_transaction() as session:
+        session["user"] = {"id": "user-2"}
+    for action, body in [("messages", {"text": "start over"}), ("mine", {"number": 1}), ("delete", {})]:
+        assert client.post(f"{base}/{action}", json=body).status_code == 404
+    assert chat.service.owns("user-1", chat.id)
+    assert found_ids(chat) == [["N#D1", "N#D2", "N#D3"]]
+    assert chat.service.found("user-2") == []
+
+
 def test_delete_and_remove_through_the_api(chat, client):
     describe(chat)
     response = client.post(f"/api/chat/{chat.id}/delete", json={"keep_found": True})

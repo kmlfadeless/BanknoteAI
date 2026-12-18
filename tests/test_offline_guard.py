@@ -3,14 +3,14 @@
 import os
 
 import pytest
-import requests
+import socket
 
 from tests.conftest import OutboundNetworkBlocked
 
 
 def test_outbound_connections_are_blocked():
-    with pytest.raises((OutboundNetworkBlocked, requests.exceptions.ConnectionError)):
-        requests.get("https://api.numista.com/v3/types", timeout=2)
+    with socket.socket() as connection, pytest.raises(OutboundNetworkBlocked):
+        connection.connect(("192.0.2.1", 443))  # Reserved documentation address, no DNS lookup.
 
 
 def test_no_real_credentials_and_no_dotenv():

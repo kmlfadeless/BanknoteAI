@@ -44,8 +44,8 @@ Example messages are listed in [docs/examples.md](docs/examples.md).
 ```sh
 cp .env.example .env      # fill in keys (never commit .env)
 make start                # web + PostgreSQL in Docker
-make test                 # tests against a test database
-sh scripts/test-offline.sh   # all tests with no network, no keys, empty .env
+make test-image           # build once before running Docker tests
+make test                 # isolated suite including throwaway PostgreSQL (Git Bash on Windows)
 make knowledge            # rebuild and validate the reference data
 ```
 

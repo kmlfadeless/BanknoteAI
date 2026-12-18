@@ -1,4 +1,4 @@
-ifeq ($(filter test-llm-extended,$(MAKECMDGOALS)),)
+ifeq ($(filter test test-integration test-llm test-llm-extended,$(MAKECMDGOALS)),)
 -include .env
 endif
 APP_PORT ?= 5000
@@ -48,6 +48,11 @@ build:
 # Tests run offline: no .env, no internet, a throwaway database (scripts/test-offline.sh). Build the image first.
 test-image:
 	docker build -f tests/Dockerfile -t banknoteai-test .
+
+# Native Windows Make may start without Git Bash or Docker Desktop on PATH.
+ifeq ($(OS),Windows_NT)
+test test-integration test-llm llm-budget llm-budget-reset: export PATH := $(PATH);$(LOCALAPPDATA)\Programs\DockerDesktop\resources\bin;C:\Program Files\Git\bin
+endif
 
 # Isolated offline unit tests (no graph run, service, web app or database).
 test:
