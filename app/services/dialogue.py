@@ -15,6 +15,7 @@ explain that the information is insufficient. The round limit is a safety net, n
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -53,6 +54,19 @@ BARE_REPLIES = {"any": "unrestricted", "all": "unrestricted", "anything": "unres
 
 def bare_reply(text: str) -> str | None:
     return BARE_REPLIES.get(" ".join(text.lower().replace("’", "'").strip(" .!?").split()))
+
+
+# Safeguard for a hedged origin the reading left certain ("I think this is a German banknote"): a hedge shortly before
+# the place the customer named, and no word of certainty in the message.
+HEDGES = r"i think|i believe|probably|maybe|might be|could be|perhaps|not sure if|looks like|seems to be"
+CERTAIN = re.compile(r"\b(?:i'?m sure|i am sure|definitely|certainly|for sure)\b", re.IGNORECASE)
+
+
+def hedges_place(text: str, place: str | None) -> bool:
+    if not place or not place.strip() or CERTAIN.search(text.replace("’", "'")):
+        return False
+    pattern = rf"\b(?:{HEDGES})\b\W+(?:[\w'-]+\W+){{0,4}}?{re.escape(place.strip())}"
+    return bool(re.search(pattern, text.replace("’", "'"), re.IGNORECASE))
 
 
 def has_value(criteria: SearchCriteria, objective: SearchObjective, name: str) -> bool:
@@ -150,6 +164,9 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     old, new = values_of(before), values_of(criteria)
     given = [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
     stated = stated_fields(update)
+    if "country" in given and "country" not in update.uncertain_fields and hedges_place(text, update.place):
+        update = update.model_copy(update={"uncertain_fields": [*update.uncertain_fields, "country"]})
+        changes["codes"].append("hedged_origin")
     hedged = set(update.uncertain_fields) | set(update.preferred_fields)
     for name in given:  # a value supersedes an earlier "unknown" / "any"
         obj.statuses.pop(name, None)
@@ -251,6 +268,17 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     if criteria.era == "unknown" and not (criteria.year_from or criteria.year_to):
         obj.statuses.setdefault("period", S.UNKNOWN)
 
+    # A discovery search by a physical trait ("polymer notes", "unusual shapes"): with no other theme to look for,
+    # the material or the trait IS what the items must show (a required theme, never silently dropped).
+    discovery = proposed_mode == SearchMode.THEMATIC_SEARCH or (proposed_mode is None
+                                                               and obj.mode == SearchMode.THEMATIC_SEARCH)
+    if discovery and not short and not obj.required_themes():
+        for trait in [*([criteria.material] if criteria.material else []), *update.other]:
+            if trait.strip() and not any(_same_theme(trait, t.term) for t in obj.themes):
+                obj.themes.append(ThemeTerm(term=" ".join(trait.lower().split())))
+                changes["themes_added"].append(trait)
+                changes["codes"].append("trait_is_the_theme")
+
     # The search mode.
     mode = _next_mode(obj, criteria, short, proposed_mode, changes, intent, update, given)
     if mode != obj.mode:
@@ -289,6 +317,14 @@ def _next_mode(obj: SearchObjective, criteria: SearchCriteria, short: bool, prop
         # they mean (an explicit "all of the currency" keeps the overview, filtered by that value).
         changes["codes"].append("specific_value_ends_overview")
         return SearchMode.IDENTIFICATION
+    if current == SearchMode.CURRENCY_OVERVIEW and proposed != SearchMode.CURRENCY_OVERVIEW \
+            and (changes["themes_added"] or any(s.features or s.inscriptions for s in update.sides)) \
+            and "theme" not in update.uncertain_fields and "theme" not in update.preferred_fields \
+            and (criteria.denomination or proposed == SearchMode.IDENTIFICATION):
+        # "Mine has Mount Fuji on it" after a currency's list: a design clue (not a mere preference) about one note
+        # the customer has, so their item is identified from now on.
+        changes["codes"].append("item_clue_ends_overview")
+        return SearchMode.IDENTIFICATION
     candidate = proposed
     if candidate is None:
         if update.catalog_number and current == SearchMode.IDENTIFICATION and not obj.required_themes():
@@ -297,7 +333,8 @@ def _next_mode(obj: SearchObjective, criteria: SearchCriteria, short: bool, prop
     if candidate == SearchMode.CURRENCY_OVERVIEW and obj.required_themes():
         changes["codes"].append("overview_keeps_required_theme")  # relaxing never drops "cow"
         return SearchMode.THEMATIC_SEARCH
-    if candidate == SearchMode.THEMATIC_SEARCH and not obj.required_themes() and not criteria.material:
+    if candidate == SearchMode.THEMATIC_SEARCH and not obj.required_themes() and not criteria.material \
+            and not update.other:
         # "In general", but no theme to look for: the customer's currency or country as a whole, else no change.
         return SearchMode.CURRENCY_OVERVIEW if has_value(criteria, obj, "country") or criteria.currency else current
     if candidate == SearchMode.IDENTIFICATION and current != SearchMode.IDENTIFICATION \

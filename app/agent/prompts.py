@@ -73,16 +73,20 @@ DENOMINATION_RULE = ('denomination: only a face value they state, as digits foll
 
 FIRST_DESCRIPTION_SYSTEM = """Extract search details from a customer's first message about a {kind}. Only what
 they say. intent: describe, not_english (quoted inscriptions may be any language) or off_topic. search_mode:
-identification (one item they have), thematic_search (items showing a theme or material), currency_overview (a
+identification (one item they have), thematic_search (items showing a theme, or examples across countries of a
+material or shape: "polymer notes", "unusual shapes", "round coins"), currency_overview (a
 currency or country in general), catalog_lookup (a Pick/KM number). place: the issuer in their words, uncertainty
 kept; bought_in: where they got it; not_place: ruled out. {denomination_rule} One year: year_from = year_to; "the
 70s": 1970-1979. era: current, old, unknown. sides: put everything shown (animals, people, buildings, objects) in
 features and the colours in colors, also when no side is named (then claimed_side unknown; front = obverse, back =
-reverse); inscriptions verbatim. material, size, shape and other visible traits: material and other. category: a
+reverse); inscriptions verbatim. material, size, shape and other visible traits: material and other. A script,
+alphabet or language of its text with no words quoted ("Arabic writing", "Cyrillic script") goes in other, never
+dropped. category: a
 special kind of item (commemorative, Notgeld, military, souvenir, ...), never the place. place, denomination, sides:
 "" or [] when not stated. Field lists name country, denomination, period, theme, colors, currency, catalog_number,
 material: unknown_fields (they don't know), unrestricted_fields (they don't mind), uncertain_fields (a value they
-give but hedge: "probably", "I think"), preferred_fields (a value they would like, not require).
+give but hedge: "I think", "probably", "maybe", "could be", "might be"), preferred_fields (a value they would like,
+not require).
 mentions_defect: misprints."""
 
 ANALYZE_SYSTEM = """Read the customer's LAST message in a chat that finds a banknote or coin. Stage: {phase}
@@ -103,18 +107,21 @@ A message can do several things: the intent is the main one; criteria_update sti
 ("number 2 is close, but mine is 50"). A value it only asks about ("is number 3 from 1961?") is not stated.
 - not_english (quoted inscriptions may be any language); off_topic. Never "overview".
 search_mode only when the goal is stated: identification (one item they have), thematic_search (items showing a
-theme or material), currency_overview (a currency or country in general), catalog_lookup (a Pick/KM number).
+theme, or examples across countries of a material or shape: "polymer notes", "unusual shapes"), currency_overview (a
+currency or country in general), catalog_lookup (a Pick/KM number).
 criteria_update: every value THIS message states, also each one a correction restates or replaces (a corrected face
 value, place, years, what is shown); never values only earlier messages gave; "" or [] for place, denomination and
 sides it does not state. place: the issuer in their words,
 uncertainty kept; bought_in: where they got it; not_place: ruled out. category: a special kind of item
 (commemorative, Notgeld, military, souvenir, ...), never the place. sides: put everything shown in features and the
 colours in colors, also when no side is named (then claimed_side unknown); inscriptions verbatim. material, size,
-shape and other visible traits: material and other. One year: year_from = year_to; "around 1980": 1975-1985; a face
-value is not a year. era: current, old, unknown.
+shape and other visible traits: material and other. A script, alphabet or language of its text with no words quoted
+("Arabic writing", "Cyrillic script") goes in other, never dropped. One year: year_from = year_to; "around 1980":
+1975-1985; a face value is not a year. era: current, old, unknown.
 Field lists, only for fields the message names: unknown_fields (they don't know it, also when they take back a
 value given before: "actually I don't know the year"); unrestricted_fields (any value is fine); uncertain_fields (a
-value they hedge, or are no longer sure of: "probably Polish", "not sure about the year any more"); preferred_fields
+value they hedge, or are no longer sure of: "I think it's Polish", "probably", "maybe", "could be", "might be",
+"not sure about the year any more"); preferred_fields
 (a value they would like but do not require). removed_features: themes dropped; excluded_features: themes ruled out
 ("not electric trains"). mentions_defect: misprints. {denomination_rule}"""
 
@@ -191,6 +198,9 @@ Officially issued items, and souvenir notes when described (zero euro notes: cou
 - Each candidate is looked up in a catalog by its country and its {number} number, so give the number whenever you
   know it (e.g. "{example}"), and leave it empty if you don't: a wrong number finds the wrong item.
 - country: the issuing country's usual English name ("Soviet Union", not "Russia", for a 1961 ruble).
+- Always fill currency and unit when you know them. When an issuing bank or authority is named or matters (the
+  commercial note-issuing banks of Scotland, Northern Ireland or Hong Kong, e.g. Royal Bank of Scotland, HSBC),
+  name that bank in the title or description.
 - Years may be approximate ("approximate_years"). era "current": only series still issued today (leave year_to
   empty), not older ones that are merely still legal tender; era "old": only series no longer issued. Give each
   candidate's own years of issue: for a single year the same year in year_from and year_to; year_to empty only if
@@ -201,11 +211,14 @@ If the description fits nothing you know, return an empty list. Misprints and pr
 
 IDENTIFY_SHORTER = ("\nYour last answer was cut off at the length limit: give at most 3 items this time, every "
                     "field short, nothing repeated.")
+OVERVIEW_SHORTER = ("\nYour last answer hit the length limit: list at most 6 main notes, every field short, nothing "
+                    "repeated.")
 IDENTIFY_THEMATIC = """
 This customer does not identify one item: they look for {kind}s that SHOW {themes}{exclusions}. List up to 5
 officially issued {kind}s you are confident show it (within their place and years if given; any country if not):
 most relevant and best known first, varied (different countries or series) when the place is open. Name where the
-theme appears in obverse or reverse. Never list an item you are not sure shows it:
+theme appears in obverse or reverse; a material or shape (polymer, a round or other unusual shape) is named in the
+description. Never list an item you are not sure shows it:
 an empty list is better than a guess."""
 
 REASON_TOO_BROAD = "The description so far is too broad to search."
@@ -438,9 +451,9 @@ VERIFY_MATCHED = ("I looked up number {number} in the catalog: it agrees with **
 
 FIELD_NAMES = {"country": "the country", "denomination": "the face value", "period": "the years",
                "currency": "the currency", "catalog_number": "the catalogue number", "material": "the material",
-               "colors": "the colours"}
+               "colors": "the colours", "design": "what it shows"}
 RECONSIDERED = ("Number{s} {numbers}: you ruled {it} out earlier. I'm showing {it} again only because you have since "
-                "corrected {fields}; tell me if {they} still {be} not yours.")
+                "corrected or added {fields}; tell me if {they} still {be} not yours.")
 
 
 RESULTS_FOOTER_POSSIBLE = (

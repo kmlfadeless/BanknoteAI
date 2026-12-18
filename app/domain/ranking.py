@@ -136,6 +136,9 @@ class Record:
     sides: dict[str, set[str]] | None  # None: summary, sides unknown
     verified_number: str | None  # from the full record only
     unit: str | None = None  # its printed unit; None: unknown (missing evidence, not a contradiction)
+    # Words of its catalog title and material: evidence that it shows a theme ("1000 Yen - Mount Fuji", a polymer
+    # note), also in a summary. Positive only: a title that does not name a theme never contradicts it.
+    title_words: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -231,8 +234,9 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
     if customer.detail_words and names_meet(customer.detail_words, record.currency_words):
         evidence.append(Code.DETAIL_MATCH)
         points += weights.currency
-    if customer.preferred_themes and record.sides is not None:
-        if any(shows(t, set().union(*record.sides.values())) for t in customer.preferred_themes):
+    shown_words = set().union(*record.sides.values()) if record.sides is not None else set()
+    if customer.preferred_themes and (record.sides is not None or record.title_words):
+        if any(shows(t, shown_words | record.title_words) for t in customer.preferred_themes):
             evidence.append(Code.PREFERENCE_MATCH)
             points += weights.currency
     # Sides: only with real side descriptions.
@@ -247,14 +251,13 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
                     points += weights.side_feature
                     if claimed in record.sides and claimed not in hits:
                         evidence.append(Code.SIDE_MISMATCH)
-    # Required themes: only the record's own side descriptions verify them.
+    # Required themes: only the record's own side descriptions, title or material verify them.
     theme_status = "not_required"
     if customer.themes:
-        if record.sides is None:
-            theme_status = "unverified"
+        if all(shows(t, shown_words | record.title_words) for t in customer.themes):
+            theme_status = "verified"
         else:
-            words = set().union(*record.sides.values())
-            theme_status = "verified" if all(shows(t, words) for t in customer.themes) else "not_found"
+            theme_status = "unverified" if record.sides is None else "not_found"
     if customer.excluded_themes and record.sides is not None:
         words = set().union(*record.sides.values())
         if any(shows(t, words) for t in customer.excluded_themes):

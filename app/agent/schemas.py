@@ -76,6 +76,12 @@ def _as_numbers(values):
 
 
 ValueText = Annotated[str | None, BeforeValidator(_as_text)]
+
+
+def _at_most(count: int):
+    """A list cut to `count` entries before validation: a model answer with a few too many is shortened, never
+    refused. With max_length=count on the field, the JSON schema the model gets says maxItems too."""
+    return BeforeValidator(lambda v: list(v)[:count] if isinstance(v, (list, tuple)) else v)
 Year = Annotated[int | None, BeforeValidator(_as_year)]
 
 
@@ -388,12 +394,14 @@ class CurrencyOverview(_YearRange):
 
     country: str = Field(description="the issuing country's usual English name")
     currency: str = Field(description="the currency's English name, e.g. 'Karbovanets'")
-    catalog_words: list[str] = Field(default_factory=list, description="the currency's name as catalog titles "
+    catalog_words: Annotated[list[str], _at_most(8)] = Field(default_factory=list, max_length=8,
+                                                             description="the currency's name as catalog titles "
                                      "write it, singular and plural forms, e.g. ['Karbovanets', 'Karbovantsi', "
                                      "'Karbovantsiv']")
     year_from: Year = Field(None, description="first year its banknotes or coins were issued")
     year_to: Year = Field(None, description="last year they were issued; empty if still issued")
-    notes: list[NoteName] = Field(default_factory=list, description="one per face value, lowest first, at most 12")
+    notes: Annotated[list[NoteName], _at_most(12)] = Field(default_factory=list, max_length=12,
+                                                           description="one per face value, lowest first, at most 12")
 
     def identifications(self) -> list[Identification]:
         """The notes as identifications, for the local comparison with catalog items."""
@@ -403,7 +411,8 @@ class CurrencyOverview(_YearRange):
 
 
 class Identifications(BaseModel):
-    items: list[Identification] = Field(default_factory=list, description="most likely first, at most 5")
+    items: Annotated[list[Identification], _at_most(5)] = Field(default_factory=list, max_length=5,
+                                                                description="most likely first, at most 5")
 
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------

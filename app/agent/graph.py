@@ -48,7 +48,7 @@ from app.agent.schemas import (
 from app.domain.denomination import face_value
 from app.domain.objective import ConstraintStatus, SearchMode, SearchObjective
 from app.knowledge.retriever import search_knowledge
-from app.services import dialogue, search_flow
+from app.services import dialogue, evaluation, search_flow
 from app.services.enrichment import attach_pictures
 from app.services.search_flow import unavailable_reply
 from app.tools import build_registry
@@ -128,6 +128,13 @@ def _last_customer_text(state: SearchState) -> str:
 
 
 BROAD_EXAMPLES = 5  # a broad answer (overview) shows this many ranked examples, the rest on request
+ZERO_EURO = "zero_euro"  # our code of the zero euro souvenir notes: one catalog issuer for the notes of all countries
+
+
+def zero_euro_scope(criteria: SearchCriteria) -> bool:
+    """Is the search about zero euro souvenir notes (their issuer, or a face value of 0 euro)?"""
+    money = f"{criteria.currency or ''} {criteria.denomination or ''}".lower()
+    return ZERO_EURO in criteria.countries or (face_value(criteria.denomination) == 0 and "euro" in money)
 BUTTON_TEXTS = {"Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
                 "Modern (still issued)"}
 
@@ -308,6 +315,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 # "used in Europe" after "German": a geographic restriction next to the issuer, not a new place.
                 codes, related = criteria.countries, criteria.related_countries
                 words = "; ".join(w for w in dict.fromkeys((criteria.place_words, update.place)) if w) or None
+            if codes and ZERO_EURO not in codes and zero_euro_scope(before):
+                # "Only Germany" about zero euro notes: the souvenir notes stay the issuer (the catalog lists them
+                # all under it); the country narrows them (browse_currency keeps the notes that name it).
+                codes, related = [ZERO_EURO, *codes], []
             criteria = criteria.with_place(codes, related, regions, None, words)
         elif update and update.place:  # not a place we know (a fantasy name, a typo): kept as the customer said it
             criteria = criteria.with_place([], [], [], update.place)
@@ -363,6 +374,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         rejected = named or everything or list(state.get("selected_item_ids", [])) or alone
         deps.store.hide(runtime.context.chat_id, rejected)
         basis = search_flow.rejection_basis(_criteria(state))
+        if everything and objective_of(state).mode == SearchMode.CURRENCY_OVERVIEW:
+            # A whole overview rejected: its summaries showed no design. A design clue named later may bring back the
+            # one record that shows it (search_flow.reconsidered), never the others.
+            basis = {**basis, search_flow.OVERVIEW_DESIGN: search_flow.design_terms(_criteria(state))}
         return {"rejected_item_ids": list(dict.fromkeys([*state.get("rejected_item_ids", []), *rejected])),
                 "rejected_under": {**(state.get("rejected_under") or {}), **{i: basis for i in rejected}},
                 "selected_item_ids": [], "pending_question": None}
@@ -550,8 +565,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             cache = search_flow.page_update(state, key, items, "currency overview")
         names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
                  *([criteria.currency] if criteria.currency else [])]
-        rejected = search_flow.still_rejected(state, criteria)
+        rejected = search_flow.still_rejected(state, criteria, {i.id: i for i in items}.get)
         kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
+        if ZERO_EURO in plan["codes"] and len(plan["codes"]) > 1:
+            # Zero euro notes of one country: the catalog's issuer is the souvenir notes; the country is in each
+            # note's title or design.
+            kept = overview.naming_places(kept, [c for c in plan["codes"] if c != ZERO_EURO])
+            last_search["place_filter"] = [c for c in plan["codes"] if c != ZERO_EURO]
         if criteria.denomination and face_value(criteria.denomination) is not None \
                 and "denomination" not in objective_of(state).soft_fields():
             # A face value the customer named narrows the overview to it (an empty result says so honestly).
@@ -563,7 +583,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if not kept:
             return {"search_failed": False, "last_search": last_search, "catalog_hits": [], **cache}
         deps.memory.put(runtime.context.chat_id, kept)
-        shown_items = overview.representatives(kept, BROAD_EXAMPLES)  # a few ranked examples; the rest on request
+        # A few examples, the ones showing what the customer prefers ("something related to Berlin") first; the rest
+        # spread over the face values; all of them on request.
+        preferred = evaluation.theme_alternatives(objective_of(state).preferred_themes())
+        liked, others = overview.preferred_first(kept, preferred)
+        shown_items = (liked + overview.representatives(others, BROAD_EXAMPLES - len(liked)))[:BROAD_EXAMPLES]
         refs = []
         revision = state.get("result_revision", 0) + 1
         for number, item in enumerate(shown_items, 1):
