@@ -132,10 +132,12 @@
       about.className = "result-about";
       const facts = [item.country, item.years, item.ids].filter(Boolean).join(" · ");
       const link = item.url ? `[Numista · ${item.numista_id}](${item.url})` : `Numista · ${item.numista_id}`;
-      about.innerHTML = `<span class="mine-badge" hidden>Yours</span>` +
+      const saving = (picker.mine_label || "This is mine") !== "This is mine"; // a thematic list: "Save to Found"
+      about.innerHTML = `<span class="mine-badge" hidden>${saving ? "Saved" : "Yours"}</span>` +
         render(`${item.number}. **${item.title}**`) +
         (facts ? `<br>${escape(facts)}` : "") +
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
+        (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
         `<br><span class="source">${render(`Source: ${link}`)}</span>`;
       if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
@@ -145,11 +147,11 @@
         const mine = document.createElement("button");
         mine.type = "button";
         mine.className = "button confirm small";
-        mine.textContent = "This is mine";
+        mine.textContent = picker.mine_label || "This is mine";
         mine.addEventListener("click", () =>
           post(script.dataset.mineUrl, { number: item.number, revision: picker.revision },
-            `Number ${item.number} is my ${kind}`, buttons,
-            () => markMine(div, [item.number])));
+            saving ? `Save number ${item.number} to Found` : `Number ${item.number} is my ${kind}`, buttons,
+            () => markMine(div, [item.number], saving)));
         actions.appendChild(mine);
         buttons.push(mine);
         about.appendChild(actions);
@@ -242,10 +244,10 @@
   }
 
   // The item(s) marked as theirs: a badge on them, the others lose theirs.
-  function markMine(div, numbers) {
+  function markMine(div, numbers, keep = false) { // keep: saving adds to the earlier saved items
     const mine = [].concat(numbers).map(String);
     div.querySelectorAll(".result-card").forEach((card) => {
-      const yours = mine.includes(card.dataset.number);
+      const yours = mine.includes(card.dataset.number) || (keep && card.classList.contains("is-mine"));
       card.classList.toggle("is-mine", yours);
       card.querySelector(".mine-badge").hidden = !yours;
     });

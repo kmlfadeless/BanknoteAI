@@ -25,11 +25,40 @@ def source(ref: ResultRef) -> str:
     return f"Source: [{label}]({ref.url})" if ref.url else f"Source: {label}"
 
 
+def own_label(ref: ResultRef) -> str:
+    """Our name for a listed record. Several records sharing ONE hypothesis do not all get its precise title: each
+    is a possible catalog entry for it (a neutral label with its own N#)."""
+    known = ref.identification
+    if known is None:
+        return "Catalog item"
+    if ref.shared_hypothesis > 1:
+        return f"Possible catalog entry for **{known.title}**"
+    return f"**{known.title}**" + (f", {known.years()}" if known.years() else "")
+
+
+def status_label(ref: ResultRef) -> str:
+    """What was checked, in a few words (our own coarse statuses; no catalog text)."""
+    parts = []
+    if ref.verification == "verified":
+        parts.append("matches what you described")
+    elif ref.verification == "partially_verified":
+        parts.append("partly matches")
+    elif ref.verification == "contradicted":
+        parts.append("something you described does not fit")
+    elif ref.verification == "unverified":
+        parts.append("not verified")
+    theme = {"verified": "theme shown in the catalog description",
+             "reference": "theme from our sourced notes, not checked in the catalog",
+             "hypothesis": "theme not verified (our AI's assumption)",
+             "unverified": "theme not verified", "not_found": "theme not mentioned in the catalog description"}
+    if ref.theme_status in theme:
+        parts.append(theme[ref.theme_status])
+    return " · ".join(parts)
+
+
 def own_line(ref: ResultRef, numbered: bool = True) -> str:
     """One item in our own words only."""
-    known = ref.identification
-    name = f"**{known.title}**" + (f", {known.years()}" if known and known.years() else "") if known else "Catalog item"
-    return f"{f'{ref.number}. ' if numbered else ''}{name} · {source(ref)}"
+    return f"{f'{ref.number}. ' if numbered else ''}{own_label(ref)} · {source(ref)}"
 
 
 def own_name(ref: ResultRef) -> str:
@@ -40,7 +69,7 @@ def own_name(ref: ResultRef) -> str:
 
 def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = None,
                     footer: str | None = None, mine_buttons: bool = True, revision: int = 0,
-                    more_search: bool = False) -> AIMessage:
+                    more_search: bool = False, mine_label: str | None = None) -> AIMessage:
     """The list: every item with its details folded. mine_buttons: "This is mine" under each item (not for a
     currency overview: the customer asked about the whole collection)."""
     if intro is None:
@@ -49,7 +78,7 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
     footer = footer or prompts.RESULTS_FOOTER
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
     return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons, revision=revision,
-                    more_search=more_search)
+                    more_search=more_search, mine_label=mine_label or "This is mine")
 
 
 def _message(text: str, view: str, refs: list[ResultRef], intro: str, footer: str, **extra) -> AIMessage:
@@ -120,7 +149,7 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         item = memory.get(chat_id, ref.id)
         entry = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "ids": "",
                  "note": "A feature you described is on the other side."
-                 if item is not None and item.match.side_mismatch else ""}
+                 if item is not None and item.match.side_mismatch else "", "status": status_label(ref)}
         if item is not None:
             entry |= {"title": item.title, "country": item.country, "years": item.years,
                       "images": item.image_urls[:2],  # Numista's, while the memory has them (replaced below)
@@ -131,6 +160,7 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         items.append(entry)
     return {"intro": view["intro"], "footer": view["footer"] + _expired_note(view, memory, chat_id), "items": items,
             "mine_buttons": bool(view.get("mine_buttons")), "revision": view.get("revision", 0),
+            "mine_label": view.get("mine_label") or "This is mine",
             "more_search": bool(view.get("more_search"))}
 
 

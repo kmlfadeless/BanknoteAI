@@ -172,6 +172,7 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .result-about .item-more { margin: .35rem 0 0; }
 .result-about .card-actions { margin-top: .4rem; }
 .button.small { padding: .3rem .8rem; font-size: .86rem; }
+.result-status { color: var(--muted, #666); }
 .mine-badge { float: right; margin-left: .5rem; padding: .05rem .5rem; border-radius: 999px; font-size: .75rem;
               font-weight: 600; color: #fff; background: #23794a; }
 .details-loading { display: flex; align-items: center; gap: .5rem; color: var(--muted); font-size: .9rem; margin: 0; }

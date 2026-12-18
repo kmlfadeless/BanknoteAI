@@ -1,0 +1,360 @@
+"""One search turn, outside the graph builder: plan, decide (model or documented deterministic rule), look up at
+most once, rank locally, choose what to present. The graph nodes call these functions and route on their results.
+
+Decision sources are explicit in `search_decision` (developer log):
+- by "model": the tool-calling search step chose (searched / clarify / finished);
+- by "deterministic": a documented fast path (no search model; a catalogue number the customer gave; one plan for
+  the country the customer named) or the fallback after a model FAILURE (no decision, invalid call, provider error,
+  budget) -- and only when the plan follows the customer's own stated constraints (`safe_fallback`).
+A model's decision to ask or to stop is never overridden by a search.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from app.agent import countries, lookup, prompts
+from app.agent.catalog import CatalogError, numista_url
+from app.agent.schemas import Identification, ResultRef, SearchCriteria
+from app.agent.state import MAX_RESULTS_SHOWN
+from app.domain.objective import SearchMode, SearchObjective
+from app.knowledge import themes as theme_data
+from app.services import evaluation, presentation
+from app.tools import search_agent
+from app.tools.registry import ToolContext, ToolRefused
+from app.tools.search_agent import SearchJob
+
+SEARCH_LIMIT = MAX_RESULTS_SHOWN * 3
+
+
+def unavailable_reply(error: CatalogError) -> str:
+    """Our own message for a catalog that cannot be used now (never the raw exception)."""
+    reason = getattr(error, "reason", "")
+    if reason.startswith("quota_") or reason == "rate_limited":
+        return prompts.CATALOG_PAUSED
+    if reason.startswith("budget_"):
+        return prompts.CATALOG_BUDGET
+    return prompts.SEARCH_FAILED
+
+
+def ambiguous_issuer(deps, criteria: SearchCriteria) -> str | None:
+    """Words that several issuers print ("Banco Nacional") and no country: ask before spending a request."""
+    if criteria.countries or criteria.regions:
+        return None
+    words = " ".join(v for v in (criteria.place_text, criteria.currency, *criteria.other) if v)
+    if not words.strip():
+        return None
+    top = next(iter(deps.knowledge(words, criteria.year_from, criteria.year_to, 1)), None)
+    if top and top.get("kind") == "disambiguation" and "exact" in top.get("matched_by", []):
+        return prompts.AMBIGUOUS_ISSUER.format(title=top["title"], text=top["text"],
+                                               source=top["sources"][0]["title"])
+    return None
+
+
+def knowledge_notes(deps, criteria: SearchCriteria, objective: SearchObjective) -> list[dict]:
+    """Our sourced notes for the objective: motifs of the required themes first, then issuer notes."""
+    notes = []
+    ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
+    if ids and all(ids):
+        notes += theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 3)
+    words = " ".join(v for v in (criteria.place_text, criteria.currency, criteria.denomination, *criteria.other) if v)
+    if words.strip():
+        hits = deps.knowledge(words, criteria.year_from, criteria.year_to, 2)
+        notes += [n for n in hits if n.get("kind") not in ("country", "theme") or len(hits) == 1]
+    return notes[:4]
+
+
+def notes_text(notes: list[dict]) -> list[str]:
+    return [f"- **{n['title']}**: {n['text']} (Source: {n['sources'][0]['title']})" if n.get("sources")
+            else f"- **{n['title']}**: {n['text']}" for n in notes]
+
+
+def local_only_reply(deps, criteria: SearchCriteria, objective: SearchObjective) -> str:
+    notes = knowledge_notes(deps, criteria, objective)
+    if not notes:
+        return f"{prompts.LOCAL_ONLY} {prompts.LOCAL_ONLY_NOTHING}"
+    return "\n".join([prompts.LOCAL_ONLY, "", prompts.LOCAL_ONLY_NOTES, *notes_text(notes), "",
+                      prompts.LOCAL_ONLY_NOTHING])
+
+
+def reference_hypotheses(criteria: SearchCriteria, objective: SearchObjective,
+                         known: list[Identification]) -> list[Identification]:
+    """Sourced reference notes of items showing the required themes, as hypotheses with source "reference" (only
+    those that fit the customer's place and years; not already proposed by our model)."""
+    ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
+    if not ids or not all(ids):
+        return []
+    out = []
+    for note in theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 4):
+        if not (note["fits_place"] and note["fits_years"]):
+            continue
+        country = countries.name_of(note["places"][0]) if note["places"] else ""
+        year_from, year_to = note["years"]
+        if any(evaluation.face_value(k.denomination) == evaluation.face_value(note["denomination"])
+               and countries.find_places(k.country).countries == note["places"] for k in known):
+            continue
+        out.append(Identification(title=note["title"].split(":")[0], country=country,
+                                  denomination=note["denomination"], currency=note["currency"], year_from=year_from,
+                                  year_to=year_to, description=note["text"], obverse=", ".join(note["themes"]),
+                                  source="reference"))
+    return out
+
+
+def safe_fallback(plans: list[lookup.Plan], criteria: SearchCriteria, candidates: list[Identification]) -> str | None:
+    """Documented safe cases for a deterministic search after a model failure: the customer's own catalogue number,
+    or one page of the country the CUSTOMER named, covering our hypotheses."""
+    if not plans:
+        return None
+    first = plans[0]
+    if first.method == lookup.BY_NUMBER and first.source == "customer":
+        return "customer_number"
+    if first.method == lookup.BY_COUNTRY and candidates:
+        named_codes = criteria.countries and first.codes and set(first.codes) <= set(
+            [*criteria.countries, *criteria.related_countries])
+        named_text = not first.codes and criteria.place_text and \
+            first.country.strip().casefold() == criteria.place_text.strip().casefold()
+        if named_codes or named_text:
+            return "customer_country_page"
+    return None
+
+
+def _fast_path(plans: list[lookup.Plan], criteria: SearchCriteria, objective: SearchObjective) -> str | None:
+    """No model call needed: the deterministic choice is the only sensible one."""
+    if plans and plans[0].method == lookup.BY_NUMBER and plans[0].source == "customer":
+        return "customer_number"
+    real = [p for p in plans if p.method != lookup.BY_DESCRIPTION]
+    if objective.mode == SearchMode.IDENTIFICATION and len(real) == 1 and criteria.countries:
+        return "single_plan_for_customer_country"
+    return None
+
+
+def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
+               objective: SearchObjective) -> dict:
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
+        return {"search_failed": True, "search_error": local_only_reply(deps, criteria, objective),
+                "catalog_hits": [], "search_decision": {"by": "deterministic", "outcome": "finished",
+                                                        "code": "catalog_switched_off"},
+                "last_search": {"skipped": "catalog switched off (local-only mode)", "requests": 0}}
+    if not more and (question := ambiguous_issuer(deps, criteria)):  # informative question, no request
+        return {"search_failed": True, "search_error": question, "catalog_hits": [],
+                "search_decision": {"by": "deterministic", "outcome": "clarify", "code": "ambiguous_issuer"},
+                "last_search": {"skipped": "ambiguous issuer: asked first", "requests": 0}}
+    candidates = [Identification(**i) for i in state.get("identifications", [])]
+    place_from = "customer"
+    planning = criteria
+    if not criteria.has_place():  # for the description search: the countries our hypotheses expect
+        named = " ; ".join(c.country for c in candidates)
+        places = deps.tools["find_country"].invoke({"text": named, "year_from": criteria.year_from,
+                                                    "year_to": criteria.year_to}) if named else None
+        if places and places["countries"]:
+            planning = criteria.with_place(places["countries"][:3], [], [], None)
+            place_from = "hypotheses"
+    trace: list[dict] = []
+    last_search = {"mode": str(objective.mode), "candidates": len(candidates),
+                   "candidate_sources": sorted({c.source for c in candidates}),
+                   "place_from": place_from if planning.has_place() else "none", "countries": planning.countries,
+                   "related_countries": planning.related_countries, "regions": planning.regions,
+                   "place_text": planning.place_text, "era": planning.era, "queries": trace}
+    searched_keys = [tuple(k) for k in state.get("searched_keys") or []]
+    if more:
+        plans = [lookup.Plan(**p) for p in state.get("search_plans", [])]
+        done = list(state.get("plans_done") or [])
+    else:
+        def resolve(text, year_from, year_to):
+            return deps.tools["find_country"].invoke({"text": text, "year_from": year_from,
+                                                      "year_to": year_to})["countries"]
+
+        plans = lookup.plan_searches(state["item_kind"], candidates, planning, resolve, trace)
+        if objective.mode == SearchMode.THEMATIC_SEARCH:
+            plans = [p for p in plans if p.method != lookup.BY_DESCRIPTION]  # a title search cannot see a design
+            if not candidates:  # nothing we could check a page against: a request would list unrelated items
+                return {"search_plans": [], "plans_done": [], "search_failed": False, "catalog_hits": [],
+                        "search_decision": {"by": "deterministic", "outcome": "finished", "code": "thematic_ready",
+                                            "reason": "no_plausible_candidates"},
+                        "last_search": last_search | {"requests": 0}}
+        done = []
+    if "search_by_catalog_number" not in enabled:  # switched off: no number plans either
+        plans = [p for p in plans if p.method != lookup.BY_NUMBER]
+    # Never pay twice for the same request in this chat: an equivalent plan already executed is skipped.
+    repeated = [i for i, p in enumerate(plans) if i not in done and _key(p, planning) in searched_keys]
+    done = list(dict.fromkeys([*done, *repeated]))
+    left = [i for i in range(len(plans)) if i not in done]
+    base = {"search_plans": [p.to_dict() for p in plans], "plans_done": done}
+    if not left:
+        reused = _reuse(deps, state, chat_id, criteria, [_key(plans[i], planning) for i in repeated])
+        if reused:  # the same request was made before and its page is still in short-term memory: rank it again
+            return base | {"search_failed": False, "catalog_hits": reused, "search_error": None,
+                           "search_decision": {"by": "deterministic", "outcome": "searched",
+                                               "code": "reused_equivalent_search"},
+                           "last_search": last_search | {"requests": 0, "plans": len(plans),
+                                                         "reused_hits": len(reused)}}
+        code = "equivalent_search_done" if repeated else "no_plan_left"
+        return base | {"search_failed": False, "catalog_hits": [],
+                       "search_decision": {"by": "deterministic", "outcome": "finished", "code": code},
+                       "last_search": last_search | {"requests": 0, "plans": len(plans), "no_plan_left": True,
+                                                     "skipped_equivalent": len(repeated)}}
+    ordered = [plans[i] for i in left]
+    job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, ordered, trace,
+                    SEARCH_LIMIT, objective=objective.summary())
+    decision = {"by": "deterministic", "outcome": "", "code": ""}
+    fast = None if more else _fast_path(ordered, criteria, objective)
+    if more:
+        decision["code"] = "customer_asked_one_more_search"
+    elif deps.search_model is not None and fast is None:
+        context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe",
+                              enabled=enabled, revision=state.get("result_revision", 0),
+                              services={"knowledge": deps.knowledge})
+        agent_run = search_agent.run(deps.search_model, deps.registry, context, job)
+        last_search["agent"] = agent_run.to_dict() | {"tool_calls": context.calls}
+        decision = {"by": "model", "outcome": agent_run.outcome, "code": agent_run.outcome}
+        if agent_run.outcome == "clarify":
+            return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
+                           "agent_question": job.decision, "last_search": last_search | {"requests": 0}}
+        if agent_run.outcome in ("finished", "catalog_off"):
+            decision["reason"] = (job.decision or {}).get("reason", "catalog_off")
+            return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
+                           "last_search": last_search | {"requests": 0}}
+        if agent_run.outcome in search_agent.FAILURES:
+            rule = safe_fallback(ordered, criteria, candidates)
+            if rule is None:  # no safe deterministic choice: no request
+                decision |= {"outcome": "finished", "reason": "no_safe_fallback", "fallback": False}
+                return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
+                               "last_search": last_search | {"requests": 0}}
+            decision |= {"fallback": True, "fallback_rule": rule}
+    else:
+        decision["code"] = fast or "no_search_model"
+        if objective.mode == SearchMode.THEMATIC_SEARCH and not candidates:
+            return base | {"search_failed": False, "catalog_hits": [],
+                           "search_decision": decision | {"outcome": "finished", "reason": "no_plausible_candidates"},
+                           "last_search": last_search | {"requests": 0}}
+    if not job.searched:
+        try:
+            job.run_option(0)
+        except ToolRefused:
+            pass
+        decision["outcome"] = decision.get("outcome") or "searched"
+        if decision["by"] == "model":
+            decision["outcome"] = "searched"
+    executed = [left[i] for i in job.done if i < len(left)]
+    extra = [p for p in job.plans[len(ordered):]]  # a number lookup the model added
+    plans_all = plans + extra
+    executed += [len(plans) + i for i in range(len(extra)) if (len(ordered) + i) in job.done]
+    if job.error is not None:  # a failed request is not done: it may be repeated later
+        return {"search_plans": [p.to_dict() for p in plans_all], "plans_done": done, "search_decision": decision,
+                "search_failed": True, "search_error": unavailable_reply(job.error), "catalog_hits": [],
+                "last_search": last_search | {"error": getattr(job.error, "reason", "unavailable")}}
+    done = done + executed
+    keys = [*searched_keys, *(_key(plans_all[i], planning) for i in executed)]
+    base = {"search_plans": [p.to_dict() for p in plans_all], "plans_done": done,
+            "searched_keys": [list(k) for k in keys], "search_decision": decision}
+    rejected = set(state.get("rejected_item_ids", []))
+    excluded = set(criteria.excluded_countries)
+    kept = [h for h in job.hits if h.item.id not in rejected
+            and countries.identify_issuer(h.item.country) not in excluded]
+    deps.memory.put(chat_id, [h.item for h in kept])
+    found_by: dict[str, int] = {}
+    for hit in kept:
+        found_by[hit.found_by] = found_by.get(hit.found_by, 0) + 1
+    coverage = next((q.get("coverage") for q in trace if "hits" in q), "unknown")
+    hits = [{"id": h.item.id, "found_by": h.found_by, "identification": h.identification,
+             "customer_number": plans_all[executed[-1]].source == "customer" if executed else False} for h in kept]
+    pages = dict(state.get("searched_pages") or {})
+    for i in executed:  # ids only (our own references), to rank the same page again without a new request
+        pages["|".join(_key(plans_all[i], planning))] = [{"id": h.item.id, "found_by": h.found_by} for h in job.hits]
+    return base | {"catalog_hits": hits, "searched_pages": dict(list(pages.items())[-6:]),
+                   "search_error": None, "search_failed": False,
+                   "last_search": last_search | {"requests": len([q for q in trace if "hits" in q]),
+                                                 "plans": len(plans_all), "plan": done[-1] if done else None,
+                                                 "found_by": found_by, "left_out": len(job.hits) - len(kept),
+                                                 "page_coverage": coverage}}
+
+
+def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, keys: list[tuple]) -> list[dict]:
+    """The hits of an equivalent earlier request, while short-term memory still has them (no new request)."""
+    pages = state.get("searched_pages") or {}
+    rejected = set(state.get("rejected_item_ids", []))
+    excluded = set(criteria.excluded_countries)
+    out, seen = [], set()
+    for key in keys:
+        for hit in pages.get("|".join(key), []):
+            item = deps.memory.get(chat_id, hit["id"])
+            if item is None or hit["id"] in seen or hit["id"] in rejected \
+                    or countries.identify_issuer(item.country) in excluded:
+                continue
+            seen.add(hit["id"])
+            out.append({"id": hit["id"], "found_by": hit["found_by"], "identification": None,
+                        "customer_number": False})
+    return out
+
+
+def _key(plan: lookup.Plan, criteria: SearchCriteria) -> tuple:
+    """What makes two requests equivalent. A text search sends the customer's words, so they are part of its key."""
+    key = tuple(str(v) for v in plan.key())
+    if plan.method == lookup.BY_DESCRIPTION:
+        words = criteria.model_dump(exclude={"observations"}, mode="json")
+        key += (hashlib.sha256(json.dumps(words, sort_keys=True).encode()).hexdigest()[:16],)
+    return key
+
+
+def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective) -> dict:
+    """Local ranking by independent evidence (no model call), then the presentation policy. The evidence stays with
+    the record in short-term memory; the state gets coarse statuses only."""
+    candidates = [Identification(**i) for i in state.get("identifications", [])]
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    entries, links, found = [], {}, {}
+    keep_all = False
+    for position, hit in enumerate(state.get("catalog_hits", [])):
+        item = deps.memory.get(chat_id, hit["id"])
+        if item is None:
+            continue
+        keep_all = keep_all or bool(hit.get("customer_number"))
+        index = hit["identification"]
+        pool = [candidates[index]] if index is not None and index < len(candidates) else candidates
+        [comparison] = deps.comparator.compare(pool, [item]) if pool else [None]
+        linked = None
+        if comparison is not None and comparison.identification is not None:
+            linked = index if index is not None else comparison.identification
+        links[item.id], found[item.id] = linked, hit["found_by"]
+        prior = linked if linked is not None else len(candidates) + position
+        entries.append((item, linked, prior))
+    ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"],
+                                          objective.required_themes(), objective.excluded_themes())
+    own_query = {h["id"] for h in state.get("catalog_hits", []) if h.get("found_by") == lookup.BY_DESCRIPTION}
+    selection = presentation.select(ranked, links, objective.mode, keep_all, SEARCH_LIMIT, own_query)
+    items = {item.id: item for item, _, _ in entries}
+    revision = state.get("result_revision", 0) + 1
+    refs = []
+    for number, r in enumerate(selection.presented, 1):
+        item = items[r.item_id]
+        deps.memory.put(chat_id, [item.model_copy(update={"match": evaluation.match_info(r)})])
+        numista_id = item.catalog_ids.numista or item.id
+        linked = links.get(item.id)
+        theme_status = r.theme_status
+        if theme_status == "hypothesis" and linked is not None and linked < len(candidates) \
+                and candidates[linked].source == "reference":
+            theme_status = "reference"
+        refs.append(ResultRef(
+            id=item.id, number=number, kind=item.kind, numista_id=numista_id, url=numista_url(numista_id, item.kind),
+            identification=candidates[linked] if linked is not None and linked < len(candidates) else None,
+            found_by=found[item.id], confidence=r.confidence, verification=r.verification, theme_status=theme_status,
+            shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision))
+    if not refs:
+        outcome = "unconfirmed" if ranked else "empty"
+    elif outcome == "strong" and len({r.identification.title if r.identification else r.id for r in refs}) < len(refs):
+        outcome = "ambiguous"  # several records for one hypothesis: not one clear answer
+    return {"results": [r.model_dump() for r in refs], "results_saved": False,
+            "overview": False, "search_outcome": outcome, "result_revision": revision,
+            "considered": [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered],
+            "presentation": selection.to_dict()}
+
+
+def unchecked_hypotheses(state: dict) -> list[Identification]:
+    """Our hypotheses the executed lookup did not cover (for an honest coverage note)."""
+    candidates = [Identification(**i) for i in state.get("identifications", [])]
+    plans = state.get("search_plans") or []
+    done = state.get("plans_done") or []
+    covered = {m for i in done if i < len(plans) for m in plans[i].get("members", [])}
+    linked = {r["identification"] for r in state.get("catalog_hits", []) if r.get("identification") is not None}
+    return [c for i, c in enumerate(candidates) if i not in covered and i not in linked]

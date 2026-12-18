@@ -17,6 +17,9 @@ which of OUR hypotheses they agree with.
 | get_identification | local | no (QA: our hypothesis for a listed item) |
 | compare_identifications | local | yes |
 | find_pictures | external (Wikimedia Commons) | yes |
+| search_theme_knowledge | local | yes |
+| ask_customer | control: the search step asks instead of searching | no |
+| finish_without_catalog | control: the search step stops without a request | no |
 """
 
 from __future__ import annotations
@@ -71,6 +74,25 @@ class PictureArgs(BaseModel):
 
 class CurrencyOverviewArgs(BaseModel):
     pass
+
+
+class ThemeArgs(BaseModel):
+    themes: list[str] = Field(min_length=1, max_length=4, description="what should be shown, e.g. ['cow'], "
+                              "['steam locomotive', 'bridge']")
+    country: str | None = Field(None, description="a country in words, if the customer named one")
+    year_from: int | None = None
+    year_to: int | None = None
+
+
+class AskArgs(BaseModel):
+    field: Literal["country", "denomination", "period", "theme", "colors", "currency", "catalog_number",
+                   "other"] = Field(description="what you need to know")
+    question: str = Field(max_length=240, description="one short, friendly question for the customer")
+
+
+class FinishArgs(BaseModel):
+    reason: Literal["insufficient_information", "answered_from_knowledge", "no_plausible_candidates",
+                    "catalog_cannot_verify_theme"] = Field(description="why no catalog request is useful now")
 
 
 class PhotoArgs(BaseModel):
@@ -145,6 +167,29 @@ def get_identification(context: ToolContext, args: ItemArgs) -> dict:
     return facts[args.number]
 
 
+def search_theme_knowledge(context: ToolContext, args: ThemeArgs) -> dict:
+    """What the theme words mean in our vocabulary (same theme vs related ones) and our SOURCED reference notes of
+    items showing them. Incomplete by design: no note does not mean no such item exists."""
+    from app.knowledge import themes
+
+    expansions = [themes.expand(t) for t in args.themes]
+    places = countries.find_places(args.country, args.year_from, args.year_to).countries if args.country else []
+    ids = [e.theme_id for e in expansions if e.theme_id]
+    notes = themes.motifs(ids, places, args.year_from, args.year_to) if len(ids) == len(expansions) else []
+    return {"themes": [e.to_dict() for e in expansions],
+            "reference_notes": [{k: n[k] for k in ("title", "places", "years", "denomination", "text", "sources",
+                                                   "fits_place", "fits_years")} for n in notes],
+            "coverage": "our notes are a small sample: absence is not evidence"}
+
+
+def ask_customer(context: ToolContext, args: AskArgs) -> dict:
+    return _job(context).ask(args.field, args.question)
+
+
+def finish_without_catalog(context: ToolContext, args: FinishArgs) -> dict:
+    return _job(context).finish(args.reason)
+
+
 def compare_identifications(context: ToolContext, args: CompareArgs) -> dict:
     """Our hypotheses side by side: what differs, and what nobody knows yet (missing evidence)."""
     facts = context.services.get("facts", {})
@@ -198,6 +243,18 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
                  "country. Uses the same single catalog request of this message.", NumberArgs,
                  search_by_catalog_number, "count and outcome", cost="catalog", title="Lookup by catalogue number",
                  group="Numista catalog", requires=("search_catalog",), available=has_catalog),
+        ToolSpec("search_theme_knowledge", "What a theme means (equivalent terms vs only related ones, e.g. a steam "
+                 "locomotive is not any train) and our sourced reference notes of notes or coins showing it. Use it "
+                 "before choosing a catalog search for a theme, animal, vehicle, building or person.", ThemeArgs,
+                 search_theme_knowledge, "theme vocabulary and sourced notes", title="Reference notes (themes)",
+                 group="Knowledge"),
+        ToolSpec("ask_customer", "Ask the customer ONE question instead of searching, when the answer would change "
+                 "the search (no catalog request).", AskArgs, ask_customer, "the question is sent",
+                 title="Ask a clarifying question", group="Always on", user_configurable=False),
+        ToolSpec("finish_without_catalog", "Stop without a catalog request: there is not enough to search, the "
+                 "reference notes answer it, or no catalog lookup could verify what is asked.", FinishArgs,
+                 finish_without_catalog, "the search ends", title="Finish without a catalog search",
+                 group="Always on", user_configurable=False),
         ToolSpec("browse_currency", "All notes or coins of a currency in one catalog request (the currency "
                  "overview).", CurrencyOverviewArgs, browse_currency, "a list with honest coverage",
                  cost="catalog", title="Currency overviews", group="Numista catalog", requires=("search_catalog",),
@@ -221,7 +278,8 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
 
 
 SEARCH_AGENT_TOOLS = ("resolve_country", "resolve_period", "search_issuer_knowledge", "resolve_currency",
-                      "search_catalog", "search_by_catalog_number", "convert_calendar_year")
+                      "search_theme_knowledge", "search_catalog", "search_by_catalog_number", "ask_customer",
+                      "finish_without_catalog", "convert_calendar_year")
 QA_TOOLS = ("get_identification", "compare_identifications", "search_issuer_knowledge", "resolve_currency",
             "resolve_period", "convert_calendar_year")
 Choice = Literal["on", "off"]

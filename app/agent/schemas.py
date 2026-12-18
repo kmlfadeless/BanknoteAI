@@ -36,6 +36,8 @@ class SideDescription(BaseModel):
 
 
 Era = Literal["current", "old", "unknown"]
+FieldName = Literal["country", "denomination", "period", "theme", "colors", "currency", "catalog_number", "material"]
+SearchModeName = Literal["identification", "thematic_search", "currency_overview", "catalog_lookup"]
 
 
 class CriteriaUpdate(BaseModel):
@@ -58,6 +60,15 @@ class CriteriaUpdate(BaseModel):
     bought_in: str | None = Field(None, description="where the customer got it, if they say so; NOT the issuer")
     catalog_number: str | None = Field(None, description="a Pick or KM number the customer read or knows, "
                                                          "e.g. 'P-222a'")
+    unknown_fields: list[FieldName] = Field(default_factory=list, description="fields the customer says they do "
+                                            "NOT know ('I don't know the year' -> ['period'])")
+    unrestricted_fields: list[FieldName] = Field(default_factory=list, description="fields the customer says do not "
+                                                 "matter ('any denomination' -> ['denomination'], 'worldwide' -> "
+                                                 "['country'])")
+    removed_features: list[str] = Field(default_factory=list, description="themes or features the customer "
+                                        "explicitly drops ('forget the cows' -> ['cow'])")
+    excluded_features: list[str] = Field(default_factory=list, description="themes that must NOT be shown "
+                                         "('trains but not electric trains' -> ['electric train'])")
 
 
 class SearchCriteria(BaseModel):
@@ -156,7 +167,13 @@ class SearchCriteria(BaseModel):
 
 TurnIntent = Literal[
     "describe",  # describes the wanted item, answers a clarifying question, or adds details to search again
-    "overview",  # asks about a currency or a country's banknotes / coins in general (all values), not one item
+    "refine",  # adds or changes a detail of the current search
+    "correct",  # corrects something said earlier ("actually, it is Belarusian")
+    "relax_constraint",  # says a detail does not matter ("any denomination", "worldwide")
+    "change_search_mode",  # changes the objective ("no, I am interested in such banknotes in general")
+    "request_more_results",  # asks for more / other results
+    "compare",  # compares listed items
+    "overview",  # (older chats) a currency in general; the search mode now says this
     "select",  # picks item(s) by number or name (from the result list, or "which one do you mean?")
     "question",  # asks about the listed / chosen item(s)
     "reject",  # says the result is not the item they are looking for
@@ -177,6 +194,8 @@ class InputAnalysis(BaseModel):
     )
     refers_to_all: bool = Field(False, description="a question about all listed / chosen items, e.g. a comparison")
     mentions_defect: bool = Field(False, description="asks about misprints, printing errors or other defects")
+    search_mode: SearchModeName | None = Field(None, description="ONLY when this message states what the customer "
+                                               "is trying to achieve; null for an answer or a detail")
 
 
 # --- The LLM's own identification (ours: generated without any Numista data) ------------------------------------
@@ -195,6 +214,8 @@ class Identification(BaseModel):
     description: str = Field(description="one or two sentences about the item")
     obverse: str | None = Field(None, description="what is on the front")
     reverse: str | None = Field(None, description="what is on the back")
+    # model: our LLM's own knowledge (a hypothesis); reference: our sourced reference notes (app/knowledge)
+    source: Literal["model", "reference"] = "model"
 
     def years(self) -> str | None:
         """"1961", "1935-1957", or "since 1963" (no last year: still issued)."""
@@ -277,6 +298,10 @@ class ResultRef(BaseModel):
     identification: Identification | None = None
     found_by: str = ""  # "catalogue number", "country and years", "description", "currency overview"
     confidence: str = ""  # strong | tentative | weak: coarse control state only
+    # Coarse, our own statuses (app/domain/ranking.py): what was and was not checked.
+    verification: str = ""  # verified | partially_verified | unverified | contradicted
+    theme_status: str = ""  # verified | hypothesis | unverified | not_required
+    shared_hypothesis: int = 0  # how many listed records share this hypothesis (0/1: none)
     revision: int = 0  # the published list this reference belongs to (stale list actions are refused)
     pictures: list[Picture] = Field(default_factory=list)  # from Wikimedia Commons (app/agent/pictures.py)
 

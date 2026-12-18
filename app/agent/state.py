@@ -53,6 +53,15 @@ class SearchState(TypedDict, total=False):
     result_revision: int  # increases with every new result list (draft)
     published_revision: int  # the list the customer sees: card actions must name it
     pictures_revision: int  # the list whose Commons pictures were searched (lazy enrichment: once per list)
+    # The persistent search objective (app/domain/objective.py): mode, constraint statuses, themes, questions asked.
+    objective: dict
+    dialogue: dict  # this turn: what the message changed and the decision taken (developer log)
+    search_decision: dict | None  # who chose the search step's outcome and why (developer log)
+    agent_question: dict | None  # the search step decided to ask this (field, question)
+    considered: list[dict]  # records of the last lookup ranked but not shown (ids only; data: short-term memory)
+    presentation: dict  # how many were presented / considered, shared hypotheses (developer log)
+    searched_keys: list[list]  # catalog requests already made in this chat (never pay twice for the same one)
+    searched_pages: dict  # request key -> the ids it returned (data: short-term memory; ranked again, not re-requested)
 
 
 @dataclass(frozen=True)

@@ -142,7 +142,7 @@ def test_the_model_chooses_tools_and_receives_their_observations(chat):
     chat.say(intent="describe", criteria_update=LIST)
     agent = chat.state()["last_search"]["agent"]
     assert [s["tool"] for s in agent["steps"]] == ["search_issuer_knowledge", "search_catalog"]
-    assert agent["stopped"] == "catalog lookup done" and agent["model_calls"] == 2
+    assert agent["outcome"] == "searched" and agent["model_calls"] == 2
     second_call = model.seen[1]
     assert isinstance(second_call[-1], ToolMessage) and second_call[-1].name == "search_issuer_knowledge"
     assert "search_catalog" in model.offered[0] and "find_pictures" not in model.offered[0]
@@ -156,8 +156,9 @@ def test_a_different_conversation_leads_to_a_different_tool(chat):
     chat.brain.identifications = TWO
     chat.start()
     chat.say(intent="describe", criteria_update={**LIST, "catalog_number": "P-D3"})
-    steps = chat.state()["last_search"]["agent"]["steps"]
-    assert [s["tool"] for s in steps] == ["search_by_catalog_number"]
+    # The customer's own catalogue number is a documented deterministic fast path: no search-model call is needed.
+    assert "agent" not in chat.state()["last_search"]
+    assert chat.state()["search_decision"] == {"by": "deterministic", "outcome": "searched", "code": "customer_number"}
     [ref] = chat.state()["results"]
     assert ref["id"] == "demo-bn-50" and ref["found_by"] == "catalogue number"
 
@@ -174,12 +175,15 @@ def test_a_second_catalog_request_in_one_message_is_refused(chat):
     assert len([q for q in chat.state()["last_search"]["queries"] if "hits" in q]) == 1
 
 
-def test_without_a_tool_choice_the_best_plan_runs(chat):
+def test_without_a_tool_choice_only_a_safe_fallback_runs(chat):
+    """No decision from the model is a failure, not a choice: option zero runs only in a documented safe case (here:
+    one page of the country the customer named, covering our hypotheses)."""
     chat.graph_deps.search_model = ScriptedToolModel(lambda messages: AIMessage("no idea"))
     chat.brain.identifications = TWO
     chat.start()
     chat.say(intent="describe", criteria_update=LIST)
-    assert chat.state()["last_search"]["agent"]["stopped"] == "model finished"
+    assert chat.state()["last_search"]["agent"]["outcome"] == "no_decision"
+    assert chat.state()["search_decision"]["fallback_rule"] == "customer_country_page"
     assert chat.state()["phase"] == "results"
 
 

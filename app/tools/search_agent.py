@@ -1,13 +1,22 @@
-"""The tool-calling search step: the model chooses which tools to use; the server decides what it may use.
+"""The tool-calling search step: the model chooses what to do; the server decides what it may do.
 
-`SearchJob` holds one turn's search (our plans, the customer's criteria, our model's hypotheses) and executes at most
-ONE catalog lookup, whatever the model asks (the metered transport enforces the same for Numista). The model sees
-the options described in our own data (our country codes, years, numbers), calls local tools (country, period,
-reference notes, currency) to decide, then one catalog tool, and receives every tool's observation. Catalog records
-go to `job.hits` for the graph, never to the model: it learns counts and which of OUR hypotheses were confirmed.
+The model sees the customer's objective (search mode, required and excluded themes, which fields are unknown or do not
+matter), our hypotheses (our own model's, or our sourced reference notes) and the numbered catalog options (each ONE
+request). It may:
+- consult local tools (country, period, reference notes on issuers and themes, currency, calendar years), whose
+  observations it receives and may act on;
+- run ONE catalog lookup (`search_catalog` / `search_by_catalog_number`);
+- ask the customer one question instead (`ask_customer`): no request;
+- stop without a request (`finish_without_catalog`): not enough to search, answered from our notes, or nothing a
+  catalog summary could verify.
 
-Bounded: model calls and tool calls are charged to the turn budget; the loop ends after the catalog lookup (no
-extra model call just to say "done"). If the model searches nothing, the caller runs the best plan (fast path).
+`SearchJob` executes at most one catalog lookup per turn, whatever the model asks (the metered transport enforces the
+same for Numista). Catalog records go to `job.hits` for the graph, never to the model.
+
+The outcome is explicit (`AgentRun.outcome`), so the caller never confuses a decision with a failure:
+searched | clarify | finished | no_decision (text without a tool call) | invalid (a refused or broken call only)
+| provider_error | budget_exhausted | round_limit | catalog_off. Only for the failure outcomes may the caller use its
+documented deterministic fallback; a decision (clarify, finished) is never overridden by a search.
 """
 
 from __future__ import annotations
@@ -28,6 +37,8 @@ from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
 log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
+DECISIONS = ("ask_customer", "finish_without_catalog")
+FAILURES = ("no_decision", "invalid", "provider_error", "budget_exhausted", "round_limit")
 
 
 @dataclass
@@ -43,10 +54,16 @@ class SearchJob:
     hits: list[lookup.Hit] = field(default_factory=list)
     done: list[int] = field(default_factory=list)  # plan indexes executed
     error: CatalogError | None = None
+    objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
+    decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
 
     @property
     def searched(self) -> bool:
         return bool(self.done) or self.error is not None
+
+    @property
+    def settled(self) -> bool:
+        return self.searched or self.decision is not None
 
     def options(self) -> list[dict]:
         """The plans in our own words, for the model."""
@@ -54,7 +71,7 @@ class SearchJob:
         for index, plan in enumerate(self.plans):
             what = {lookup.BY_COUNTRY: "one page of the country's items in these years",
                     lookup.BY_NUMBER: f"catalogue number {plan.number}",
-                    lookup.BY_DESCRIPTION: "text search with the customer's description"}[plan.method]
+                    lookup.BY_DESCRIPTION: "text search with the customer's words"}[plan.method]
             out.append({"option": index, "lookup": what, "countries": [countries.name_of(c) for c in plan.codes],
                         "years": [plan.year_from, plan.year_to], "source": plan.source,
                         "covers_hypotheses": [self.candidates[i].title for i in plan.members
@@ -62,11 +79,13 @@ class SearchJob:
         return out
 
     def run_option(self, option: int) -> dict:
+        self._open("search_catalog")
         if option >= len(self.plans):
             raise ToolRefused("search_catalog", f"no option {option}; options are 0-{len(self.plans) - 1}")
         return self._execute(option)
 
     def run_number(self, number: str, country: str | None) -> dict:
+        self._open("search_by_catalog_number")
         wanted = catalog_number(number)
         if not wanted:
             raise ToolRefused("search_by_catalog_number", "not a catalogue number")
@@ -86,9 +105,23 @@ class SearchJob:
         self.plans.append(plan)
         return self._execute(len(self.plans) - 1)
 
-    def _execute(self, index: int) -> dict:
+    def ask(self, field_name: str, question: str) -> dict:
+        self._open("ask_customer")
+        self.decision = {"action": "clarify", "field": field_name, "question": " ".join(question.split())[:240]}
+        return {"outcome": "the question will be sent; stop here"}
+
+    def finish(self, reason: str) -> dict:
+        self._open("finish_without_catalog")
+        self.decision = {"action": "finish", "reason": reason}
+        return {"outcome": "finished without a catalog request; stop here"}
+
+    def _open(self, tool: str) -> None:
         if self.searched:  # one catalog lookup per turn, whatever the model asks
-            raise ToolRefused("search_catalog", "this message's catalog lookup is used; offer one more search")
+            raise ToolRefused(tool, "this message's catalog lookup is used; offer one more search")
+        if self.decision is not None:
+            raise ToolRefused(tool, "a decision was already made in this step")
+
+    def _execute(self, index: int) -> dict:
         self.done.append(index)
         try:
             self.hits = lookup.execute(self.plans[index], self.catalog, self.comparator, self.kind, self.candidates,
@@ -99,29 +132,40 @@ class SearchJob:
         confirmed = sorted({self.candidates[h.identification].title for h in self.hits
                             if h.identification is not None and h.identification < len(self.candidates)})
         return {"outcome": "found" if self.hits else "nothing found", "items_found": len(self.hits),
-                "confirms_hypotheses": confirmed,
+                "linked_to_hypotheses": confirmed,
+                "note": "catalog summaries carry no design descriptions: a theme is never verified by this lookup",
                 "other_options_left": len([i for i in range(len(self.plans)) if i not in self.done])}
 
 
 @dataclass
 class AgentRun:
-    steps: list[dict] = field(default_factory=list)  # tool, arguments (our data), outcome
+    steps: list[dict] = field(default_factory=list)  # tool, arguments (our data), outcome, chosen by the model
     model_calls: int = 0
-    stopped: str = ""
+    outcome: str = ""
+    tools_offered: list[str] = field(default_factory=list)
+    retrieval: list[str] = field(default_factory=list)  # local knowledge tools the model consulted
 
     def to_dict(self) -> dict:
-        return {"steps": self.steps, "model_calls": self.model_calls, "stopped": self.stopped}
+        return {"outcome": self.outcome, "model_calls": self.model_calls, "tools_offered": self.tools_offered,
+                "steps": self.steps, "retrieval": self.retrieval, "selected_by": "model"}
+
+    @property
+    def stopped(self) -> str:  # older name (developer logs)
+        return self.outcome
+
+
+KNOWLEDGE_TOOLS = ("search_issuer_knowledge", "resolve_currency", "search_theme_knowledge")
 
 
 def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max_rounds: int = 4) -> AgentRun:
-    """The loop: model -> tool calls -> observations -> model ..., until a catalog lookup ran, the model stops
-    calling tools, or the turn's model / tool budget is used."""
+    """The loop: model -> tool calls -> observations -> model ..., until a catalog lookup ran, the model decided to
+    ask or to stop, or a limit was reached. Failures are reported as outcomes, never turned into a search here."""
     context.services["search"] = job
     tools = registry.as_langchain(context, SEARCH_AGENT_TOOLS)
-    names = {t.name for t in tools}
-    agent_run = AgentRun()
+    names = [t.name for t in tools]
+    agent_run = AgentRun(tools_offered=names)
     if not any(n in names for n in CATALOG_TOOLS):
-        agent_run.stopped = "catalog tools off"
+        agent_run.outcome = "catalog_off"
         return agent_run
     bound = model.bind_tools(tools)
     messages = [SystemMessage(prompts.SEARCH_AGENT), HumanMessage(_brief(job))]
@@ -131,16 +175,23 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
             try:
                 turn.charge("model_calls")
             except budget.BudgetExhausted:
-                agent_run.stopped = "model budget"
-                break
-        reply: AIMessage = bound.invoke(messages)
+                agent_run.outcome = "budget_exhausted"
+                return agent_run
+        try:
+            reply: AIMessage = bound.invoke(messages)
+        except Exception as error:  # the provider failed: an outcome, not a decision
+            log.warning("search model failed: %s", type(error).__name__)
+            agent_run.outcome = "provider_error"
+            return agent_run
         agent_run.model_calls += 1
         messages.append(reply)
         if not reply.tool_calls:
-            agent_run.stopped = "model finished"
-            break
+            agent_run.outcome = "no_decision"  # text only: neither a search nor a decision
+            return agent_run
         for call in reply.tool_calls:
             try:
+                if job.settled:  # nothing after a lookup or a decision runs in this turn (recorded as refused)
+                    raise ToolRefused(call["name"], "this turn already has a catalog lookup or a decision")
                 observation = registry.call(call["name"], call.get("args") or {}, context)
                 status = "ok"
             except ToolRefused as error:
@@ -149,31 +200,37 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
                 log.warning("search tool %s failed: %s", call["name"], type(error).__name__)
                 observation, status = {"error": type(error).__name__}, "error"
             agent_run.steps.append({"tool": call["name"], "args": _safe_args(call.get("args")), "outcome": status})
+            if call["name"] in KNOWLEDGE_TOOLS and status == "ok":
+                agent_run.retrieval.append(call["name"])
             messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
                                         tool_call_id=call["id"], name=call["name"],
                                         status="success" if status == "ok" else "error"))
         if job.searched:
-            agent_run.stopped = "catalog lookup done"
-            break
-    else:
-        agent_run.stopped = agent_run.stopped or "round limit"
+            agent_run.outcome = "searched"
+            return agent_run
+        if job.decision is not None:
+            agent_run.outcome = "clarify" if job.decision["action"] == "clarify" else "finished"
+            return agent_run
+    agent_run.outcome = "round_limit"
     return agent_run
 
 
 def _brief(job: SearchJob) -> str:
-    """What the model needs to choose: the customer's criteria (their words), our hypotheses, the options."""
+    """What the model needs to choose: the objective, the customer's criteria (their words), our hypotheses (with
+    their source), the options. Our own data only."""
     criteria = job.criteria
     said = {k: v for k, v in {
         "place": criteria.place_text, "countries": [countries.name_of(c) for c in criteria.countries],
-        "excluded": [countries.name_of(c) for c in criteria.excluded_countries], "value": criteria.denomination,
-        "currency": criteria.currency, "years": [criteria.year_from, criteria.year_to], "era": criteria.era,
-        "catalogue_number": criteria.catalog_number, "bought_in": criteria.bought_in,
+        "excluded_countries": [countries.name_of(c) for c in criteria.excluded_countries],
+        "value": criteria.denomination, "currency": criteria.currency, "years": [criteria.year_from, criteria.year_to],
+        "era": criteria.era, "catalogue_number": criteria.catalog_number, "bought_in": criteria.bought_in,
         "sides": [s.model_dump(exclude_defaults=True) for s in criteria.sides],
     }.items() if v and v != [None, None]}
     hypotheses = [{"n": i, "title": c.title, "country": c.country, "value": c.denomination, "years": c.years(),
-                   "pick": c.pick, "km": c.km} for i, c in enumerate(job.candidates)]
-    return json.dumps({"item": job.kind, "customer_said": said, "our_hypotheses": hypotheses,
-                       "search_options": job.options()}, ensure_ascii=False, default=str)
+                   "pick": c.pick, "km": c.km, "source": c.source} for i, c in enumerate(job.candidates)]
+    return json.dumps({"item": job.kind, "objective": job.objective, "customer_said": said,
+                       "our_hypotheses": hypotheses, "search_options": job.options()},
+                      ensure_ascii=False, default=str)
 
 
 def _safe_args(args: dict | None) -> dict:
