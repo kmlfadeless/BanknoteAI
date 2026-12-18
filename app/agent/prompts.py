@@ -191,6 +191,11 @@ or search_by_catalog_number (only for a number the customer gave or that you are
 Prefer the option that covers most hypotheses; prefer the customer's own words over our hypotheses. Never invent \
 countries or numbers. Do not write an answer for the customer."""
 
+AMBIGUOUS_ISSUER = (
+    "**{title}**: {text}\n\n(Source: {source})\n\nWhich country is your note from, or what else is printed on it "
+    "(the currency, a year, a city)? Then I'll look it up."
+)
+
 LOCAL_ONLY = (
     "**Local-only mode:** catalog lookups are switched off in your Search settings, so I haven't searched Numista."
 )

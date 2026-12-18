@@ -214,3 +214,29 @@ def is_main_name(code: str, name: str) -> bool:
 def identify_issuer(name: str) -> str | None:
     """The country code for a catalog's issuer name, e.g. "Soviet Union" or "Russia > Russian Empire"."""
     return match_issuer(name)[0]
+
+
+FUZZY_MIN = 0.85
+
+
+def fuzzy_country(text: str) -> str | None:
+    """A misspelt country name ("Ukrane", "Zimbabwee"): the single-word keyword closest to a word of the text, if
+    it is close (ratio >= FUZZY_MIN) and points to one country only. Exact keywords are `find_places`' job."""
+    from difflib import SequenceMatcher
+
+    words = {w for w in re.findall(r"[^\W\d_]{5,}", (text or "").lower())}
+    best: dict[str, float] = {}
+    for keyword, kind, code in _keywords():
+        if kind != "country" or " " in keyword or len(keyword) < 5:
+            continue
+        for word in words:
+            if word[0] == keyword[0] and word != keyword:
+                ratio = SequenceMatcher(None, word, keyword).ratio()
+                if ratio >= FUZZY_MIN and ratio > best.get(code, 0):
+                    best[code] = ratio
+    if not best:
+        return None
+    ranked = sorted(best.items(), key=lambda kv: -kv[1])
+    if len(ranked) > 1 and ranked[1][1] == ranked[0][1]:
+        return None  # two countries equally close: not clear
+    return ranked[0][0]

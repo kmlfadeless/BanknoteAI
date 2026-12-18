@@ -10,6 +10,7 @@ item ids; replies keep only references (app/agent/render.py).
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -38,6 +39,7 @@ from app.agent.schemas import (
     ResultRef,
     SearchCriteria,
 )
+from app.domain.place_context import read_place_context
 from app.knowledge.retriever import search_knowledge
 from app.services import budget, evaluation
 from app.tools import build_registry, search_agent
@@ -124,12 +126,21 @@ def _say(text: str) -> dict:
     return {"messages": [AIMessage(text, id=str(uuid.uuid4()))]}
 
 
+ENGLISH_MARKERS = {"it", "says", "say", "the", "a", "an", "is", "on", "with", "note", "coin", "banknote", "from",
+                   "written", "reads", "printed", "text", "and", "of", "in", "there", "has", "my", "this", "front",
+                   "back", "side", "words", "inscription", "what", "which"}
+
+
 def looks_english(text: str) -> bool:
-    """Local check before any LLM call: mostly non-Latin letters (Cyrillic, Greek, CJK, ...) is not English.
+    """Local check before any LLM call: mostly non-Latin letters (Cyrillic, Greek, CJK, ...) is not English, unless
+    the message is written in English and quotes an inscription ("it says Національний банк України on it").
     Latin-script languages (German, Polish, ...) are recognised by the analyzer."""
     letters = [c for c in text if c.isalpha()]
     latin = sum(1 for c in letters if ord(c) < 0x250)
-    return not letters or latin / len(letters) >= 0.5
+    if not letters or latin / len(letters) >= 0.5:
+        return True
+    english = [w for w in re.findall(r"[A-Za-z]+", text) if w.lower() in ENGLISH_MARKERS]
+    return len(english) >= 2
 
 
 def _analysis(state: SearchState) -> InputAnalysis:
@@ -177,11 +188,35 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         deps.store.add(runtime.context.chat_id, runtime.context.user_id, state["item_kind"], refs)
 
     def clarify(state: SearchState, reason: str) -> dict:
+        # Words several issuers print ("Banco Nacional"): our reference note is the informative question (no LLM).
+        if question := ambiguous_issuer(_criteria(state)):
+            return _say(question)
         return _say(deps.brain.clarification_question(state["item_kind"], _criteria(state), reason))
 
     def find_places(text: str, criteria: SearchCriteria) -> dict:
         return deps.tools["find_country"].invoke(
             {"text": text, "year_from": criteria.year_from, "year_to": criteria.year_to})
+
+    def fuzzy_place(text: str, criteria: SearchCriteria) -> dict | None:
+        """A misspelt country name ("Ukrane"): one clear close match among single-word country names (local)."""
+        code = countries.fuzzy_country(text)
+        if code is None:
+            return None
+        return {"countries": [code], "regions": [],
+                "related_countries": countries.related_for([code], criteria.year_from, criteria.year_to)}
+
+    def ambiguous_issuer(criteria: SearchCriteria) -> str | None:
+        """Words that several issuers print ("Banco Nacional") and no country: ask before spending a request."""
+        if criteria.countries or criteria.regions:
+            return None
+        words = " ".join(v for v in (criteria.place_text, criteria.currency, *criteria.other) if v)
+        if not words.strip():
+            return None
+        top = next(iter(deps.knowledge(words, criteria.year_from, criteria.year_to, 1)), None)
+        if top and top.get("kind") == "disambiguation" and "exact" in top.get("matched_by", []):
+            return prompts.AMBIGUOUS_ISSUER.format(title=top["title"], text=top["text"],
+                                                   source=top["sources"][0]["title"])
+        return None
 
     def country_codes(text: str, year_from: int | None, year_to: int | None) -> list[str]:
         return deps.tools["find_country"].invoke({"text": text, "year_from": year_from, "year_to": year_to})["countries"]
@@ -247,9 +282,21 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         period = find_period(_last_customer_text(state))  # local reading wins over the LLM's
         if period:
             criteria = criteria.with_period(period.year_from, period.year_to, period.era, period.approximate)
-        places = find_places(_last_customer_text(state), criteria)
+        text = _last_customer_text(state)
+        context = read_place_context(text)  # "bought it in Germany", "not Russian": not the issuer
+        ruled_out = [*context.negated, *([update.not_place] if update and update.not_place else [])]
+        excluded = [c for word in ruled_out for c in find_places(word, criteria)["countries"]]
+        places = find_places(context.issuer_text, criteria)
         if not (places["countries"] or places["regions"]) and update and update.place:
             places = find_places(update.place, criteria)
+        if not (places["countries"] or places["regions"]) and context.issuer_text:
+            places = fuzzy_place(context.issuer_text, criteria) or places  # "Ukrane"
+        places = {**places, "countries": [c for c in places["countries"] if c not in excluded],
+                  "related_countries": [c for c in places["related_countries"] if c not in excluded]}
+        kept_out = [c for c in dict.fromkeys([*criteria.excluded_countries, *excluded]) if c not in places["countries"]]
+        acquired = context.acquired_in[0] if context.acquired_in else (update.bought_in if update else None)
+        criteria = criteria.model_copy(update={"excluded_countries": kept_out,
+                                               "bought_in": acquired or criteria.bought_in})
         if places["countries"] or places["regions"]:
             criteria = criteria.with_place(places["countries"], places["related_countries"], places["regions"], None)
         elif update and update.place:  # not a place we know (a fantasy name, a typo): kept as the customer said it
@@ -306,6 +353,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
             return {"search_failed": True, "search_error": local_only_reply(criteria), "catalog_hits": [],
                     "last_search": {"skipped": "catalog switched off (local-only mode)", "requests": 0}}
+        if not more and (question := ambiguous_issuer(criteria)):  # informative question, no request
+            return {"search_failed": True, "search_error": question, "catalog_hits": [],
+                    "last_search": {"skipped": "ambiguous issuer: asked first", "requests": 0}}
         candidates = [Identification(**i) for i in state.get("identifications", [])]
         place_from = "customer"
         if not criteria.has_place():  # for the description search: the countries our LLM expects
