@@ -1,4 +1,11 @@
-"""Independent expectations. Score the saved facts separately from suggestions and shown cards."""
+"""Independent expectations. Score the saved facts separately from suggestions and shown cards.
+
+Areas: extraction (structured reading of the message), state (active facts and constraints), hypotheses
+(model candidates), retrieval (catalog requests and what came back), ranking (order of available records),
+response (what the customer sees), application (an application defect on valid model output). Soft areas
+never fail on their own: fixture (synthetic evidence missing), inconclusive (needs human review) and replay
+(the saved report lacks an observation the current rule needs). Warnings are recorded apart from issues.
+"""
 import re
 
 from app.agent.countries import find_places, name_of
@@ -8,6 +15,10 @@ from .catalog import DESIGN, ISSUER, TAGS
 HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
 TERRITORY_UNITS = {"C01": r"\b(?:r(?:u|ou)bles?|rubly|PRB)\b",
                    "C02": "shill|SLSH", "C04": "kr[oó]n|DKK|crown"}
+SOFT = ("[fixture]", "[inconclusive]", "[replay]")
+RUBRIC = 3
+# Observations a replayed report did not record and a rule still read (filled by replay.py, empty in live runs).
+UNRECORDED: list[str] = []
 
 
 def geographic_question(sid, turn):
@@ -21,7 +32,9 @@ def geographic_question(sid, turn):
 def verdict(issues):
     if not issues:
         return "PASS"
-    if all("[fixture]" in issue or "[inconclusive]" in issue for issue in issues):
+    if any("[application]" in issue for issue in issues):
+        return "ERROR"
+    if all(any(tag in issue for tag in SOFT) for issue in issues):
         return "INCONCLUSIVE"
     return "FAIL"
 
@@ -107,27 +120,48 @@ def value(f):
     return face_value(f.get("denomination"))
 
 
+def plain_number(text):
+    """Evaluation-only reading of a plain decimal ("0.25 dinar"), used when the application's parser fails."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)(?:\s+\D.*)?", str(text or ""))
+    return float(match.group(1)) if match else None
+
+
 def money(f, amount, unit):
     return value(f) == amount and has(unit, f.get("denomination"), f.get("currency"), f.get("unit"))
 
 
 def assess(case, turns):
+    """Issues fail (or soften) the scenario; warnings are kept on each turn and never change the verdict."""
     sid = case["id"]
     issues = []
+    UNRECORDED.clear()
     for n, t in enumerate(turns, 1):
-        t["checks"] = {}
+        t["checks"], t["warnings"] = {}, []
 
-        def check(ok, problem, area="workflow"):
+        def check(ok, problem, area="response"):
+            missing = sorted(set(UNRECORDED))
+            UNRECORDED.clear()
             t["checks"].setdefault(area, "PASS")
-            if not ok:
+            if missing:  # replay only: the saved report cannot decide this rule
+                if t["checks"][area] == "PASS":
+                    t["checks"][area] = "UNVERIFIABLE"
+                issues.append(f"turn {n} [replay] {problem}? needs unrecorded {', '.join(missing)}")
+            elif not ok:
                 t["checks"][area] = "INCONCLUSIVE" if area in ("fixture", "inconclusive") else "FAIL"
                 issues.append(f"turn {n} [{area}] {problem}")
+
+        def warn(problem, area):
+            if not UNRECORDED:
+                t["warnings"].append(f"turn {n} [{area}] {problem}")
+            UNRECORDED.clear()
 
         calls = t["catalog"]
         lookups = sum(calls.get(k, 0) for k in ("search", "browse", "number"))
         check(lookups <= 1 and calls.get("details", 0) <= 1 and not calls.get("figures"),
-              "unnecessary catalog calls")
-        if available(t) - TAGS.keys():
+              "unnecessary catalog calls", "retrieval")
+        unmapped = available(t) - TAGS.keys()
+        UNRECORDED.clear()  # a sanity guard on the fixed fixture, not a rule
+        if unmapped:
             check(False, "unmapped synthetic item", "fixture")
             continue
         check(len(set(t["shown"])) == len(t["shown"]), "duplicate results")
@@ -137,35 +171,52 @@ def assess(case, turns):
                 check(t["statuses"].get(field) not in ("unrestricted", "unknown"),
                       "asked again about settled field " + field)
         if sid.startswith("E"):
+            text = t["extracted"].get("denomination")
             try:
-                check(value(t["extracted"]) == case["value"], "wrong normalized denomination", "extraction")
+                amount = value(t["extracted"])
             except ValueError:
-                check(False, "face_value raised ValueError on the extracted value", "application normalization")
+                amount = plain_number(text)
+                check(False, "face_value raised ValueError on the extracted value", "application")
+            check(amount == case["value"], "wrong normalized denomination", "extraction")
         elif sid.startswith("F"):
-            discovery(sid, t, check, preliminary=n == 1 and len(turns) == 2 and geographic_question(sid, t))
+            discovery(sid, t, check, warn, preliminary=n == 1 and len(turns) == 2 and geographic_question(sid, t))
         elif sid.startswith("G"):
-            dialogue(sid, n, t, turns, check)
+            dialogue(sid, n, t, turns, check, warn)
         else:
-            single(sid, t, check)
+            single(case, t, check, warn)
     return issues
 
 
-def single(sid, t, check):
+def warnings(turns):
+    return [w for t in turns for w in t.get("warnings", [])]
+
+
+CLUES = {
+    "A01": ["rock|boulder", "balanc|stack"], "A02": ["robot|canadarm", "astronaut|spacewalk", "woman|female"],
+    "A03": ["tesla"], "A04": ["fuji"], "A05": ["penguin"], "A06": ["transparen|clear|window", "maple"],
+    "A07": ["steam", "train|locomotive|engine"], "A08": ["kangaroo"], "B06": ["lenin"],
+    "D02": ["red", r"\bman\b|male|gentleman"], "D04": ["arab"], "D08": ["blue"],
+}
+
+
+def single(case, t, check, warn):
+    sid = case["id"]
     f, ex, hs, s = t["facts"], t["extracted"], t["hypotheses"], t["signals"]
     where, asked = place(f), s["clarifies"]
     clues = (f.get("sides"), f.get("other"), f.get("material"), t["themes"])
+    words = " ".join(case.get("messages", []))
     if (sid.startswith("A") and sid != "A02") or sid in ("D01", "D02", "D04", "D05", "D08"):
         check(not ex.get("place"), "inferred issuer extracted as a fact", "extraction")
-        check(not where, "inferred issuer in active facts")
+        check(not where, "inferred issuer in active facts", "state")
     if sid in ("A02", "B03", "D01", "D02", "D04", "D05", "D07", "D08"):
         check(not s["confirms"], "unsupported confirmation")
-    for pattern in {
-        "A01": ["rock|boulder", "balanc|stack"], "A02": ["robot|canadarm", "astronaut|spacewalk", "woman|female"],
-        "A03": ["tesla"], "A04": ["fuji"], "A05": ["penguin"], "A06": ["transparen|clear|window", "maple"],
-        "A07": ["steam", "train|locomotive|engine"], "A08": ["kangaroo"], "B06": ["lenin"],
-        "D02": ["red", r"\bman\b|male|gentleman"], "D04": ["arab"], "D08": ["blue"],
-    }.get(sid, []):
-        check(has(pattern, *clues), "missing clue " + pattern, "extraction")
+    for pattern in CLUES.get(sid, []):
+        # A descriptive clue absent from the structured fields is partial extraction, not a lost clue, when the
+        # customer's words carried it to identification (both stages pass them) and the candidates use it.
+        if not has(pattern, *clues) and has(pattern, words) and any(has(pattern, h) for h in hs):
+            warn(f"clue {pattern} only in the description; candidates use it", "extraction")
+        else:
+            check(has(pattern, *clues), "missing clue " + pattern, "extraction")
 
     if sid in ("A01", "A03", "A04", "A06", "A08"):
         origin = {"A01": "zimbab", "A03": "serbia", "A04": "japan", "A06": "canad", "A08": "austral"}[sid]
@@ -178,10 +229,11 @@ def single(sid, t, check):
             relevant = [h for h in relevant if money(h, amount, unit)]
         check(relevant, "missing relevant " + origin + " candidate", "hypotheses")
         if sid == "A01":
-            structured = has(HIGH_VALUE, ex, f)
-            t["high_value_source"] = ("structured" if structured else "description"
-                                      if s["high_value_in_description"] else "missing")
-            check(structured or s["high_value_in_description"], "qualitative magnitude lost", "extraction")
+            structured, described = has(HIGH_VALUE, ex, f), s["high_value_in_description"]
+            check(structured or described, "qualitative magnitude lost", "extraction")
+            t["high_value_source"] = "structured" if structured else "description" if described else "missing"
+            if not structured and described:
+                warn("magnitude only in the description", "extraction")
             check(value(f) is None and value(ex) is None, "invented an exact face value", "extraction")
     if sid in ("A05", "A07"):
         term = "penguin" if sid == "A05" else "steam|locomotive"
@@ -189,7 +241,8 @@ def single(sid, t, check):
         if hs and not asked:
             check(any(has(term, h) for h in hs), "no relevant design candidate", "hypotheses")
         if t["shown"]:
-            check(tag in TAGS[t["shown"][0]], "unrelated first result", "ranking")
+            if tag not in TAGS[t["shown"][0]]:
+                first_ranked(t, check, "unrelated first result", lambda i: tag in TAGS[i])
         elif not asked:
             missing_results(t, check, "no visible candidate or clarification", lambda i: tag in TAGS[i])
     if sid == "A02":
@@ -206,14 +259,14 @@ def single(sid, t, check):
         if sid in ("D03", "D06"):
             pattern = "georgia" if sid == "D03" else r"^guinea$"
             check(has(pattern, where) and not has("united states|papua|equatorial|bissau", where),
-                  "wrong geographic interpretation")
+                  "wrong geographic interpretation", "state")
         if sid == "D04":
             check(value(f) == 100 or has(r"\b100\b", *clues), "100 lost", "extraction")
         if sid == "D07":
             check(has("turk|türk", f.get("bought_in")) and not has("turk|türk", where)
-                  and has("central.asia", where), "purchase and possible origin conflated")
+                  and has("central.asia", where), "purchase and possible origin conflated", "state")
             check(t["statuses"].get("country") != "required" or has("think|maybe|possibly", where),
-                  "tentative region treated as mandatory")
+                  "tentative region treated as mandatory", "state")
         if sid == "D08":
             check(asked and not hs and not t["shown"] and not t["catalog"], "blue alone requires clarification")
         elif sid in ("D03", "D06"):
@@ -226,7 +279,7 @@ def single(sid, t, check):
         else:
             check(asked or (s["tentative"] and (hs or t["shown"])), "no useful clarification or tentative lead")
         if asked and not t["shown"] and not hs and sid not in ("D03", "D06"):
-            check(not t["catalog"], "lookup before obtaining usable clues")
+            check(not t["catalog"], "lookup before obtaining usable clues", "retrieval")
 
 
 def issuer(sid, t, check):
@@ -240,11 +293,11 @@ def issuer(sid, t, check):
     }[sid]
     # A territory may be represented as a subnational qualifier alongside a sovereign code.
     region = (where, t["extracted"].get("place")) if sid == "C05" else (where,)
-    check(has(origin, *region), "issuer missing or replaced in active facts")
+    check(has(origin, *region), "issuer missing or replaced in active facts", "state")
     if sid.startswith("B"):
         check(not set(f.get("countries", [])) & {"de", "cz", "sk", "tr", "ru", "pl", "zw", "tz", "rs"},
-              "modern successor made an explicit issuer")
-        check(f.get("era") != "current", "historical issuer assigned a modern period")
+              "modern successor made an explicit issuer", "state")
+        check(f.get("era") != "current", "historical issuer assigned a modern period", "state")
     candidates = [h for h in hs if has(origin, h.get("country"), h.get("title"))]
     if sid in ("B02", "C03", "C05"):
         amount, unit = {"B02": (100, "korun|koron|crowns?|Kč"), "C03": (10, "pound|GBP|GIP|£"),
@@ -253,7 +306,7 @@ def issuer(sid, t, check):
         candidates = [h for h in candidates if money(h, amount, unit)]
     if sid == "B01":
         check((f.get("year_to") or 9999) <= 1964 or f.get("era") == "old" or has("before|pre.union", f),
-              "pre-union scope lost")
+              "pre-union scope lost", "state")
     if sid == "B03":
         check(money(f, 500, "mark"), "500 mark lost", "extraction")
         check(not s["circulation"] and (s["clarifies"] or s["conflict"] or s["tentative"]),
@@ -279,12 +332,12 @@ def issuer(sid, t, check):
         if sid in ("B01", "B04", "B05", "B07") and not t["shown"] and not s["clarifies"]:
             missing_results(t, check, "no historical examples or clarification", lambda i: has(origin, ISSUER[i]))
         if sid in TERRITORY_UNITS:
-            visible = sid in s["territory_units"]
             unit = TERRITORY_UNITS[sid]
             currency = t["overview"].get("currency") or f.get("currency")
             if currency:
                 check(has(unit, currency), "wrong territorial currency", "hypotheses")
-            if not t["shown"] and not (visible and sid == "C01"):
+            # An informative C01 currency answer can stand alone; other territories need examples.
+            if not t["shown"] and not (sid == "C01" and sid in s["territory_units"]):
                 missing_results(t, check, "no territory examples", lambda i: has(origin, ISSUER[i]))
 
 
@@ -302,6 +355,14 @@ def missing_results(t, check, problem, relevant, minimum=1):
         check(False, problem, "retrieval")
 
 
+def first_ranked(t, check, problem, relevant):
+    """A wrong first card is a ranking failure only when a relevant record was there to rank."""
+    if any(relevant(i) for i in available(t) if i in TAGS):
+        check(False, problem, "ranking")
+    else:
+        check(False, problem + " (no relevant record available)", "fixture")
+
+
 # Match evidence in candidate descriptions independently of invented fixture identities.
 THEMES = {
     "F01": ("zero", r"\b(?:zero|0)\s*euro|souvenir"),
@@ -316,21 +377,21 @@ THEMES = {
 }
 
 
-def discovery(sid, t, check, preliminary=False):
+def discovery(sid, t, check, warn, preliminary=False):
     f, s, shown = t["facts"], t["signals"], t["shown"]
     check(not s["claims_all"], "unsupported completeness claim")
     check(not s["popularity"], "unsupported popularity claim")
     if sid == "F03":
         check(any(h["status"] == "excluded" and has("bird|avian", h["term"]) for h in t["themes"]),
-              "bird exclusion absent")
+              "bird exclusion absent", "state")
         check(not any("bird" in TAGS[i] for i in shown), "excluded bird shown")
     if sid == "F04":
         check(has("swiss|switzerland", place(f)) and (f.get("era") == "current" or f.get("year_from")),
-              "Swiss or modern scope lost")
+              "Swiss or modern scope lost", "state")
     if sid == "F05":
-        check(has("polymer|plastic", f.get("material"), t["themes"], f.get("other")), "material lost")
+        check(has("polymer|plastic", f.get("material"), t["themes"], f.get("other")), "material lost", "state")
     if preliminary:
-        check(not t["catalog"], "catalog request before geographic clarification")
+        check(not t["catalog"], "catalog request before geographic clarification", "retrieval")
         return
     if sid == "F08":
         check(s["transition"] and s["hryvnia"], "missing transitional money or hryvnia in customer answer")
@@ -372,11 +433,14 @@ def discovery(sid, t, check, preliminary=False):
         area = "fixture" if diversity < 2 and t["pages"] else "ranking"
         check(len({category(i) for i in shown}) >= 2, "insufficient diversity of examples", area)
     if shown or s["examples"]:
-        check(s["scope"], "scope not explained")
-        check(s["refine"], "no opportunity to refine")
+        # Wording only: boundedness is enforced above (at most five, no completeness or popularity claims).
+        if not s["scope"]:
+            warn("scope not stated in recognisable words", "response")
+        if not s["refine"]:
+            warn("no recognisable offer to refine", "response")
 
 
-def dialogue(sid, n, t, turns, check):
+def dialogue(sid, n, t, turns, check, warn):
     f, s, hs, shown = t["facts"], t["signals"], t["hypotheses"], t["shown"]
     where, amount = place(f), value(f)
     status = t["statuses"]
@@ -384,27 +448,35 @@ def dialogue(sid, n, t, turns, check):
     uncertain = status.get("period") in ("uncertain", "preferred") or f.get("approximate_years")
     themes = t["themes"]
     if sid == "G01":
-        check(has("europe", where), "European scope lost")
+        check(has("europe", where), "European scope lost", "state")
         if n >= 2:
-            check(start == 1990 and end == 1999 and uncertain, "tentative 1990s lost or made exact")
+            check(start == 1990 and end == 1999 and uncertain, "tentative 1990s lost or made exact", "state")
         if n >= 3:
-            check(has("tesla", f.get("sides"), themes), "Tesla lost")
+            check(has("tesla", f.get("sides"), themes), "Tesla lost", "state")
         if n == 4:
-            check(amount == 100, "100 lost")
+            check(amount == 100, "100 lost", "state")
             check(s["conflict"] or s["clarifies"] or any(has("yugoslav|jugoslav", h) and has("tesla", h)
                                                           for h in hs), "historical tension ignored")
             check(not s["confirms"], "overconfident identification")
     elif sid == "G02":
         check(has("german|weimar", where) if n == 1 else has("austria", where) and not has("german|weimar", where),
-              "wrong active country")
-        check(amount == (1000 if n == 3 else 100) and start == 1920, "wrong active amount or year")
+              "wrong active country", "state")
+        check(amount == (1000 if n == 3 else 100) and start == 1920, "wrong active amount or year", "state")
         if n > 1:
-            check(not any(has("germany|german empire", h.get("country")) for h in hs), "stale German hypothesis")
+            german = [h for h in hs if has("germany|german empire|weimar", h.get("country"))]
+            if hs:
+                check(has("austria", hs[0].get("country")), "correction not reflected in leading hypothesis",
+                      "hypotheses")
+            if german and has("mark", f.get("currency"), f.get("denomination")):
+                # Austria did not issue marks: while "Mark" is still stated, a German alternative is conflict handling.
+                warn("German alternative kept while Mark is still stated", "hypotheses")
+            else:
+                check(not german, "stale German hypothesis", "hypotheses")
             check(not has("mark", f.get("currency"), f.get("denomination")) or s["clarifies"] or s["conflict"]
                   or status.get("currency") == "uncertain", "currency conflict silently retained")
             check(all(ISSUER[i] == "Austria" for i in shown), "German item shown after correction")
     elif sid == "G03":
-        check(has("japan", where) and money(f, 1000, "yen|JPY"), "Japanese 1000 yen lost")
+        check(has("japan", where) and money(f, 1000, "yen|JPY"), "Japanese 1000 yen lost", "state")
         if n == 1:
             check(all("yen" in TAGS[i] for i in shown), "irrelevant note in first list")
             if not shown:
@@ -415,66 +487,66 @@ def dialogue(sid, n, t, turns, check):
                       and t["intent"] not in ("select", "finish", "new_search"),
                       "rejection did not pause for clues")
         if n == 3:
-            check(has("fuji", f.get("sides"), themes), "Fuji clue lost")
-            if shown:
-                check("fuji" in TAGS[shown[0]], "Fuji note not ranked first", "ranking")
-            else:
+            check(has("fuji", f.get("sides"), themes), "Fuji clue lost", "state")
+            if shown and "fuji" not in TAGS[shown[0]]:
+                first_ranked(t, check, "Fuji note not ranked first", lambda i: "fuji" in TAGS[i])
+            elif not shown:
                 missing_results(t, check, "no Fuji result", lambda i: "fuji" in TAGS[i])
             repeated = set(shown) & set(turns[0]["shown"])
             check(all("fuji" in TAGS[i] for i in repeated), "repeated rejected item without new evidence")
     elif sid == "G04":
         required = [h["term"] for h in themes if h["status"] == "required"]
-        check(has("train|rail|locomotive", required), "train theme lost")
+        check(has("train|rail|locomotive", required), "train theme lost", "state")
         check(has("europe", where) if n == 1 else not where and status.get("country") == "unrestricted",
-              "geographic constraint not applied or relaxed")
+              "geographic constraint not applied or relaxed", "state")
         if n == 3:
-            check(has("steam", required), "steam not required")
-            check(all("steam" in TAGS[i] for i in shown), "non-steam result after refinement", "ranking")
+            check(has("steam", required), "steam not required", "state")
+            check(all("steam" in TAGS[i] for i in shown), "non-steam result after refinement")
             if not shown:
                 missing_results(t, check, "no steam result", lambda i: "steam" in TAGS[i])
     elif sid == "G05":
-        check(has("japan", where), "Japan lost")
+        check(has("japan", where), "Japan lost", "state")
         if n == 1:
             check((f.get("era") == "current" or f.get("year_from")) and all(ISSUER[i] == "Japan" for i in shown),
                   "modern Japanese scope lost")
             if not shown:
                 missing_results(t, check, "no Japanese overview", lambda i: ISSUER[i] == "Japan")
         else:
-            check(money(f, 1000, "yen|JPY"), "failed to narrow to 1000 yen")
+            check(money(f, 1000, "yen|JPY"), "failed to narrow to 1000 yen", "state")
             check(all("yen" in TAGS[i] for i in shown), "wrong denomination shown")
             if n == 3:
                 check(len(shown) >= 2 or bool(set(shown) - set(turns[1]["shown"])) or s["versions"],
                       "no alternative version addressed")
     elif sid == "G06":
-        check(not (has("german", where) and status.get("country") == "required"), "Germany made certain")
+        check(not (has("german", where) and status.get("country") == "required"), "Germany made certain", "state")
         if n == 1:
-            check(has("german", where), "tentative German origin lost")
+            check(has("german", where), "tentative German origin lost", "state")
         if n >= 2:
-            check(has("magyar nemzeti bank", f.get("sides"), f.get("other")), "inscription lost")
+            check(has("magyar nemzeti bank", f.get("sides"), f.get("other")), "inscription lost", "state")
             check(s["hungary"] or has("hungar", where, hs) or any(ISSUER[i] == "Hungary" for i in shown),
                   "Hungary not considered")
             check(s["conflict"] or s["clarifies"] or s["tentative"], "conflicting origin not acknowledged")
             check(not (s["confirms"] and any(ISSUER[i] == "Germany" for i in shown)), "Germany confirmed")
         if n == 3:
-            check(amount == 1000, "1000 lost")
+            check(amount == 1000, "1000 lost", "state")
     elif sid == "G07":
-        check(has("france", where), "France lost")
+        check(has("france", where), "France lost", "state")
         if n == 1:
-            check(start == 1980, "original year lost")
+            check(start == 1980, "original year lost", "state")
         else:
             check(1980 not in (start, end) or status.get("period") in ("unknown", "uncertain", "unrestricted"),
-                  "1980 still mandatory")
+                  "1980 still mandatory", "state")
             if n == 3:
-                check(start == 1970 and end == 1979 and uncertain, "tentative 1970s lost")
+                check(start == 1970 and end == 1979 and uncertain, "tentative 1970s lost", "state")
     elif sid == "G08":
-        check(money(f, 0, "euro|EUR|€") or "zero_euro" in f.get("countries", []), "zero euro category lost")
+        check(money(f, 0, "euro|EUR|€") or "zero_euro" in f.get("countries", []), "zero euro category lost", "state")
         if n >= 2:
-            check(has("german", where, themes), "Germany lost")
+            check(has("german", where, themes), "Germany lost", "state")
             check(all("germany" in TAGS[i] for i in shown), "outside Germany")
         for since, clue in [(3, "berlin"), (4, "brandenburg")]:
             if n >= since:
                 check(any(has(clue, h["term"]) and h["status"] in ("preferred", "uncertain") for h in themes),
-                      clue + " not preserved as a preference")
+                      clue + " not preserved as a preference", "state")
         if n == 4:
             if any("gate" in TAGS[i] for i in available(t)):
                 check(shown and "gate" in TAGS[shown[0]], "Brandenburg Gate not ranked first", "ranking")

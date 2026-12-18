@@ -1,16 +1,15 @@
 """Explicit pytest path only. No live calls during collection or dataset validation."""
 import json
+import logging
 import os
 from collections import Counter
 from pathlib import Path
 
 import pytest
-from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from openai import LengthFinishReasonError
 
-from app.agent import countries, prompts
+from app.agent import countries
 from app.agent.chat_store import InMemoryChatStore
 from app.agent.compare import LocalComparator
 from app.agent.graph import Dependencies, build_graph
@@ -27,32 +26,11 @@ from tests.live import budget
 from tests.live.test_live_llm import MODEL
 
 from .catalog import catalog
-from .checks import assess, geographic_question, observe, verdict
+from .checks import assess, geographic_question, observe, verdict, warnings
+from .diagnostics import CallLog, Warnings, absorbed, describe
 from .report import usage, usage_delta
 
 SCENARIOS = json.loads(Path(__file__).with_name("scenarios.json").read_text(encoding="utf-8"))
-
-
-class Finishes(BaseCallbackHandler):
-    """Observe the production shorter retry and length stops without storing completions."""
-
-    def __init__(self):
-        self.truncations = self.retries = 0
-
-    def on_chat_model_start(self, serialized, messages, **kwargs):
-        if messages and messages[0] and str(messages[0][0].content).endswith(prompts.IDENTIFY_SHORTER):
-            self.retries += 1
-
-    def on_llm_error(self, error, **kwargs):
-        if isinstance(error, LengthFinishReasonError):
-            self.truncations += 1
-
-    def on_llm_end(self, response, **kwargs):
-        for batch in response.generations:
-            for generation in batch:
-                meta = generation.message.response_metadata
-                if meta.get("finish_reason") == "length" or meta.get("native_finish_reason") == "MAX_TOKENS":
-                    self.truncations += 1
 
 
 def workflow(model, fixture):
@@ -68,8 +46,9 @@ def workflow(model, fixture):
     return service
 
 
-def semantic_turn(brain, case):
+def semantic_turn(brain, case, log):
     words, kind = case["messages"][0], case["kind"]
+    log.step = "analysis"
     analysis = brain.analyze([HumanMessage(words)], "choose_era", kind, "")
     update = analysis.criteria_update
     criteria = SearchCriteria().merged(update)
@@ -78,26 +57,30 @@ def semantic_turn(brain, case):
         criteria = criteria.with_place(place.countries, place.related, place.regions, None if place else update.place)
     candidates = []
     if case["level"] == "identify" and not budget.EXHAUSTED:
+        log.step = "identification"
         candidates = brain.identify(kind, criteria, description=words)
     return {"analysis": analysis.model_dump(), "criteria": criteria.model_dump(),
             "description_sent": words if case["level"] == "identify" and not budget.EXHAUSTED else "",
             "identifications": [h.model_dump() for h in candidates]}, {}
 
 
-def run(case, model, fixture, turns):
+def run(case, model, fixture, turns, log, progress):
+    progress["stage"] = "setup"
     if case["level"] == "workflow":
         service = workflow(model, fixture)
         chat_id = service.new_chat("extended")
         service.choose_kind("extended", chat_id, case["kind"])
     messages = list(case["messages"])
     for index, message in enumerate(messages):
+        log.turn, log.step = index + 1, case["level"]
+        progress["stage"] = f"turn {index + 1}"
         before = Counter(fixture.calls)
         first_page = len(fixture.pages)
         if case["level"] == "workflow":
             reply = service.send("extended", chat_id, message)
             state = service._graph.get_state({"configurable": {"thread_id": chat_id}}).values
         else:
-            state, reply = semantic_turn(LlmBrain(model), case)
+            state, reply = semantic_turn(LlmBrain(model), case, log)
         calls = dict(Counter(fixture.calls) - before)
         turn = observe(state, reply, calls)
         turn["pages"] = fixture.pages[first_page:]
@@ -117,27 +100,48 @@ def test_extended(case, request):
     key = os.environ.get("OPENROUTER_API_KEY")
     if not LIVE_LLM or not key:
         pytest.skip("OpenRouter live run required")
-    before, finishes, fixture = usage(), Finishes(), catalog()
+    before, log, fixture, progress = usage(), CallLog(), catalog(), {"stage": "setup"}
+    app_warnings = Warnings(lambda: log.turn)
+    logging.getLogger("app").addHandler(app_warnings)
     try:
         if not MODEL.startswith("google/gemini-"):
-            row.update(status="ERROR", issues=["configured model is not Gemini"])
+            row.update(status="ERROR", issues=["configured model is not Gemini"],
+                       error={"category": "evaluation", "stage": "setup", "exception": None})
             pytest.fail(row["issues"][0], pytrace=False)
         model = create_chat_model(key, MODEL, "https://openrouter.ai/api/v1", max_retries=0,
-                                  callbacks=[budget.LiveBudget(), finishes])
-        run(case, model, fixture, row["actual"])
+                                  callbacks=[budget.LiveBudget(), log])
+        run(case, model, fixture, row["actual"], log, progress)
         if not budget.EXHAUSTED:
+            progress["stage"] = "assessment"
             row["issues"] = assess(case, row["actual"])
+            row["warnings"] = warnings(row["actual"])
             row["status"] = verdict(row["issues"])
+            if row["status"] == "ERROR":
+                row["error"] = {"category": "application", "stage": "assessment", "exception": None}
+    except KeyboardInterrupt as error:
+        row.update(status="SKIPPED", issues=[f"interrupted during {progress['stage']}"],
+                   error=describe(error, progress["stage"]))
+        raise
     except Exception as error:
-        row.update(status="ERROR", issues=["execution: " + type(error).__name__])
+        row["error"] = describe(error, progress["stage"])
+        row.update(status="ERROR", issues=[f"{row['error']['category']} error during {progress['stage']}: "
+                                           f"{type(error).__name__}"])
     finally:
-        row.update(usage_delta(before), truncations=finishes.truncations, retries=finishes.retries,
-                   catalog_requests=sum(fixture.calls.values()))
+        logging.getLogger("app").removeHandler(app_warnings)
+        row.update(usage_delta(before), truncations=log.truncations, retries=log.retries,
+                   catalog_requests=sum(fixture.calls.values()), calls=log.calls, app_warnings=app_warnings.records)
+        failed = absorbed(log.unrecovered(), app_warnings.records)
         if budget.EXHAUSTED:
             row.update(status="SKIPPED", issues=["budget interrupted the scenario"])
-        elif row["status"] != "ERROR" and (row["errors"] > finishes.retries or
-                                           row["requests"] < len(row["actual"])):
-            row.update(status="ERROR", issues=row["issues"] + ["incomplete model calls or provider errors"])
+        elif failed and row["status"] in ("FAIL", "INCONCLUSIVE"):
+            # The failure may follow from the lost call: report its category, keep the failed checks.
+            first = failed[0]
+            row["error"] = {"category": first.get("category", "provider"), "stage": f"turn {first['turn']}",
+                            "exception": first.get("error")}
+            row.update(status="ERROR", issues=[f"{len(failed)} absorbed failure(s): "
+                                               f"{', '.join(c.get('error', '?') for c in failed)}"] + row["issues"])
+        elif failed and row["status"] == "PASS":
+            row["warnings"] = row["warnings"] + [f"{len(failed)} failure(s) absorbed by the application"]
     if row["status"] == "INCONCLUSIVE":
         pytest.skip(" | ".join(row["issues"]))
     if row["status"] in ("FAIL", "ERROR"):

@@ -18,7 +18,9 @@ def pytest_runtest_makereport(item, call):
     report = result.get_result()
     if hasattr(item, "extended_row") and report.failed and item.extended_row["status"] != "FAIL":
         if not item.extended_row["issues"]:
-            item.extended_row.update(status="ERROR", issues=["pytest " + call.when + " failed"])
+            item.extended_row.update(status="ERROR", issues=["pytest " + call.when + " failed"],
+                                     error={"category": "evaluation", "stage": "pytest " + call.when,
+                                            "exception": None})
 
 
 def pytest_sessionfinish(session, exitstatus):
