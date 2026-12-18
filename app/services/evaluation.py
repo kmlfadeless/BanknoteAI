@@ -9,7 +9,7 @@ from __future__ import annotations
 from app.agent import countries
 from app.agent.catalog import words
 from app.domain import ranking
-from app.domain.denomination import face_value
+from app.domain.denomination import face_value, unit_of, unit_of_record
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
 from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, SearchCriteria
@@ -40,6 +40,7 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
     return Customer(
         countries=list(criteria.countries), related=list(criteria.related_countries), regions=list(criteria.regions),
         excluded=list(criteria.excluded_countries), value=face_value(criteria.denomination),
+        unit=unit_of(criteria.denomination),
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
         side_words=[w for w in side_words if w[1]], themes=theme_alternatives(themes or []),
         excluded_themes=theme_alternatives(excluded_themes or []),
@@ -52,6 +53,8 @@ def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesi
     return Hypothesis(countries=[*found.countries, *found.related], value=face_value(identification.denomination),
                       year_from=identification.year_from, year_to=identification.year_to or identification.year_from,
                       number=ranking.normalize_number(number),
+                      unit=identification.unit or unit_of(identification.denomination),
+                      unit_aliases=tuple(identification.unit_aliases),
                       depicts=stems(" ".join(v or "" for v in (identification.title, identification.obverse,
                                                                identification.reverse, identification.description))))
 
@@ -71,6 +74,7 @@ def record_from(item: ItemDetails) -> Record:
         value=face_value(item.denomination) if item.denomination else None,
         years=ranking.years_of(item.years), currency_words=words(f"{item.currency} {item.title}"), sides=sides,
         verified_number=ranking.normalize_number(number) if full else None,
+        unit=unit_of_record(item.denomination, item.title),
     )
 
 
