@@ -69,8 +69,8 @@ def face_value(text: str | None) -> float | None:
 # spelling only, and an unknown unit is missing evidence, never a contradiction.
 UNITS = {
     "kopek": "kopek kopeks kopeck kopecks kopeyka kopeyki kopeek kopiyka kopiyky kopiyok kapeek kapeyek kapeika "
-             "kapeyka kapeiki",
-    "ruble": "ruble rubles rouble roubles rubel rubley rublei rubli",
+             "kapeyka kapeiki kopeika kopeiki",
+    "ruble": "ruble rubles rouble roubles rubel rubleu rubley rublei rubli",
     "hryvnia": "hryvnia hryvnias hryvnya hryven hryvni",
     "karbovanets": "karbovanets karbovantsi karbovantsiv",
     "cent": "cent cents",
