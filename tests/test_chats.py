@@ -195,3 +195,16 @@ def test_a_button_of_an_older_list_is_refused(chat, client):
 def test_a_photo_posted_directly_is_refused_while_unavailable(chat, client):
     response = client.post(f"/api/chat/{chat.id}/photo", data=b"\xff\xd8 not read", content_type="image/jpeg")
     assert response.status_code == 503 and "coming soon" in response.get_json()["error"].lower()
+
+
+def test_an_unexpected_failure_still_answers_json_the_page_can_show(chat, client, monkeypatch, caplog):
+    chat.start()
+
+    def broken(*args, **kwargs):
+        raise TypeError("unhashable type: 'UsageRecorder'")
+
+    monkeypatch.setattr(chat.service, "send", broken)
+    response = client.post(f"/api/chat/{chat.id}/messages", json={"text": "the banknote contains a cow"})
+    assert response.status_code == 500 and response.is_json
+    assert "try again" in response.json["error"] and "UsageRecorder" not in response.json["error"]
+    assert "UsageRecorder" in caplog.text  # the cause is in the server log

@@ -64,7 +64,7 @@ class ModelCall:
     error: bool = False
 
 
-@dataclass
+@dataclass(eq=False)  # hashable by identity: LangChain puts callback handlers in sets when merging configs
 class UsageRecorder(BaseCallbackHandler):
     prices: PriceTable = field(default_factory=lambda: PriceTable("unset", {}))
     calls: list[ModelCall] = field(default_factory=list)
