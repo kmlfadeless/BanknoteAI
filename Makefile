@@ -1,7 +1,29 @@
 -include .env
 APP_PORT ?= 5000
 
-.PHONY: start stop restart logs build test test-integration test-llm test-image knowledge
+.PHONY: help start stop restart logs build test test-integration test-llm test-image knowledge
+
+# List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
+help:
+	$(info Usage: make <command>)
+	$(info )
+	$(info App)
+	$(info - start             Build and start the app with Docker Compose (http://localhost:$(APP_PORT)))
+	$(info - stop              Stop the app)
+	$(info - restart           Stop, then start the app)
+	$(info - logs              Follow the app's logs)
+	$(info - build             Build the Docker images)
+	$(info )
+	$(info Tests (build the test image first))
+	$(info - test-image        Build the test image (banknoteai-test))
+	$(info - test              Offline unit tests: no .env, no internet)
+	$(info - test-integration  Offline integration tests: graph, chat service, web app, throwaway database)
+	$(info - test-llm          Live model tests through OpenRouter: explicit only, at most 50 requests in all)
+	$(info )
+	$(info Data)
+	$(info - knowledge         Validate the reference data and build the retrieval index, offline)
+	$(info - help              Show this list)
+	@exit 0
 
 start:
 	docker compose up -d --build
