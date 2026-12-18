@@ -20,9 +20,18 @@ def test_the_analyzers_years_are_validated():
 
 def test_eras_stand_for_years_when_searching():
     assert search_years(None, None, "current", this_year=2026) == (2001, 2026)
-    assert search_years(None, None, "old", this_year=2026) == (1500, 1996)
+    assert search_years(None, None, "old", this_year=2026) == (1500, 2000)  # Historical ends where Modern starts
     assert search_years(1961, None, "old", this_year=2026) == (1961, 1961)  # the customer's years win
     assert search_years(None, None, "unknown") == (None, None)
+
+
+def test_modern_and_historical_meet_without_a_gap_and_customer_years_win():
+    for this_year in (2026, 2031):
+        _, old_end = search_years(None, None, "old", this_year=this_year)
+        modern_start, _ = search_years(None, None, "current", this_year=this_year)
+        assert old_end + 1 == modern_start  # every year is either Modern or Historical
+    assert search_years(2003, 2005, "old", this_year=2026) == (2003, 2005)  # explicit years beat the era
+    assert search_years(1950, 1960, "current", this_year=2026) == (1950, 1960)
 
 
 def test_related_countries_only_when_they_existed_then():
