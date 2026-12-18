@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
 
-from app.knowledge.validate import load_countries, load_knowledge
+from app.knowledge.validate import load_countries, load_knowledge, load_motifs, load_themes
 
 log = logging.getLogger(__name__)
 RRF_K = 60
@@ -55,7 +55,7 @@ def tokens(text: str) -> list[str]:
 @dataclass
 class Document:
     id: str
-    kind: str  # issuer | currency | series | note | disambiguation | country
+    kind: str  # issuer | currency | series | note | disambiguation | country | theme | motif
     title: str
     text: str
     aliases: list[str]
@@ -89,7 +89,14 @@ class Hit:
 def documents() -> list[Document]:
     docs = [Document(id=r.id, kind=r.kind, title=r.title, text=r.text, aliases=[normalize(a) for a in r.aliases],
                      places=r.places, year_from=r.year_from, year_to=r.year_to,
-                     sources=[s.model_dump() for s in r.sources]) for r in load_knowledge().records]
+                     sources=[s.model_dump() for s in r.sources])
+            for r in [*load_knowledge().records, *load_motifs().records]]
+    for t in load_themes().themes:  # our vocabulary: what a theme word means (no claims about items)
+        related = ", ".join(f"{r.term} ({r.relation})" for r in t.related)
+        docs.append(Document(id=f"theme:{t.id}", kind="theme", title=f"Theme: {t.name}",
+                             text=f"{t.name} ({t.kind}). Same theme: {', '.join(t.terms)}. Related, not the same: "
+                                  f"{related or '-'}. Not to be confused with: {', '.join(t.distinct_from) or '-'}.",
+                             aliases=[normalize(a) for a in t.terms], places=[], year_from=None, year_to=None))
     for c in load_countries().countries:
         start = c.periods[0][0] if c.periods else None
         end = c.periods[-1][1] if c.periods else None
