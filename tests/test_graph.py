@@ -80,12 +80,19 @@ def test_quoted_inscriptions_in_other_scripts_are_fine(chat):
 
 
 # --- Countries: local first ---------------------------------------------------------------------------------------
-def test_the_country_comes_from_the_local_finder_not_the_llm(chat):
+def test_the_place_reading_is_resolved_by_the_local_finder(chat):
+    # The analyzer keeps the place in the customer's words (with its uncertainty); countries come from local code.
     chat.start()
     chat.say("a Soviet or Russian note from 1961", intent="describe",
-             criteria_update={"place": "Russia", "year_from": 1961})  # the LLM's reading is not needed
+             criteria_update={"place": "Soviet or Russian", "year_from": 1961})
     criteria = chat.state()["criteria"]
     assert criteria["countries"] == ["soviet_union", "ru"] and criteria["place_text"] is None
+
+
+def test_a_place_the_reading_left_out_is_still_found_in_the_customers_words(chat):
+    chat.start()
+    chat.say("a Soviet note from 1961", intent="describe", criteria_update={"year_from": 1961})
+    assert chat.state()["criteria"]["countries"] == ["soviet_union"]
 
 
 def test_the_llm_reading_is_used_when_the_finder_knows_nothing(chat):
@@ -445,9 +452,10 @@ def test_old_asks_for_approximate_years(chat):
     chat.say(intent="describe", criteria_update=NO_PERIOD)
     assert texts(chat.service.choose_period("user-1", chat.id, "old")) == [prompts.ASK_YEARS]
     assert chat.state()["phase"] == "describe"
-    chat.say("early 2000s I think", intent="describe")  # the LLM reads no years: the local reader does
+    chat.say("early 2000s I think", intent="describe", criteria_update={"year_from": 2000, "year_to": 2003})
     criteria = chat.state()["criteria"]
-    assert (criteria["year_from"], criteria["year_to"], criteria["approximate_years"]) == (2000, 2004, True)
+    assert (criteria["year_from"], criteria["year_to"], criteria["approximate_years"]) == (2000, 2003, True)
+    assert criteria["era"] is None  # the years replace "old"
     assert chat.state()["phase"] in ("results", "selected")
 
 
@@ -462,17 +470,20 @@ def test_old_then_dont_know_still_searches_old_items(chat):
 def test_years_typed_instead_of_a_click(chat):
     chat.start()
     chat.say(intent="describe", criteria_update=NO_PERIOD)
-    chat.say("around 2003", intent="describe")
+    chat.say("around 2003", intent="describe", criteria_update={"year_from": 1998, "year_to": 2008})
     criteria = chat.state()["criteria"]
     assert (criteria["year_from"], criteria["year_to"]) == (1998, 2008) and chat.state()["phase"] != "choose_period"
 
 
-def test_the_local_period_wins_over_the_llm_reading(chat):
+def test_the_period_reading_is_validated_and_a_new_one_replaces_the_old(chat):
+    # Reading "the 70s" is the analyzer's job; local code checks it (impossible years never searched).
     chat.start()
     chat.say("a demo dollar from the 70s", intent="describe",
-             criteria_update={**NO_PERIOD, "year_from": 1970, "year_to": 1970})
+             criteria_update={**NO_PERIOD, "year_from": 1979, "year_to": 1970})
     criteria = chat.state()["criteria"]
     assert (criteria["year_from"], criteria["year_to"]) == (1970, 1979)
+    chat.say("no, from 3020", intent="correct", criteria_update={"year_from": 3020, "year_to": 3020})
+    assert chat.state()["criteria"]["year_from"] == 1970  # an impossible year is dropped, never searched
 
 
 def test_period_buttons_only_while_asked(chat):

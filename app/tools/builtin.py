@@ -8,7 +8,6 @@ which of OUR hypotheses they agree with.
 | tool | cost | on/off by customer |
 |---|---|---|
 | resolve_country | local | no (safety: place resolution is always on) |
-| resolve_period | local | no |
 | search_issuer_knowledge | local | yes |
 | resolve_currency | local | yes (needs search_issuer_knowledge) |
 | search_catalog | catalog (1 metered request) | yes ("Numista catalog": off = local-only mode) |
@@ -29,7 +28,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.agent import countries
-from app.domain.period_text import read_period
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec
 
 QA_PHASES = ("results", "selected", "card")
@@ -39,10 +37,6 @@ class PlaceArgs(BaseModel):
     text: str = Field(description="the place as the customer wrote it, any language")
     year_from: int | None = None
     year_to: int | None = None
-
-
-class PeriodArgs(BaseModel):
-    text: str = Field(description="the customer's words about when, e.g. 'around the 1990s', 'WWII'")
 
 
 class KnowledgeArgs(BaseModel):
@@ -121,11 +115,6 @@ def resolve_country(context: ToolContext, args: PlaceArgs) -> dict:
             "regions": found.regions}
 
 
-def resolve_period(context: ToolContext, args: PeriodArgs) -> dict:
-    period = read_period(args.text)
-    return period.to_dict() if period else {"year_from": None, "year_to": None, "reading": "not a period I know"}
-
-
 def search_issuer_knowledge(context: ToolContext, args: KnowledgeArgs) -> list[dict]:
     retriever = context.services["knowledge"]
     return [{k: hit[k] for k in ("id", "title", "text", "years", "places", "sources")}
@@ -175,7 +164,8 @@ def search_theme_knowledge(context: ToolContext, args: ThemeArgs) -> dict:
     expansions = [themes.expand(t) for t in args.themes]
     places = countries.find_places(args.country, args.year_from, args.year_to).countries if args.country else []
     ids = [e.theme_id for e in expansions if e.theme_id]
-    notes = themes.motifs(ids, places, args.year_from, args.year_to) if len(ids) == len(expansions) else []
+    notes = (themes.motifs(ids, places, args.year_from, args.year_to, alternatives=True)
+             if len(ids) == len(expansions) else [])
     return {"themes": [e.to_dict() for e in expansions],
             "reference_notes": [{k: n[k] for k in ("title", "places", "years", "denomination", "text", "sources",
                                                    "fits_place", "fits_years")} for n in notes],
@@ -223,10 +213,6 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
                  "abbreviations, names printed on money), with predecessors or successors for the given years.",
                  PlaceArgs, resolve_country, "country codes, names, status, years", title="Country finder",
                  group="Always on", user_configurable=False),
-        ToolSpec("resolve_period", "Turn the customer's words about time into years: 'around the 1990s', 'early "
-                 "60s', 'WWII', 'Soviet times', '19th century'.", PeriodArgs, resolve_period,
-                 "year range and how it was read", title="Period reader", group="Always on",
-                 user_configurable=False),
         ToolSpec("search_issuer_knowledge", "Our reference notes about issuers, banks and currencies (with "
                  "sources), multilingual: use it for an unclear issuer, bank name or words printed on the money.",
                  KnowledgeArgs, search_issuer_knowledge, "reference texts with sources",
@@ -277,9 +263,9 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
     return registry
 
 
-SEARCH_AGENT_TOOLS = ("resolve_country", "resolve_period", "search_issuer_knowledge", "resolve_currency",
+SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_currency",
                       "search_theme_knowledge", "search_catalog", "search_by_catalog_number", "ask_customer",
                       "finish_without_catalog", "convert_calendar_year")
 QA_TOOLS = ("get_identification", "compare_identifications", "search_issuer_knowledge", "resolve_currency",
-            "resolve_period", "convert_calendar_year")
+            "convert_calendar_year")
 Choice = Literal["on", "off"]

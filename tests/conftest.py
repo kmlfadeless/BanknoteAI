@@ -66,8 +66,9 @@ class ScriptedBrain:
             kwargs["criteria_update"] = CriteriaUpdate(**kwargs["criteria_update"])
         self.analyses.append(InputAnalysis(**kwargs))
 
-    def analyze(self, messages, phase, kind, items):
+    def analyze(self, messages, phase, kind, items, objective=None):
         self.last_items = items
+        self.last_known = objective  # what the analyzer was told we know (our own data)
         self.seen += [str(m.content) for m in messages] + [items]
         return self.analyses.popleft()
 

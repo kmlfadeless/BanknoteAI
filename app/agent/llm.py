@@ -22,7 +22,9 @@ HISTORY_FOR_ANALYSIS = 8  # last messages the analyzer sees
 
 
 class Brain(Protocol):
-    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str) -> InputAnalysis: ...
+    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
+                objective: dict | None = None) -> InputAnalysis:
+        """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked)."""
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str: ...
 
@@ -70,9 +72,13 @@ class LlmBrain:
     def _overview(self):
         return self._for("overview", CurrencyOverview)
 
-    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str) -> InputAnalysis:
-        system = SystemMessage(prompts.ANALYZE_SYSTEM.format(phase=phase, kind=kind or "not chosen yet",
-                                                             items=items or "none"))
+    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
+                objective: dict | None = None) -> InputAnalysis:
+        objective = objective or {}
+        system = SystemMessage(prompts.ANALYZE_SYSTEM.format(
+            phase=phase, kind=kind or "not chosen yet", items=items or "none",
+            objective=json.dumps({k: v for k, v in objective.items() if k != "asked"}, ensure_ascii=False),
+            asked=", ".join(objective.get("asked") or []) or "nothing"))
         return self._analyzer.invoke([system, *messages[-HISTORY_FOR_ANALYSIS:]])
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str:

@@ -8,7 +8,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from app import plugins
 from app.agent import prompts
 from app.agent.schemas import Identification
-from app.domain.period_text import read_period
 from app.plugins.calendar_years import CalendarArgs, convert
 from app.tools import build_registry
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec
@@ -48,7 +47,7 @@ def test_permissions_are_checked_again_at_execution():
     with pytest.raises(ToolRefused, match="phase"):
         registry.call("get_identification", {"number": 1}, context(phase="describe", facts={}))
     with pytest.raises(ToolRefused, match="invalid arguments"):
-        registry.call("resolve_period", {"text": None}, context())
+        registry.call("resolve_country", {"text": None}, context())
     assert registry.call("resolve_country", {"text": "a Soviet note"}, context())["countries"][0]["code"] == \
         "soviet_union"
 
@@ -72,16 +71,6 @@ def test_registration_is_checked_and_only_trusted_plugin_modules_load():
 def test_the_example_plugin_converts_calendar_years(args, years):
     result = build_registry().call("convert_calendar_year", args, context())
     assert (result["year_from"], result["year_to"]) == years
-
-
-@pytest.mark.parametrize("text, years", [
-    ("around 1990s", (1988, 2001)), ("early 60s", (1960, 1963)), ("late 1970s", (1976, 1979)),
-    ("1961-1970", (1961, 1970)), ("from 1961", (1961, None)), ("until 1996", (None, 1996)),
-    ("WWII", (1939, 1945)), ("19th century", (1801, 1900)), ("в 90-х", (1990, 1999)), ("Soviet times", (1922, 1991)),
-])
-def test_periods_are_read_locally(text, years):
-    period = read_period(text)
-    assert (period.year_from, period.year_to) == years
 
 
 # --- Settings ----------------------------------------------------------------------------------------------------

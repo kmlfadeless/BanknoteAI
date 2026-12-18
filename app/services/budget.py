@@ -56,10 +56,6 @@ class BudgetLimits:
         return BudgetLimits(catalog_search=0, catalog_metadata=0, catalog_details=0, catalog_figures=1,
                             model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0, seconds=30.0)
 
-    def with_extra_search(self) -> BudgetLimits:
-        """The explicit "search one more time" action: exactly one more lookup, nothing automatic."""
-        return BudgetLimits(**{**self.__dict__, "catalog_search": 1})
-
 
 _FAMILY_RESOURCE = {SEARCH: "catalog_search", METADATA: "catalog_metadata", DETAILS: "catalog_details",
                     FIGURES: "catalog_figures"}

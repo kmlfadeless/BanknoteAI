@@ -140,9 +140,12 @@ def test_banco_nacional_alone_gets_an_informative_question_before_any_request(ch
     assert session.count("/types") == 0
 
 
+# The analyzer reads where the item was bought, what is ruled out and what is the issuer (scripted here as the model
+# would read it); local code resolves those words to countries. Aliases, scripts and typos are resolved locally from
+# the customer's own words when the reading names no place.
 @pytest.mark.parametrize("words, update, countries, excluded", [
-    ("I bought it in Germany, but it is Austrian", {}, ["at"], []),
-    ("not Russian, probably Ukrainian", {}, ["ua"], ["ru"]),
+    ("I bought it in Germany, but it is Austrian", {"place": "Austrian", "bought_in": "Germany"}, ["at"], []),
+    ("not Russian, probably Ukrainian", {"place": "Ukrainian", "not_place": "Russian"}, ["ua"], ["ru"]),
     ("a Manchukuo note", {}, ["manchukuo"], []),
     ("a note with СССР on it", {}, ["soviet_union"], []),
     ("it says Національний банк України on it", {}, ["ua"], []),
