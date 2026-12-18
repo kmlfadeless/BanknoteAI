@@ -12,7 +12,7 @@ Two kinds of data, kept apart because of Numista's terms of use (docs/agent-grap
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
@@ -42,36 +42,26 @@ SearchModeName = Literal["identification", "thematic_search", "currency_overview
 
 class CriteriaUpdate(BaseModel):
     """New details from ONE customer message, as the LLM reads them. The place is kept in the customer's words:
-    countries are resolved by local code (app/agent/countries.py), not by the LLM."""
+    countries are resolved by local code (app/agent/countries.py), not by the LLM. The reading rules are in the
+    analyzer's prompt (app/agent/prompts.py), not repeated here: every word of this schema is sent with each call."""
 
-    place: str | None = Field(None, description="country or region exactly as the customer said it, e.g. "
-                                                "'Soviet or Russian', 'somewhere in Europe'")
-    denomination: str | None = Field(None, description='face value as written, e.g. "100"')
+    place: str | None = None
+    denomination: str | None = None
     currency: str | None = None
-    year_from: int | None = Field(None, description="an approximate period as a range, e.g. 'around 1980' -> 1975")
-    year_to: int | None = Field(None, description="e.g. 'around 1980' -> 1985; one exact year: the same as year_from")
-    era: Era | None = Field(None, description="current: the newest one, still issued today; old: old, years not known; "
-                                              "unknown: the customer does not know when it is from")
-    material: str | None = Field(None, description="coins: silver, bimetallic, ...; banknotes: paper, polymer")
+    year_from: int | None = None
+    year_to: int | None = None
+    era: Era | None = None
+    material: str | None = Field(None, description="silver, bimetallic, paper, polymer, ...")
     sides: list[SideDescription] = Field(default_factory=list)
-    other: list[str] = Field(default_factory=list, description="anything else: size, shape, security features, ...")
-    not_place: str | None = Field(None, description="a country the customer says it is NOT from, in their words "
-                                                    "('not Russian' -> 'Russian')")
-    bought_in: str | None = Field(None, description="where the customer got it, if they say so; NOT the issuer")
-    catalog_number: str | None = Field(None, description="a Pick or KM number the customer read or knows, "
-                                                         "e.g. 'P-222a'")
-    unknown_fields: list[FieldName] = Field(default_factory=list, description="fields the customer says they do "
-                                            "NOT know ('I don't know the year' -> ['period'])")
-    unrestricted_fields: list[FieldName] = Field(default_factory=list, description="fields the customer says do not "
-                                                 "matter ('any denomination' -> ['denomination'], 'worldwide' -> "
-                                                 "['country'])")
-    removed_features: list[str] = Field(default_factory=list, description="themes or features the customer "
-                                        "explicitly drops ('forget the cows' -> ['cow'])")
-    excluded_features: list[str] = Field(default_factory=list, description="themes that must NOT be shown "
-                                         "('trains but not electric trains' -> ['electric train'])")
-    answers_last_question: Literal["unknown", "unrestricted"] | None = Field(
-        None, description="the message answers OUR LAST QUESTION without naming the field: 'I don't know' -> "
-        "unknown; 'any', 'no preference', 'nothing specific' -> unrestricted")
+    other: list[str] = Field(default_factory=list, description="size, shape, security features, ...")
+    not_place: str | None = None
+    bought_in: str | None = None
+    catalog_number: str | None = Field(None, description="a Pick or KM number, e.g. 'P-222a'")
+    unknown_fields: list[FieldName] = Field(default_factory=list)
+    unrestricted_fields: list[FieldName] = Field(default_factory=list)
+    removed_features: list[str] = Field(default_factory=list)
+    excluded_features: list[str] = Field(default_factory=list)
+    answers_last_question: Literal["unknown", "unrestricted"] | None = None
 
 
 class SearchCriteria(BaseModel):
@@ -188,14 +178,42 @@ class InputAnalysis(BaseModel):
     """Structured reading of one customer message (one LLM call per turn)."""
 
     intent: TurnIntent
-    criteria_update: CriteriaUpdate | None = Field(None, description="new details from this message only")
-    selected_numbers: list[int] = Field(
-        default_factory=list, description="numbers of the items picked, rejected or asked about (as in the result list)"
-    )
-    refers_to_all: bool = Field(False, description="a question about all listed / chosen items, e.g. a comparison")
-    mentions_defect: bool = Field(False, description="asks about misprints, printing errors or other defects")
-    search_mode: SearchModeName | None = Field(None, description="ONLY when this message states what the customer "
-                                               "is trying to achieve; null for an answer or a detail")
+    criteria_update: CriteriaUpdate | None = None
+    selected_numbers: list[int] = Field(default_factory=list)
+    refers_to_all: bool = False
+    mentions_defect: bool = False
+    search_mode: SearchModeName | None = None
+
+
+class FirstDescription(BaseModel):
+    """The compact reading of a first description (no list on screen, no open question, nothing known yet): no
+    dialogue intents, result selection or comparison. The rules are in the prompt, not repeated here."""
+
+    intent: Literal["describe", "not_english", "off_topic"] = "describe"
+    search_mode: SearchModeName | None = None
+    place: str | None = None
+    not_place: str | None = None
+    bought_in: str | None = None
+    denomination: str | None = Field(None, description="face value as written, e.g. \"100\"")
+    currency: str | None = None
+    year_from: int | None = None
+    year_to: int | None = None
+    era: Era | None = None
+    material: str | None = None
+    catalog_number: str | None = None
+    sides: list[SideDescription] = Field(default_factory=list)
+    excluded_features: list[str] = Field(default_factory=list)
+    # Plain strings here (the names are in the prompt; an enum would be sent twice): checked in to_analysis.
+    unknown_fields: list[str] = Field(default_factory=list)
+    unrestricted_fields: list[str] = Field(default_factory=list)
+    mentions_defect: bool = False
+
+    def to_analysis(self) -> InputAnalysis:
+        details = self.model_dump(exclude={"intent", "search_mode", "mentions_defect"})
+        for name in ("unknown_fields", "unrestricted_fields"):
+            details[name] = [f for f in details[name] if f in get_args(FieldName)]
+        return InputAnalysis(intent=self.intent, search_mode=self.search_mode, mentions_defect=self.mentions_defect,
+                             criteria_update=CriteriaUpdate(**details))
 
 
 # --- The LLM's own identification (ours: generated without any Numista data) ------------------------------------
@@ -215,9 +233,9 @@ class Identification(BaseModel):
                              '"cent", "paise"; a smaller unit (kopeks) is never the main one (rubles)')
     unit_aliases: list[str] = Field(default_factory=list, max_length=4,
                                     description="other spellings of that same unit, e.g. ['kapeek', 'kapeyka']")
-    description: str = Field(description="one or two sentences about the item")
-    obverse: str | None = Field(None, description="what is on the front")
-    reverse: str | None = Field(None, description="what is on the back")
+    description: str = Field(description="one short sentence")
+    obverse: str | None = Field(None, description="what is on the front, a few words")
+    reverse: str | None = Field(None, description="what is on the back, a few words")
     # model: our LLM's own knowledge (a hypothesis); reference: our sourced reference notes (app/knowledge)
     source: Literal["model", "reference"] = "model"
 
@@ -257,8 +275,7 @@ class CurrencyOverview(BaseModel):
                                      "'Karbovantsiv']")
     year_from: int | None = Field(None, description="first year its banknotes or coins were issued")
     year_to: int | None = Field(None, description="last year they were issued; empty if still issued")
-    notes: list[NoteName] = Field(default_factory=list, description="every banknote or coin of this currency in "
-                                  "those years: each face value and each issue year, lowest value first")
+    notes: list[NoteName] = Field(default_factory=list, description="one per face value, lowest first, at most 12")
 
     def identifications(self) -> list[Identification]:
         """The notes as identifications, for the local comparison with catalog items."""

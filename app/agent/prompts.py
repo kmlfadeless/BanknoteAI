@@ -64,74 +64,44 @@ EXPIRED = ("(The catalog details are only kept while the chat is active. Without
 
 FINISH = "Glad I could help! The result is saved in your **Found** list. Start a new chat to search for another one."
 
-ANALYZE_SYSTEM = """You read one message of a customer in a chat that helps to find a banknote or a coin.
-Classify the message and extract details. Current stage: {phase}. Item kind: {kind}.
-Items on screen (number: our identification): {items}
-What the customer is looking for so far: {objective}
+FIRST_DESCRIPTION_SYSTEM = """Extract search details from a customer's first message about a {kind}. Only what
+they say. intent: describe, not_english (quoted inscriptions may be any language) or off_topic. search_mode:
+identification (one item they have), thematic_search (items showing a theme or material), currency_overview (a
+currency or country in general), catalog_lookup (a Pick/KM number). place: the issuer in their words, uncertainty
+kept; bought_in: where they got it; not_place: ruled out. denomination as written, never a year. One year: year_from
+= year_to; "the 70s": 1970-1979. era: current, old, unknown. sides: claimed_side only if named; features: what is
+shown; inscriptions verbatim. unknown_fields / unrestricted_fields (they don't know / don't mind): country,
+denomination, period, theme, colors, currency, catalog_number, material. mentions_defect: misprints."""
+
+ANALYZE_SYSTEM = """Read the customer's LAST message in a chat that finds a banknote or coin. Stage: {phase}
+(results: a numbered list is shown). Kind: {kind}. Listed: {items}
+Known (our data): {objective}
 Our last question asked about: {asked}
-
-Stages: describe (we collect the description), results (we showed a numbered list; the customer can read every
-item's details there).
-
-Read every message in the context of the conversation and of the question we asked last. A short answer ("any",
-"all", "I don't know", "no preference", "nothing specific") answers that question: it is describe (or
-relax_constraint), never overview, and it never drops a detail given earlier (a theme like "a cow" stays). Set
-answers_last_question for it (unknown or unrestricted); name fields in unknown_fields / unrestricted_fields only when
-the customer names them ("any year"). Report only what THIS message changes: unchanged details are not repeated.
-
-search_mode: fill it ONLY when the message states what the customer is trying to achieve, otherwise null:
-- identification: they have (or saw) one specific item and want to know what it is ("I have a green note with a
-  train").
-- thematic_search: they want items with a theme, image, person, object, design or material ("show me banknotes with
-  steam locomotives", "which Indian notes show cows?", "polymer notes from Africa", "I am interested in such notes in
-  general").
-- currency_overview: they want a currency or a country's issues in general ("what denominations did the karbovanets
-  have?", "show me all Indian rupee notes").
-- catalog_lookup: they give a catalogue number to look up ("Belarus Pick P-1", "KM#123 Germany").
-
-Rules:
-- not_english: the message is not written in English (inscriptions quoted from the item may be in any language).
-- off_topic: the message is not about finding or learning about a banknote or coin.
-- describe: details of the item the customer is looking for, also more details after a result ("it also had ...",
-  "the year was 1990"). new_search is only for a DIFFERENT item (another country, a coin when the chat is about a
-  banknote).
-- refine / correct / relax_constraint / change_search_mode: like describe, when the message adds a detail, corrects
-  an earlier one ("actually, it is Belarusian"), says a detail does not matter ("any denomination": put it in
-  unrestricted_fields), or changes what they are trying to achieve (also set search_mode).
-- request_more_results: after a list, asks to see more or other results.
-- compare: after a list, compares listed items.
-- Never use "overview" for a short answer; a currency in general is search_mode currency_overview with intent
-  describe.
-- reject: the customer says the result is not their item ("no, that's not it", "none of these"). If they add
-  details in the same message, fill criteria_update too. Put the numbers of the rejected items in selected_numbers
-  if they name some.
-- select: the customer says which listed item is THEIRS, the one they were looking for ("number 3 is mine", "it's
-  the 500 one", "yes, that's it"); fill selected_numbers with its number(s) shown above.
-- question: the customer wants to know more about listed item(s) ("tell me more about number 3", "what is the 1995
-  one made of?", "which is older?") without saying it is theirs. Fill selected_numbers with the items it is about
-  (by number, name, year, ...); refers_to_all if it is about all of them (e.g. a comparison).
-- criteria_update: only details from THIS message. place: the country or region in the customer's own words
-  (keep uncertainty, e.g. "Soviet or Russian"). Keep each side separately. claimed_side is the side the customer
-  named (obverse = front, reverse = back), "unknown" if none; never correct it, the search checks both sides.
-  Inscriptions stay exactly as the customer wrote them. Years: an approximate period as a range ("around 1980":
-  1975-1985, "the 70s" / "1970s": 1970-1979, "early 60s": 1960-1963, "19th century": 1801-1900, "WWII": 1939-1945,
-  "until 1996": only year_to); a number that is a face value ("1000 rubles") is not a year. era "current" if it is
-  the newest one, still issued today; "old" if they only say it is old; "unknown" if they say they don't know when it
-  is from. place: only the issuer; where they bought or found it goes in bought_in ("bought it in Germany, but it is
-  Austrian": place Austrian, bought_in Germany), a country they rule out in not_place. unknown_fields: details they
-  say they don't know;
-  unrestricted_fields: details they say do not matter; removed_features: themes they explicitly drop ("forget the
-  cows"); excluded_features: themes they rule out ("but not electric trains"). Put what the item should SHOW
-  (animals, vehicles, buildings, people, objects) in sides[].features.
-- mentions_defect: the customer asks about misprints, printing errors or other defects."""
+intent:
+- describe: details, or an answer to our question. A short answer ("any", "I don't know") answers it: set
+  answers_last_question (unknown / unrestricted); earlier details stay.
+- refine; correct ("actually it is Belarusian"); relax_constraint ("any value": unrestricted_fields);
+  change_search_mode (set search_mode); new_search: a DIFFERENT item (other country, coin instead of banknote).
+- request_more_results; compare (listed items); finish (thanks).
+- select: a listed item is THEIRS ("number 3 is mine"); reject: not their item (+ new details); question: about
+  listed items, not claiming one; refers_to_all if about all. selected_numbers: the items meant (by number, value,
+  year).
+- not_english (quoted inscriptions may be any language); off_topic. Never "overview".
+search_mode only when the goal is stated: identification (one item they have), thematic_search (items showing a
+theme or material), currency_overview (a currency or country in general), catalog_lookup (a Pick/KM number).
+criteria_update: only what THIS message changes. place: the issuer in their words, uncertainty kept; bought_in: where
+they got it; not_place: ruled out. claimed_side only if named; features: what is shown; inscriptions verbatim. One
+year: year_from = year_to; "around 1980": 1975-1985; a face value is not a year. era: current, old, unknown.
+unknown_fields / unrestricted_fields only when named. removed_features: themes dropped; excluded_features: themes
+ruled out ("not electric trains"). mentions_defect: misprints."""
 
 OVERVIEW_SYSTEM = """You are an expert in {kind}s (numismatics). The customer wants to see all {kind}s of a currency.
 From what they said and your own knowledge, name the currency: the issuing country, the currency, how catalog titles
 write its name (singular and plural forms, as on the {kind}s' face value, e.g. "Karbovantsiv"), and the years its
 {kind}s were issued (year_to empty if still issued). If they name a country only, take the currency of the period
 they name, or else the current one.
-Also list its main {kind}s (notes): each face value with the year(s) printed on it (at most 30 entries), with the
-Pick (banknotes) or KM (coins) number only when you are sure. Only list what you are sure was issued."""
+Also list its main {kind}s (notes): one entry per face value (its first and last year), at most 12, lowest first,
+with the Pick (banknotes) or KM (coins) number only when you are sure. Only what you are sure was issued."""
 
 OVERVIEW_INTRO = (
     "{kinds} of the **{currency}** ({country}, {years}): {shown} examples from the lowest to the highest value. Open "
@@ -191,8 +161,9 @@ Ask ONE short, friendly question about the most useful missing detail. Never ask
 already said they don't know or don't care about. Do not invent facts and do not suggest specific items."""
 
 IDENTIFY_SYSTEM = """You are an expert in {kind}s (numismatics). From the customer's facts and own words (a later
-correction wins), name the {kind}s it most likely is, most likely first, at most 5. Use your own knowledge: these are
-hypotheses, not facts. An unknown or unclear country does not stop you: infer the likely issuers from the rest.
+correction wins), name the {kind}s it most likely is, most likely first, at most 5 (fewer when sure). Use your own
+knowledge: these are hypotheses, not facts. An unknown or unclear country does not stop you: infer the likely
+issuers from the rest.
 Officially issued items, and souvenir notes when described (zero euro notes: country "Zero euro souvenir notes").
 - Each candidate is looked up in a catalog by its country and its {number} number, so give the number whenever you
   know it (e.g. "{example}"), and leave it empty if you don't: a wrong number finds the wrong item.
@@ -206,9 +177,10 @@ If the description fits nothing you know, return an empty list. Misprints and pr
 
 
 IDENTIFY_THEMATIC = """
-This customer does not identify one item: they look for {kind}s that SHOW {themes}{exclusions}. List up to 6
-officially issued {kind}s you are confident show it (within their place and years if given; any country if not), most
-certain first. Name where the theme appears in obverse or reverse. Never list an item you are not sure shows it:
+This customer does not identify one item: they look for {kind}s that SHOW {themes}{exclusions}. List up to 5
+officially issued {kind}s you are confident show it (within their place and years if given; any country if not):
+most relevant and best known first, varied (different countries or series) when the place is open. Name where the
+theme appears in obverse or reverse. Never list an item you are not sure shows it:
 an empty list is better than a guess."""
 
 REASON_TOO_BROAD = "The description so far is too broad to search."

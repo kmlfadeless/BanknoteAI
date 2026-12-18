@@ -61,6 +61,11 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
         (selection.presented if show else selection.considered).append(r)
         if show:
             links[r.item_id] = linked
+    if mode == SearchMode.THEMATIC_SEARCH:
+        # Evidence decided what may be shown; among those, the hypothesis model's order (relevance, notability,
+        # variety) decides which examples come first, before the cap. Items no hypothesis named come after them.
+        # Never the face value: it says nothing about relevance here.
+        selection.presented.sort(key=lambda r: links[r.item_id] if links.get(r.item_id) is not None else float("inf"))
     cap = THEMATIC_MAX if mode == SearchMode.THEMATIC_SEARCH else limit
     selection.considered += selection.presented[cap:]
     selection.presented = selection.presented[:cap]
