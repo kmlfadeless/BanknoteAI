@@ -100,5 +100,8 @@ Runs are traced in LangSmith when `LANGSMITH_TRACING` is on: one thread per chat
     all), the pictures and the QA agent are fakes, and tracing is off.
   - `tests/live/budget.py` holds a hard cumulative budget: 50 real requests over all runs. It is checked before
     every request and counted in `.live-llm-budget.json` (git-ignored: counts and tokens per stage only).
-    Automatic retries are off (`max_retries=0`).
+    Automatic retries are off (`max_retries=0`). Every update holds a lock file (exclusive creation, so
+    concurrent runs wait) and replaces the file atomically. An unreadable or invalid counter, or a lock held too
+    long, stops every request (fail closed); only a missing file starts at zero. `tests/test_live_budget.py`
+    checks this offline on a temporary file.
   - The tests assert structured results (criteria, objective, hypotheses, request counts), not wording.
