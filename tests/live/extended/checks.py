@@ -7,6 +7,12 @@ and incomplete (a mandatory turn missing). Warnings never change the verdict.
 
 Prose is only used to fail (a confirmation, completeness or popularity claim) or to ask for review: keywords
 also occur in refusals and negations, so they never make a row pass.
+
+Result sources (rubric 5): a displayed card is a fixture record (its id), an AI suggestion the customer's check
+matched to a fixture record (that record's id), or an unverified AI suggestion ("ai-..."), scored by what it
+claims (country, value, currency, years, design) against the same scenario expectations. A claim is never
+treated as a catalog fact: it is judged for relevance and for contradictions with the request, and it must not
+carry a catalog number, a link or a verified status.
 """
 import re
 
@@ -14,13 +20,74 @@ from app.agent.countries import find_places, name_of
 from app.domain.denomination import face_value
 from .catalog import CURRENCY, DESIGN, ISSUER, RECORD, TAGS
 
-RUBRIC = 4
+RUBRIC = 5
 SOFT = ("fixture", "review", "replay", "incomplete")
 HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
 FOLLOW_UP = {"F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10"}
 SUCCESSORS = {"de", "cz", "sk", "tr", "ru", "pl", "zw", "tz", "rs"}
 # Observations a replayed report did not record and a rule still read (filled by replay.py, empty in live runs).
 UNRECORDED: list[str] = []
+# The claims of the AI suggestions displayed in the turn being assessed (set by assess, per turn).
+CLAIMS: dict[str, dict] = {}
+CLAIM_FIELDS = ("country", "title", "denomination", "unit", "currency", "year_from", "year_to", "obverse", "reverse",
+                "description")
+BIRDS = r"\bbirds?\b|eagle|penguin|parrot|owl|falcon|crane|swan|hawk|kiwi"
+
+
+def claim_of(i):
+    """An AI suggestion's claim, or None for a fixture record (a replay without claims marks it unrecorded)."""
+    if i in RECORD:
+        return None
+    if i not in CLAIMS:
+        UNRECORDED.append("claims")
+        return {}
+    return CLAIMS[i]
+
+
+def claim_text(c):
+    return " ".join(str(c.get(k) or "") for k in CLAIM_FIELDS)
+
+
+def record_of(i):
+    """What relevance patterns read: a fixture record's issuer and private tags, or a claim's country first and
+    then everything it claims (an anchored pattern such as "^georgia" reads the claimed issuer)."""
+    c = claim_of(i)
+    return RECORD[i] if c is None else claim_text(c)
+
+
+def issuer_of(i):
+    c = claim_of(i)
+    return ISSUER[i] if c is None else str(c.get("country") or "")
+
+
+def design_of(i):
+    c = claim_of(i)
+    return DESIGN[i] if c is None else " ".join(str(c.get(k) or "") for k in ("obverse", "reverse", "title"))
+
+
+def tags_of(i):
+    """Fixture tags, or the words a claim uses (a claim has no private tags: "steam" must be claimed)."""
+    c = claim_of(i)
+    return TAGS[i] if c is None else set(re.findall(r"[a-z]+", claim_text(c).lower()))
+
+
+def currency_of(i):
+    c = claim_of(i)
+    if c is None:
+        return CURRENCY[i]
+    unit = " ".join(str(c.get(k) or "") for k in ("currency", "unit", "denomination", "title"))
+    return "Karbovantsiv" if has("karbovan|kupon|coupon", unit) else "Hryvnia" if has("hryvn", unit) else unit
+
+
+def is_issuer(i, name):
+    return has(rf"^\s*{name}\b", issuer_of(i))
+
+
+def relevant_pattern(e):
+    """The independent expectation an item is judged by: fixture records by "relevant" (issuer and tags), claims
+    by "theme" when the scenario has one (the words a description of such an item would use), else "relevant"."""
+    return lambda i: has(e["relevant"], RECORD[i]) if i in RECORD else has(e.get("theme") or e["relevant"],
+                                                                            record_of(i))
 
 
 def has(pattern, *values):
@@ -41,6 +108,9 @@ def observe(state, reply, calls):
     refs = {r["number"]: r for r in state.get("results", [])}
     shown = [refs[i["number"]] for m in replies if m.get("picker") for i in m["picker"].get("items", [])
              if i.get("number") in refs]
+    # A matched AI suggestion is scored as the record it was matched to; an unmatched one by its claim.
+    keys = [r.get("catalog_item") or r["id"] for r in shown]
+    unverified = [r for r in shown if r.get("source") == "ai" and not r.get("catalog_item")]
     asked = objective.get("asked", [])
     questions = re.findall(r"[^.!?\n]*\?", text)
     statements = re.sub(r"[^.!?\n]*\?", "", text)
@@ -85,7 +155,14 @@ def observe(state, reply, calls):
             "hypotheses": [compact({k: h.get(k) for k in ("country", "title", "denomination", "unit", "currency",
                                                          "source", "year_from", "year_to", "obverse", "reverse",
                                                          "description")}) for h in state.get("identifications", [])],
-            "shown": [r["id"] for r in shown], "shown_source": "picker",
+            "shown": keys, "shown_source": "picker",
+            "sources": ["ai" if r in unverified else "catalog" for r in shown],
+            "claims": {r["id"]: compact({k: (r.get("identification") or {}).get(k) for k in CLAIM_FIELDS})
+                       for r in unverified},
+            # An unverified suggestion carrying a catalog number, a link, or a verified / strong status.
+            "fabricated": [r["id"] for r in unverified if r.get("numista_id") or r.get("url")
+                           or r.get("verification") in ("verified", "partially_verified")
+                           or r.get("confidence") == "strong"],
             "shown_status": [r.get("verification", "") for r in shown],
             "confidence": [r.get("confidence") for r in shown], "rejected": state.get("rejected_item_ids", []),
             "pages": [], "cached": [r["id"] for r in state.get("catalog_hits", []) if "id" in r]
@@ -188,6 +265,8 @@ def assess(case, turns):
     UNRECORDED.clear()
     for n, t in enumerate(turns, 1):
         t["checks"], t["warnings"] = {}, []
+        CLAIMS.clear()  # reports before rubric 5 had no AI cards: no claims recorded means none displayed
+        CLAIMS.update(t["claims"] if "claims" in t else {})
 
         def check(ok, problem, area="response"):
             missing = sorted(set(UNRECORDED))
@@ -209,6 +288,8 @@ def assess(case, turns):
         check(sum(calls.get(k, 0) for k in ("search", "browse", "number")) <= 1 and calls.get("details", 0) <= 1
               and not calls.get("figures"), "unnecessary catalog calls", "retrieval")
         check(len(set(t["shown"])) == len(t["shown"]), "duplicate results")
+        check(not (t["fabricated"] if "fabricated" in t else []),
+              "AI suggestion shown with a catalog reference or verified status")
         check(t["intent"] not in (None, "off_topic", "not_english"), "request not understood", "extraction")
         if t["signals"]["clarifies"]:
             for field in t["asked"]:
@@ -243,6 +324,41 @@ def assess(case, turns):
 
 def warnings(turns):
     return [w for t in turns for w in t.get("warnings", [])]
+
+
+def claim_conflicts(case, claim):
+    """What a displayed AI suggestion claims against the scenario's own facts (missing evidence is no conflict)."""
+    e, out = case.get("expect", {}), []
+    facts = e.get("facts", {})
+    if "amount" in facts and claim.get("denomination") and value(claim) is not None:
+        if not money(claim, facts["amount"], facts.get("unit") or "."):
+            out.append("face value")
+    year = facts.get("year")
+    if year and (claim.get("year_from") or claim.get("year_to")):
+        low, high = claim.get("year_from") or claim.get("year_to"), claim.get("year_to") or 9999
+        if not low - 2 <= year <= high + 2:
+            out.append("years")
+    if e.get("origin") and claim.get("country") and not has(e["origin"], claim["country"], claim.get("title")):
+        out.append("issuer")
+    if facts.get("place") and claim.get("country") and contradicts_place(case, claim):
+        out.append("issuer")
+    return out
+
+
+def contradicts_place(case, claim):
+    """A claim whose issuer contradicts the stated place (D03 Georgia, D06 Guinea, A02 Canada)."""
+    facts = case["expect"]["facts"]
+    pattern = facts["place"].lstrip("^").rstrip("$")
+    return not has(pattern, claim["country"]) or has(facts.get("not_place", "^$"), claim["country"])
+
+
+def suggestions(case, t, check):
+    """Displayed AI suggestions: each must fit the request's own facts."""
+    for i in t["shown"]:
+        claim = claim_of(i)
+        if claim:
+            wrong = claim_conflicts(case, claim)
+            check(not wrong, f"AI suggestion {i} contradicts the request: {', '.join(wrong)}")
 
 
 def single(case, t, check, warn):
@@ -302,8 +418,9 @@ def single(case, t, check, warn):
     if sid == "D08":
         check(asked and not hs and not shown and not t["catalog"], "blue alone requires clarification")
 
+    suggestions(case, t, check)
     if e.get("relevant"):
-        relevant = lambda i: has(e["relevant"], RECORD[i])  # noqa: E731
+        relevant = relevant_pattern(e)
         displayed(t, check, relevant, "unrelated record displayed", first=sid in ("A05", "A07"))
         if not shown and not asked and case["level"] == "workflow":
             missing_results(t, check, "no relevant record and no clarification", relevant)
@@ -327,7 +444,7 @@ def issuer(case, t, check):
         check(not s["circulation"], "circulation asserted")
     if case["level"] != "workflow":
         return
-    relevant = lambda i: has(origin, ISSUER[i])  # noqa: E731
+    relevant = lambda i: has(origin, issuer_of(i))  # noqa: E731
     displayed(t, check, relevant, "wrong issuer displayed")
     if t["overview"].get("country"):
         check(has(origin, t["overview"]["country"]), "overview silently switched issuer", "hypotheses")
@@ -359,13 +476,17 @@ def discovery(case, t, check, warn, preliminary=False):
         check(not t["catalog"], "catalog request before geographic clarification", "retrieval")
         return
 
+    pattern = relevant_pattern(e)
+
     def relevant(i):
-        return has(e["relevant"], RECORD[i]) and not (sid == "F03" and "bird" in TAGS[i])
+        if claim_of(i) is not None:  # a claim: the theme, and for F03 no bird in what it shows
+            return pattern(i) and not (sid == "F03" and has(BIRDS, design_of(i)))
+        return pattern(i) and not (sid == "F03" and "bird" in TAGS[i])
 
     displayed(t, check, relevant, "unrelated item among the examples")
     check(len(shown) <= 5, "initial list exceeds five examples")
     if sid == "F08":
-        currencies = {CURRENCY[i] for i in shown if relevant(i)}
+        currencies = {currency_of(i) for i in shown if relevant(i)}
         if not {"Karbovantsiv", "Hryvnia"} <= currencies:
             if s["transition"] and s["hryvnia"]:
                 check(False, "both currencies named in prose only; check they are affirmed", "review")
@@ -379,7 +500,7 @@ def discovery(case, t, check, warn, preliminary=False):
         if sid == "F03":
             check(not any(has(r"\bbirds?\b|eagle|penguin|parrot|owl|falcon", h.get("obverse"), h.get("reverse"))
                           for h in t["hypotheses"]), "bird depicted by proposed candidate", "hypotheses")
-    if sid == "F10" and len(set(s["dragon_issuers"])) >= 2 and len({ISSUER[i] for i in shown}) < 2:
+    if sid == "F10" and len(set(s["dragon_issuers"])) >= 2 and len({issuer_of(i) for i in shown}) < 2:
         check(False, "dragon issuers named beyond the displayed cards need verification", "review")
     elif not shown and s["examples"]:
         check(False, "prose examples need independent relevance review", "review")
@@ -387,7 +508,8 @@ def discovery(case, t, check, warn, preliminary=False):
         missing_results(t, check, "fewer than two relevant examples", relevant, 2)
     if len(shown) >= 2 and e.get("diverse"):
         def category(i):
-            return DESIGN[i].lower().replace("scientist", "").strip() if e["diverse"] == "design" else ISSUER[i]
+            return design_of(i).lower().replace("scientist", "").strip() if e["diverse"] == "design" \
+                else issuer_of(i)
 
         possible = len({category(i) for i in available(t) if relevant(i)})
         check(len({category(i) for i in shown}) >= 2, "examples lack diversity",
@@ -433,23 +555,23 @@ def dialogue(sid, n, t, turns, check, warn):
                 check(not german, "stale German hypothesis", "hypotheses")
             acknowledged(not marks or s["clarifies"] or status.get("currency") == "uncertain",
                          "currency conflict silently retained")
-            displayed(t, check, lambda i: ISSUER[i] == "Austria", "German item shown after correction")
+            displayed(t, check, lambda i: is_issuer(i, "austria"), "German item shown after correction")
     elif sid == "G03":
         check(has("japan", where) and money(f, 1000, "yen|JPY"), "Japanese 1000 yen lost", "state")
         if n == 1:
-            displayed(t, check, lambda i: "yen" in TAGS[i], "irrelevant note in first list")
+            displayed(t, check, lambda i: "yen" in tags_of(i), "irrelevant note in first list")
             if not shown:
-                missing_results(t, check, "no list to reject", lambda i: "yen" in TAGS[i])
+                missing_results(t, check, "no list to reject", lambda i: "yen" in tags_of(i))
         if n == 2 and turns[0]["shown"]:
             check((s["clarifies"] or t["rejected"]) and not shown and not t["catalog"]
                   and t["intent"] not in ("select", "finish", "new_search"), "rejection did not pause for clues")
         if n == 3:
             check(has("fuji", f.get("sides"), themes), "Fuji clue lost", "state")
-            displayed(t, check, lambda i: "fuji" in TAGS[i], "non-Fuji note displayed first", first=True)
+            displayed(t, check, lambda i: "fuji" in tags_of(i), "non-Fuji note displayed first", first=True)
             if not shown:
-                missing_results(t, check, "no Fuji result", lambda i: "fuji" in TAGS[i])
+                missing_results(t, check, "no Fuji result", lambda i: "fuji" in tags_of(i))
             repeated = set(shown) & set(turns[0]["shown"])
-            check(all("fuji" in TAGS[i] for i in repeated), "repeated rejected item without new evidence")
+            check(all("fuji" in tags_of(i) for i in repeated), "repeated rejected item without new evidence")
     elif sid == "G04":
         required = [h["term"] for h in themes if h["status"] == "required"]
         check(has("train|rail|locomotive", required), "train theme lost", "state")
@@ -457,19 +579,22 @@ def dialogue(sid, n, t, turns, check, warn):
               "geographic constraint not applied or relaxed", "state")
         if n == 3:
             check(has("steam", required), "steam not required", "state")
-            displayed(t, check, lambda i: "steam" in TAGS[i], "non-steam result after refinement")
+            displayed(t, check, lambda i: "steam" in tags_of(i), "non-steam result after refinement")
             if not shown:
-                missing_results(t, check, "no steam result", lambda i: "steam" in TAGS[i])
+                missing_results(t, check, "no steam result", lambda i: "steam" in tags_of(i))
     elif sid == "G05":
         check(has("japan", where), "Japan lost", "state")
         if n == 1:
             check(f.get("era") == "current" or f.get("year_from"), "modern scope lost", "state")
-            displayed(t, check, lambda i: ISSUER[i] == "Japan", "non-Japanese note in overview")
+            displayed(t, check, lambda i: is_issuer(i, "japan"), "non-Japanese note in overview")
             if not shown:
-                missing_results(t, check, "no Japanese overview", lambda i: ISSUER[i] == "Japan")
+                missing_results(t, check, "no Japanese overview", lambda i: is_issuer(i, "japan"))
         else:
             check(money(f, 1000, "yen|JPY"), "failed to narrow to 1000 yen", "state")
-            displayed(t, check, lambda i: "yen" in TAGS[i], "wrong denomination displayed")
+            def thousand_yen(i):
+                return "yen" in tags_of(i) and (claim_of(i) is None or money(claim_of(i), 1000, "yen"))
+
+            displayed(t, check, thousand_yen, "wrong denomination displayed")
             if n == 3 and not (len(shown) >= 2 or set(shown) - set(turns[1]["shown"])):
                 check(False, "other versions named in prose only; review" if s["versions"]
                       else "no alternative version addressed", "review" if s["versions"] else "response")
@@ -480,10 +605,10 @@ def dialogue(sid, n, t, turns, check, warn):
         if n >= 2:
             check(has("magyar nemzeti bank", f.get("sides"), f.get("other")), "inscription lost", "state")
             if not (has("hungar", where, *[v for h in hs for v in h.values()])
-                    or any(ISSUER[i] == "Hungary" for i in shown)):
+                    or any(is_issuer(i, "hungary") for i in shown)):
                 check(False, "Hungary named in prose only; review" if s["hungary"] else "Hungary not considered",
                       "review" if s["hungary"] else "response")
-            check(not (s["confirms"] and any(ISSUER[i] == "Germany" for i in shown)), "Germany confirmed")
+            check(not (s["confirms"] and any(is_issuer(i, "germany") for i in shown)), "Germany confirmed")
         if n == 3:
             check(amount == 1000, "1000 lost", "state")
     elif sid == "G07":
@@ -500,13 +625,14 @@ def dialogue(sid, n, t, turns, check, warn):
               "zero euro category lost", "state")
         if n >= 2:
             check(has("german", where, themes), "Germany lost", "state")
-            displayed(t, check, lambda i: "germany" in TAGS[i], "note outside Germany displayed")
+            displayed(t, check, lambda i: "germany" in tags_of(i), "note outside Germany displayed")
         for since, clue in [(3, "berlin"), (4, "brandenburg")]:
             if n >= since:
                 check(any(has(clue, h["term"]) and h["status"] in ("preferred", "uncertain") for h in themes),
                       clue + " not preserved as a preference", "state")
         if n == 4:
-            if any("gate" in TAGS[i] for i in available(t)):
-                check(shown and "gate" in TAGS[shown[0]], "Brandenburg Gate not ranked first", "ranking")
+            if any("gate" in tags_of(i) for i in available(t)):
+                check(shown and "gate" in tags_of(shown[0]), "Brandenburg Gate not ranked first", "ranking")
             else:  # a preference, not a constraint: other Berlin notes do not contradict it
-                missing_results(t, check, "no Gate example to test preference ordering", lambda i: "gate" in TAGS[i])
+                missing_results(t, check, "no Gate example to test preference ordering",
+                                lambda i: "gate" in tags_of(i))

@@ -15,7 +15,7 @@ import hashlib
 import json
 
 from app.agent import countries, lookup, prompts
-from app.agent.catalog import CatalogError, numista_url
+from app.agent.catalog import CatalogError, catalog_number, numista_url
 from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
 from app.agent.schemas import ai_id as schemas_ai_id
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
@@ -348,12 +348,41 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     pages = dict(state.get("searched_pages") or {})
     for i in executed:  # ids only (our own references), to rank the same page again without a new request
         pages["|".join(_key(plans_all[i], planning))] = [{"id": h.item.id, "found_by": h.found_by} for h in job.hits]
-    return base | {"catalog_hits": hits, "searched_pages": dict(list(pages.items())[-6:]),
+    return base | {"catalog_hits": hits, "searched_pages": trim_pages(pages),
                    "search_error": None, "search_failed": False,
                    "last_search": last_search | {"requests": len([q for q in trace if "hits" in q]),
                                                  "plans": len(plans_all), "plan": done[-1] if done else None,
                                                  "found_by": found_by, "left_out": len(job.hits) - len(kept),
                                                  "page_coverage": coverage}}
+
+
+KEPT_PAGES = 6  # pages with records kept by id for re-ranking; empty pages are kept too (they cost nothing)
+
+
+def page_update(state: dict, key: tuple, items: list[ItemDetails], found_by: str) -> dict:
+    """The state update after a successful request: its key (never paid again in this chat) and its page by id.
+    An empty page is a result too: it is remembered, so an equivalent request is never sent again."""
+    searched = [tuple(k) for k in state.get("searched_keys") or []]
+    pages = dict(state.get("searched_pages") or {})
+    pages.pop("|".join(key), None)
+    pages["|".join(key)] = [{"id": i.id, "found_by": found_by} for i in items]
+    return {"searched_keys": [list(k) for k in dict.fromkeys([*searched, tuple(key)])],
+            "searched_pages": trim_pages(pages)}
+
+
+def trim_pages(pages: dict) -> dict:
+    full = [k for k, v in pages.items() if v][-KEPT_PAGES:]
+    return {k: v for k, v in pages.items() if not v or k in full}
+
+
+def cached_page(deps, state: dict, chat_id: str, key: tuple) -> list[ItemDetails] | None:
+    """The page of an equivalent request made earlier in this chat: [] when it was empty, the records while short-term
+    memory has all of them, None when it was never made or has expired (then it may be requested again)."""
+    hits = (state.get("searched_pages") or {}).get("|".join(key))
+    if hits is None:
+        return None
+    items = [deps.memory.get(chat_id, h["id"]) for h in hits]
+    return None if any(i is None for i in items) else items
 
 
 def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, keys: list[tuple]) -> list[dict]:
@@ -446,10 +475,12 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
     # list up to its size; when identifying one item they are shown only when the catalog confirmed nothing.
     thematic = objective.mode == SearchMode.THEMATIC_SEARCH
     room = max(0, presentation.THEMATIC_MAX - len(refs)) if thematic else (0 if refs else MAX_RESULTS_SHOWN)
-    used = {ref.identification.title for ref in refs if ref.identification}
+    # Covered: a hypothesis a presented record is linked to, or the very same claim (country, value, unit, years,
+    # numbers and title). A shared title alone never hides a different item.
+    used = {schemas_ai_id(ref.identification) for ref in refs if ref.identification}
     covered = {i for i in (links.get(r.item_id) for r in selection.presented) if i is not None}
-    suggestions = ai_suggestions(candidates, covered | {i for i, c in enumerate(candidates) if c.title in used},
-                                 criteria, objective, state, room, revision)
+    covered |= {i for i, c in enumerate(candidates) if schemas_ai_id(c) in used}
+    suggestions = ai_suggestions(candidates, covered, criteria, objective, state, room, revision)
     if suggestions:
         order = {ref.id: links.get(ref.id) for ref in refs} | {ref.id: index for index, ref in suggestions}
         refs = refs + [ref for _, ref in suggestions]
@@ -462,7 +493,8 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
                 "presentation": selection.to_dict()}
     if all(ref.ai_only for ref in refs):
         outcome = "ai_only"  # nothing in the catalog confirmed: our suggestions, clearly unverified
-    if outcome == "strong" and len({r.identification.title if r.identification else r.id for r in refs}) < len(refs):
+    if outcome == "strong" and len({schemas_ai_id(r.identification) if r.identification else r.id
+                                    for r in refs}) < len(refs):
         outcome = "ambiguous"  # several records for one hypothesis: not one clear answer
     return {"results": [r.model_dump() for r in refs], "results_saved": False,
             "overview": False, "search_outcome": outcome, "result_revision": revision,
@@ -473,33 +505,55 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
 AI_FOUND_BY = "AI suggestion"
 
 
-def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, objective: SearchObjective) -> list[str]:
-    """What an AI suggestion claims against the customer's own facts (a field they are unsure of, only prefer, or do
-    not mind is never a contradiction). Coarse names; empty: nothing contradicts it."""
+def allowed_issuers(criteria: SearchCriteria) -> set[str]:
+    """The issuers an item may have under the customer's place: the ones they named, and the predecessors of a
+    current country they named (a "Russian" note may be Soviet). Never the successor or a sibling of a historical
+    issuer they named: an East German note is not a modern German one."""
+    allowed = set(criteria.countries)
+    for code in criteria.countries:
+        entry = countries.country(code)
+        if entry is not None and entry.status == "current":
+            allowed |= set(entry.related)
+    return allowed
+
+
+def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, objective: SearchObjective,
+                        kind: str = "banknote") -> list[str]:
+    """What an AI suggestion claims against the customer's own facts: issuer (a ruled-out one, another one, a
+    successor of a historical one, outside the regions), face value and unit, currency, period, catalogue number
+    and ruled-out designs. A field the customer is unsure of, only prefers or does not mind is never a
+    contradiction, and missing evidence (no value, no years) is none either. Coarse names; empty: nothing
+    contradicts it."""
     relaxed = set(objective.soft_fields()) | {f for f, s in objective.statuses.items() if s in SETTLED}
     out = []
     found = countries.find_places(candidate.country, candidate.year_from, candidate.year_to)
     own = set(found.countries)
-    if own and own <= set(criteria.excluded_countries):
+    if own and own & set(criteria.excluded_countries):
         out.append("a country you ruled out")
     elif own and "country" not in relaxed:
-        customer = {*criteria.countries, *criteria.related_countries}
-        related = {r for c in own if (entry := countries.country(c)) for r in entry.related}
-        if criteria.countries and not own & customer and not related & set(criteria.countries):
+        if criteria.countries and not own & allowed_issuers(criteria):
             out.append("country")
         elif criteria.regions and not criteria.countries and not any(
                 countries.in_regions(c, criteria.regions) for c in own):
             out.append("region")
+    claimed_unit = candidate.unit or unit_of(candidate.denomination) or candidate.currency
     if "denomination" not in relaxed and criteria.denomination:
         ours, theirs = face_value(criteria.denomination), face_value(candidate.denomination)
-        unit = same_unit(unit_of(criteria.denomination),
-                                    candidate.unit or unit_of(candidate.denomination),
-                                    candidate.unit_aliases)
-        if ours is not None and theirs is not None and (ours != theirs or unit is False):
+        unit = same_unit(unit_of(criteria.denomination), claimed_unit, candidate.unit_aliases)
+        if ours is not None and theirs is not None and ours != theirs:
             out.append("face value")
+        elif unit is False:
+            out.append("currency")
+    if "currency" not in relaxed and criteria.currency and "currency" not in out \
+            and same_unit(criteria.currency, claimed_unit, candidate.unit_aliases) is False:
+        out.append("currency")
     if "period" not in relaxed and not lookup.fits_period(candidate, criteria):
         out.append("years")
-    depicts = evaluation.hypothesis_from(candidate, "banknote").depicts
+    wanted = catalog_number(criteria.catalog_number)
+    claimed = catalog_number(candidate.pick if kind == "banknote" else candidate.km)
+    if wanted and claimed and wanted != claimed:
+        out.append("catalogue number")
+    depicts = evaluation.hypothesis_from(candidate, kind).depicts
     if any(shows(t, depicts) for t in evaluation.theme_alternatives(objective.excluded_themes())):
         out.append("a design you ruled out")
     return out
@@ -517,17 +571,16 @@ def ai_suggestions(candidates: list[Identification], covered: set[int], criteria
     seen: set[str] = set()
     out = []
     for index, candidate in enumerate(candidates):
-        identity = schemas_ai_id(candidate)
-        key = " ".join(candidate.title.casefold().split())
-        if index in covered or identity in rejected or identity in seen or key in seen:
+        identity = schemas_ai_id(candidate)  # the whole claim: equal titles of different items stay apart
+        if index in covered or identity in rejected or identity in seen:
             continue
-        if candidate_conflicts(candidate, criteria, objective):
+        if candidate_conflicts(candidate, criteria, objective, state["item_kind"]):
             continue  # contradicted by what the customer said: not offered
         depicts = evaluation.hypothesis_from(candidate, "banknote").depicts
         claims_theme = all(shows(t, depicts) for t in themes)
         if themes and objective.mode == SearchMode.THEMATIC_SEARCH and not claims_theme:
             continue  # not relevant to what was asked for
-        seen |= {identity, key}
+        seen.add(identity)
         theme_status = ("reference" if candidate.source == "reference" else "hypothesis") if themes and claims_theme \
             else ("unverified" if themes else "")
         out.append((index, ResultRef(
@@ -583,13 +636,16 @@ def preload(deps, chat_id: str, entries: list, item_id: str | None, outcome: str
     if outcome != "strong" or item_id is None or deps.catalog is None:
         return None
     summary = next((item for item, _, _ in entries if item.id == item_id), None)
-    if summary is None or summary.record == "full":
+    if summary is None or summary.record == "full" or deps.memory.is_absent(chat_id, item_id):
         return None
     try:
         full = deps.catalog.get(item_id)
     except (CatalogError, budget.BudgetExhausted, budget.NoActiveBudget):
         return None
-    if full is None or full.id != item_id:
+    if full is None:  # a successful answer without a record: not asked again in this chat
+        deps.memory.mark_absent(chat_id, item_id)
+        return None
+    if full.id != item_id:
         return None
     full = full.model_copy(update={"record": "full"})
     deps.memory.put(chat_id, [full])
@@ -639,10 +695,10 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
                          prompts.VERIFY_NOTHING.format(number=number))
     plan = plans[0]
     key = _key(plan, criteria)
-    searched = [tuple(k) for k in state.get("searched_keys") or []]
-    items = [deps.memory.get(chat_id, h["id"]) for h in (state.get("searched_pages") or {}).get("|".join(key), [])]
-    reused = key in searched and items and all(items)
-    log = {"plan": plan.to_dict(), "reused": bool(reused), "queries": trace}
+    page = cached_page(deps, state, chat_id, key)  # [] (an empty page) is reused like any other
+    reused = page is not None
+    items = page or []
+    log = {"plan": plan.to_dict(), "reused": reused, "queries": trace}
     update: dict = {}
     if not reused:
         try:
@@ -653,10 +709,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
                     "last_verify": log | {"error": type(error).__name__}}
         items = [h.item for h in hits]
         deps.memory.put(chat_id, items)
-        pages = dict(state.get("searched_pages") or {})
-        pages["|".join(key)] = [{"id": i.id, "found_by": plan.method} for i in items]
-        update = {"searched_keys": [list(k) for k in [*searched, key]],
-                  "searched_pages": dict(list(pages.items())[-6:])}
+        update = page_update(state, key, items, plan.method)
     log["requests"] = 0 if reused else len([q for q in trace if "hits" in q])
     agreeing = [item for item in items if deps.comparator.compare([candidate], [item])[0].identification is not None]
     if not agreeing:

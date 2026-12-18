@@ -317,3 +317,161 @@ def test_a_stated_category_and_a_preferred_theme_count_as_evidence_only_when_the
     [liked], _ = evaluation.evaluate([(_item("10 Rupees", reverse="a tiger"), None, 0)], SearchCriteria(), [],
                                      "banknote", preferred_themes=["tiger"])
     assert Code.PREFERENCE_MATCH in liked.evidence
+
+
+# --- Regressions: validation of suggestions against the customer's facts ------------------------------------------
+IDENTIFY = SearchObjective(mode=SearchMode.IDENTIFICATION)
+
+
+def _note(country, value="100", currency="Rubles", years=(1961, 1961), **extra):
+    return Identification(title=f"{value} {currency}, {country}", country=country, denomination=value,
+                          currency=currency, year_from=years[0], year_to=years[1], description="Scripted.", **extra)
+
+
+def test_a_successor_never_stands_in_for_a_historical_issuer_the_customer_named():
+    soviet = SearchCriteria(countries=["soviet_union"], year_from=1961, year_to=1961)
+    assert "country" in search_flow.candidate_conflicts(_note("Russia", years=(1993, 1995)), soviet, IDENTIFY)
+    assert search_flow.candidate_conflicts(_note("Soviet Union"), soviet, IDENTIFY) == []
+    east = SearchCriteria(countries=["east_germany"])
+    modern = _note("Germany", "500", "Mark", (2002, 2002))
+    assert "country" in search_flow.candidate_conflicts(modern, east, IDENTIFY)
+
+
+def test_a_predecessor_of_a_current_country_stays_plausible():
+    russia = SearchCriteria(countries=["ru"], year_from=1961, year_to=1961)
+    assert search_flow.candidate_conflicts(_note("Soviet Union"), russia, IDENTIFY) == []
+
+
+def test_currency_and_catalogue_number_contradictions_are_found():
+    yen = SearchCriteria(countries=["jp"], currency="yen")
+    assert "currency" in search_flow.candidate_conflicts(_note("Japan", "1000", "Dollars", (2004, 2004)), yen,
+                                                         IDENTIFY)
+    marks = SearchCriteria(denomination="500 Mark")
+    assert "currency" in search_flow.candidate_conflicts(_note("Canada", "500", "Dollars", (2004, 2004)), marks,
+                                                         IDENTIFY)
+    numbered = SearchCriteria(countries=["in"], catalog_number="P-89")
+    other = rupees(10, pick="P-102")
+    assert "catalogue number" in search_flow.candidate_conflicts(other, numbered, IDENTIFY)
+    assert search_flow.candidate_conflicts(rupees(10, pick="P-89"), numbered, IDENTIFY) == []
+
+
+def test_missing_evidence_and_soft_fields_are_no_contradiction():
+    yen = SearchCriteria(countries=["jp"], currency="yen", denomination="1000", year_from=2004, year_to=2004)
+    vague = Identification(title="A Japanese note", country="Japan", description="Scripted.")
+    assert search_flow.candidate_conflicts(vague, yen, IDENTIFY) == []
+    unsure = SearchObjective(mode=SearchMode.IDENTIFICATION, statuses={"country": "uncertain"})
+    soviet = SearchCriteria(countries=["soviet_union"])
+    assert search_flow.candidate_conflicts(_note("Russia", years=(1993, 1995)), soviet, unsure) == []
+
+
+def test_a_contradicted_suggestion_is_not_shown_in_a_search(fx):
+    fx.start(era="unknown")
+    fx.brain.identifications = [_note("Germany", "500", "Mark", (1960, 1980)), _note("East Germany", "500", "Mark",
+                                                                                   (1985, 1985))]
+    fx.say("A 500 mark note from East Germany", intent="describe",
+           criteria_update={"place": "East Germany", "denomination": "500 Mark"})
+    assert [r.identification.country for r in results(fx) if r.source == "ai"] == ["East Germany"]
+
+
+# --- Regressions: deduplication by the whole claim, never by the title alone --------------------------------------
+def test_two_items_that_share_a_title_are_two_suggestions(fx):
+    fx.start()
+    india = rupees(10).model_copy(update={"title": "10 Rupees, elephant"})
+    nepal = india.model_copy(update={"country": "Nepal", "currency": "Rupees"})
+    later = india.model_copy(update={"year_from": 2015, "year_to": 2020})
+    fx.brain.identifications = [india, nepal, later, india.model_copy()]  # the last one is a true duplicate
+    fx.say("banknotes with elephants", intent="describe", search_mode="thematic_search", criteria_update=ELEPHANTS)
+    refs = results(fx)  # the 2000 India claim is matched to the catalog record of the India page
+    claims = [(r.identification.country, r.identification.year_from) for r in refs if r.identification
+              and r.identification.title == "10 Rupees, elephant"]
+    assert sorted(claims) == sorted([("India", 2000), ("Nepal", 2000), ("India", 2015)])
+    assert all(r.shared_hypothesis == 0 for r in refs if r.source == "ai")  # a shared title is not one hypothesis
+
+
+def test_the_identity_covers_catalogue_numbers():
+    assert ai_id(rupees(10, pick="P-89")) != ai_id(rupees(10, pick="P-102"))
+    assert ai_id(rupees(10, pick="P-89")) == ai_id(rupees(10, pick="P-89"))
+
+
+# --- Regressions: a successful empty answer is never requested again -----------------------------------------------
+def test_checking_a_suggestion_whose_page_came_back_empty_makes_no_request(fx):
+    fx.start()
+    fx.brain.identifications = [elephant_note("Kenya", 1000, "Shillings"), elephant_note("Kenya", 500, "Shillings")]
+    fx.say("Kenyan banknotes with elephants", intent="describe", search_mode="thematic_search",
+           criteria_update={"place": "Kenya", **ELEPHANTS})
+    assert fx.fixture.requests == 1 and fx.state()["searched_pages"]  # the empty Kenya page is remembered
+    fx.service.verify("user-1", fx.id, 1, revision(fx))
+    assert fx.fixture.requests == 1 and fx.state()["last_verify"]["reused"] is True
+    assert results(fx)[0].catalog_check == "not_found"
+
+
+def overview_twice(fx, country, place, words):
+    """The overview, then one specific note (identification), then the overview again: it is run a second time."""
+    from app.agent.schemas import CurrencyOverview
+
+    fx.brain.overview_info = CurrencyOverview(country=country, currency=words[0], catalog_words=words)
+    fx.start()
+    fx.say(f"show me all {place} banknotes", intent="describe", search_mode="currency_overview",
+           criteria_update={"place": country})
+    first = fx.fixture.calls["browse"]
+    fx.say("the 10 note", intent="describe", criteria_update={"denomination": "10"})
+    between = fx.fixture.calls["browse"]
+    reply = fx.say(f"show me all {place} banknotes after all", intent="describe", search_mode="currency_overview",
+                   criteria_update={"withdrawn_fields": ["denomination"], "unknown_fields": ["denomination"]})
+    return first, between, reply
+
+
+def test_an_empty_currency_overview_is_not_requested_again(fx):
+    first, between, _ = overview_twice(fx, "Kenya", "Kenyan", ["Shilling", "Shillings"])
+    assert first == 1 and fx.state()["last_search"].get("reused") is True
+    assert fx.fixture.calls["browse"] == between
+
+
+def test_a_repeated_currency_overview_comes_from_short_term_memory(fx):
+    first, between, reply = overview_twice(fx, "India", "Indian", ["Rupee", "Rupees"])
+    assert first == 1 and fx.state()["last_search"].get("reused") is True
+    assert fx.fixture.calls["browse"] == between and reply["messages"][-1]["picker"]["items"]
+
+
+def test_a_record_the_catalog_says_does_not_exist_is_not_asked_for_again(fx, monkeypatch):
+    fx.start()
+    fx.brain.identifications = [rupees(10)]
+    fx.say("Indian banknotes with elephants", intent="describe", search_mode="thematic_search",
+           criteria_update={"place": "India", **ELEPHANTS})
+    ref = next(r for r in results(fx) if r.source == "catalog")
+    summary = fx.memory.get(fx.id, ref.catalog_key).model_copy(update={"record": "summary"})
+    fx.memory.put(fx.id, [summary])
+    monkeypatch.setattr(fx.fixture, "_items", {})  # the catalog now answers "no such record"
+    before = fx.fixture.calls["details"]
+    for _ in range(3):
+        fx.service.details(fx.id, ref.number, "user-1", revision(fx))
+    assert fx.fixture.calls["details"] == before + 1
+
+
+# --- The extended evaluation's observation of real service output ------------------------------------------------
+def test_the_extended_scorer_reads_ai_cards_from_the_real_reply(fx):
+    from tests.live.extended import checks
+
+    fx.start()
+    fx.brain.identifications = [elephant_note("Kenya", 1000, "Shillings"), rupees(10)]
+    reply = fx.say("banknotes with elephants", intent="describe", search_mode="thematic_search",
+                   criteria_update=ELEPHANTS)
+    observed = checks.observe(fx.state(), reply, {"browse": 1})
+    ids = [r.id for r in results(fx)]
+    assert observed["shown"] == ids and observed["sources"] == ["ai", "ai"] and observed["fabricated"] == []
+    assert observed["claims"][ids[0]]["country"] == "Kenya" and observed["claims"][ids[1]]["reverse"] == "elephant"
+    fx.service.verify("user-1", fx.id, 2, revision(fx))
+    checked = checks.observe(fx.state(), {"messages": [fx.service.history(fx.id)[-1]]}, {"browse": 1})
+    assert checked["shown"][1] == "fx-in-10" and checked["sources"] == ["ai", "catalog"]
+
+
+# --- Regression: a decimal face value never raises (extended scenario E07) ---------------------------------------
+def test_a_decimal_face_value_is_read_and_never_taken_for_a_year():
+    from app.domain.denomination import face_value
+
+    assert face_value("0.25 dinar") == face_value("1/4 dinar") == 0.25
+    assert face_value("2,50 euro") == 2.5 and face_value("1000 yen 1992") == 1000
+    criteria = SearchCriteria(denomination="0.25 dinar")
+    quarter = Identification(title="1/4 Dinar", country="Bahrain", denomination="0.25", currency="Dinar",
+                             description="Scripted.")
+    assert search_flow.candidate_conflicts(quarter, criteria, IDENTIFY) == []

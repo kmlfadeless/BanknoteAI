@@ -181,9 +181,6 @@ def fits_period(candidate: Identification, criteria: SearchCriteria, this_year: 
     return c_low <= high + PERIOD_TOLERANCE and c_high >= low - PERIOD_TOLERANCE
 
 
-_fits_period = fits_period  # the earlier name
-
-
 def _years(criteria: SearchCriteria, candidates: list[Identification],
            this_year: int | None = None) -> tuple[int | None, int | None]:
     """The years to browse: the candidates' own span (with some tolerance) within the customer's period; the

@@ -153,7 +153,12 @@ At most one catalog lookup per turn. Outcomes:
   `compare_results`, which shows them as AI suggestions (below).
 
 An equivalent request already made in the chat (same plan, and for a text search the same words) is not sent again.
-Its page is ranked again from short-term memory while it is there. `search_decision` records who decided (`model`
+Its page is ranked again from short-term memory while it is there. A successful empty answer is a result too: an
+empty page is remembered for the whole chat (`search_flow.page_update`, `cached_page`), so neither the search,
+the "Check in catalog" button nor a repeated currency overview (keyed by its countries and years) asks again. A
+record the catalog answered does not exist is marked in short-term memory (`ShortTermMemory.mark_absent`): More
+details and the preload do not ask for it again. Failures (no answer) are never remembered and may be retried.
+`search_decision` records who decided (`model`
 or `deterministic`), the outcome, the code and whether a fallback rule was used.
 
 ### AI suggestions and catalog matches: one result list (`search_flow.ai_suggestions`, `verify_candidate`)
@@ -162,7 +167,7 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 
 | | catalog result | AI suggestion |
 |---|---|---|
-| id | `numista-…` (catalog key) | `ai-…`: a hash of the claim (country, value, years, title), stable across lists |
+| id | `numista-…` (catalog key) | `ai-…`: a hash of the whole claim (country, value, unit, years, catalogue numbers, title), stable across lists |
 | N#, link | yes | none until the customer's check matches a record (`catalog_item`); never invented |
 | status | the ranking's coarse verification and theme status | "AI suggestion · not verified in the catalog" |
 | `checked` / `conflicts` | what the record confirms / contradicts of the linked claim | after a check only |
@@ -172,10 +177,14 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
   in the model's order of relevance. A suggestion must claim the theme asked for.
 - **Identification**: suggestions are shown only when no catalog record is presented. A list of suggestions only
   confirms nothing, so the dialogue keeps collecting facts as before a list (`graph.catalog_listed`).
-- **Excluded**: a suggestion the customer's own facts contradict (a ruled-out country or design, another country
-  or region, another face value, outside the period; `search_flow.candidate_conflicts`; fields the customer is
-  unsure of, only prefers or does not mind never contradict), one rejected earlier, and duplicates (same id or
-  title).
+- **Excluded**: a suggestion the customer's own facts contradict (`search_flow.candidate_conflicts`): a ruled-out
+  country or design; another issuer, where a current country the customer named admits its predecessors but a
+  historical issuer they named never admits a successor or sibling (`allowed_issuers`: an East German note is not
+  a modern German one); outside the regions; another face value, unit or currency; outside the period; another
+  catalogue number. Fields the customer is unsure of, only prefers or does not mind never contradict, and missing
+  evidence (no value, no years) is no contradiction. Also excluded: one rejected earlier, and duplicates of the
+  same claim (same id). Equal titles alone never merge two items: different countries, years or numbers are two
+  suggestions, and a catalog record's linked hypothesis hides only the same claim.
 - **A catalog match does not verify every claim**: `checked` lists only what the record shows (a summary has no
   design, so a theme stays unchecked); `conflicts` is shown on the card ("does not fit: years").
 - **Check in catalog** (a button on an unchecked suggestion, `ChatService.verify`, node `verify_candidate`): ONE

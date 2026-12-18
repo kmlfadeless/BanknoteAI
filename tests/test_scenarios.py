@@ -291,6 +291,9 @@ def test_j_no_decision_without_a_safe_rule_sends_nothing(fx):
                             "sides": [{"features": ["squirrel", "coat of arms"]}]})
     decision = fx.state()["search_decision"]
     assert decision["code"] == "no_decision" and decision["fallback"] is False and fx.fixture.requests == 0
+    # No request, but the plausible hypothesis is not lost: it is shown as an unverified AI suggestion.
+    [shown] = fx.state()["results"]
+    assert shown["source"] == "ai" and shown["numista_id"] == "" and shown["verification"] == "unverified"
 
 
 # --- K. Catalog switched off: knowledge only --------------------------------------------------------------------------

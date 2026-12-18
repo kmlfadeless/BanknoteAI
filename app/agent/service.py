@@ -292,12 +292,15 @@ class ChatService:
         if ref.ai_only:  # an AI suggestion: what our model says about it (no catalog request)
             return render.details(ref, None)
         item = self._memory.get(chat_id, ref.catalog_key)
-        if (item is None or item.record != "full") and self._catalog is not None and self._catalog_allowed(user_id):
+        if (item is None or item.record != "full") and self._catalog is not None and self._catalog_allowed(user_id) \
+                and not self._memory.is_absent(chat_id, ref.catalog_key):  # "no such record": not asked again
             try:
                 with budget.opened(budget.TurnBudget(budget.BudgetLimits().for_details(), user_id=user_id)):
                     fetched = self._catalog.get(ref.catalog_key)
+                    if fetched is None:  # a successful answer without a record
+                        self._memory.mark_absent(chat_id, ref.catalog_key)
             except CatalogError:
-                fetched = None  # our own data and the N# link
+                fetched = None  # our own data and the N# link (a failure may be tried again)
             if fetched is not None:
                 item = fetched
         if item is None:

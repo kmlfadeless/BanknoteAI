@@ -61,10 +61,18 @@ def ranking_controls():
 
 
 def turn(text="", facts=None, shown=(), labels=(), hypotheses=(), pages=(), asked=(), themes=(), statuses=None,
-         extracted=None, intent="describe"):
-    """An observation built through observe(): shown items are displayed in a picker of this turn."""
+         extracted=None, intent="describe", ai=()):
+    """An observation built through observe(): shown items are displayed in a picker of this turn. `ai`: AI
+    suggestion cards after them, each a claim (an Identification as a dict) with optional ResultRef fields under
+    "ref" (a fabricated N#, or the catalog_item a customer's check matched)."""
     labels = [*labels, *[""] * len(shown)]
     results = [{"id": key, "number": n, "verification": labels[n - 1]} for n, key in enumerate(shown, 1)]
+    for n, claim in enumerate(ai, len(shown) + 1):
+        claim = dict(claim)
+        ref = claim.pop("ref", {})
+        results.append({"id": f"ai-{n:012}", "number": n, "source": "ai", "numista_id": "", "url": None,
+                        "verification": "unverified", "confidence": "weak", "identification": claim} | ref)
+    shown = [r["id"] for r in results]
     state = {"analysis": {"intent": intent, "criteria_update": extracted}, "criteria": facts, "results": results,
              "objective": {"asked": list(asked), "themes": list(themes)}, "identifications": list(hypotheses),
              "dialogue": {"statuses": statuses or {}}}
@@ -159,9 +167,68 @@ def negative_controls():
     assert warnings([second])
     assert "Hungary" in " ".join(assess(CASES["G06"], [turn("Is it from Hungary?", {"countries": ["de"]})] * 3))
 
+    ai_controls()
+
     # Every scenario fails on an empty observation for each of its messages.
     for case in SCENARIOS:
         assert verdict(assess(case, [turn() for _ in case["messages"]])) != "PASS", case["id"]
+
+
+def ai_controls():
+    """Rubric 5: AI suggestions are judged by what they claim, against the same expectations as records."""
+    penguin = {"sides": [{"features": ["penguin"]}]}
+    bird = {"country": "New Zealand", "title": "5 Dollars", "denomination": "5", "reverse": "Yellow-eyed penguin"}
+    kangaroo = {"country": "Australia", "title": "20 Dollars", "denomination": "20", "reverse": "Kangaroo"}
+    # A relevant claim is a useful result without any catalog record; an unrelated one fails like a record.
+    assert score("A05", turn("Possible matches", penguin, ai=[bird])) == "PASS"
+    assert score("A05", turn("Possible matches", penguin, ai=[kangaroo])) == "FAIL"
+    # A claim never carries a catalog number, a link or a verified status of its own.
+    for fake in ({"numista_id": "N#123"}, {"url": "https://example.invalid/1"}, {"verification": "verified"},
+                 {"confidence": "strong"}):
+        assert score("A05", turn("Possible matches", penguin, ai=[bird | {"ref": fake}])) == "FAIL", fake
+    # A check that matched a fixture record is scored as that record.
+    matched = turn("Checked", penguin, ai=[kangaroo | {"ref": {"catalog_item": "w1", "numista_id": "N#w1"}}])
+    assert matched["shown"] == ["w1"] and score("A05", matched) == "PASS"
+    # Claims are held to the stated facts: issuer, face value and unit, year.
+    east = {"countries": ["east_germany"], "denomination": "500 Mark"}
+    ddr = {"country": "East Germany", "title": "500 Mark 1985", "denomination": "500", "unit": "mark",
+           "year_from": 1985, "year_to": 1985}
+    assert score("B03", turn("Possible", east, ai=[ddr])) == "PASS"
+    assert score("B03", turn("Possible", east, ai=[ddr | {"denomination": "100"}])) == "FAIL"
+    assert score("B03", turn("Possible", east, ai=[ddr | {"country": "Germany"}])) == "FAIL"
+    assert score("B03", turn("Possible", east, ai=[ddr | {"unit": "dollar", "title": "500 dollar"}])) == "FAIL"
+    guinea = {"countries": ["gn"]}
+    franc = {"country": "Guinea", "title": "500 Francs", "denomination": "500"}
+    assert score("D06", turn("Possible", guinea, ai=[franc])) == "PASS"
+    assert score("D06", turn("Possible", guinea, ai=[franc | {"country": "Guinea-Bissau"}])) == "FAIL"
+    # Mixed sources in discovery: catalog records and claims are judged alike; an excluded design fails.
+    trains = {"country": "India", "title": "10 Rupees", "denomination": "10", "reverse": "Steam locomotive"}
+    eagle = {"country": "Canada", "title": "10 Dollars", "denomination": "10", "reverse": "Bald eagle"}
+    assert score("F02", turn("Examples", shown=["t1"], pages=[["t1"]], ai=[trains])) == "PASS"
+    assert score("F02", turn("Examples", shown=["t1"], pages=[["t1"]], ai=[eagle])) == "FAIL"
+    tiger = {"country": "India", "title": "Tiger note", "reverse": "Bengal tiger"}
+    animals = {"sides": [{"features": ["animals"]}]}
+    birds = [{"term": "birds", "status": "excluded"}]
+    assert score("F03", turn("Examples", animals, ["w2"], pages=[["w2"]], themes=birds, ai=[tiger])) == "PASS"
+    assert score("F03", turn("Examples", animals, ["w2"], pages=[["w2"]], themes=birds, ai=[eagle])) == "FAIL"
+    # Two currencies of Ukraine from claims alone.
+    karbo = {"country": "Ukraine", "title": "100 Karbovantsiv 1992", "currency": "karbovanets"}
+    hryvnia = {"country": "Ukraine", "title": "100 Hryvnia 2014", "currency": "hryvnia"}
+    assert score("F08", turn("Both", {"countries": ["ua"]}, ai=[karbo, hryvnia])) == "PASS"
+    # After a correction to Austria, a German claim is still a German item.
+    austria = {"countries": ["at"], "denomination": "100", "year_from": 1920}
+    german = turn("Which year?", {"countries": ["de"], "denomination": "100 Mark", "year_from": 1920})
+    kronen = {"country": "Austria", "title": "100 Kronen 1920", "denomination": "100", "currency": "Kronen"}
+    mark = {"country": "Germany", "title": "100 Mark 1920", "denomination": "100", "currency": "Mark"}
+    good = turn("Austria", austria, hypotheses=[kronen], intent="correct", ai=[kronen])
+    bad = turn("Austria", austria, hypotheses=[kronen], intent="correct", ai=[mark])
+    third = turn("Austria", austria | {"denomination": "1000"}, hypotheses=[kronen], intent="correct")
+    assert "German item shown" not in " ".join(assess(CASES["G02"], [german, good, third]))
+    assert "German item shown" in " ".join(assess(CASES["G02"], [german, bad, third]))
+    # A claim without a recorded claim (replay) is unverifiable, never silently relevant.
+    replayed = turn("Possible matches", penguin, ai=[bird])
+    replayed["claims"] = {}
+    assert score("A05", replayed) == "INCONCLUSIVE"
 
 
 def diagnostic_controls():
@@ -254,7 +321,7 @@ def report_controls():
     with tempfile.TemporaryDirectory() as folder:
         path = write_report(rows, "offline", Path(folder))
         data = json.loads(path.read_text())
-        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 4
+        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 5
         assert data["git_commit"] == git_commit() and len(data["dataset_sha256"]) == 64
         assert write_report(rows, "offline", Path(folder)) != path and json.loads(path.read_text()) == data
 

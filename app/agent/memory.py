@@ -28,6 +28,7 @@ class ShortTermMemory:
         self._ttl = ttl_seconds
         self._clock = clock
         self._chats: dict[str, tuple[float, dict[str, ItemDetails]]] = {}
+        self._absent: dict[str, set[str]] = {}  # ids the catalog answered "no such record" for (our ids only)
         self._lock = threading.Lock()
 
     def put(self, chat_id: str, items: list[ItemDetails]) -> None:
@@ -52,9 +53,23 @@ class ShortTermMemory:
             item = stored.get(item_id)
             return item.model_copy(deep=True) if item else None
 
+    def mark_absent(self, chat_id: str, item_id: str) -> None:
+        """The catalog answered successfully that it has no such record: not asked again while the chat is active."""
+        with self._lock:
+            self._expire()
+            seen, stored = self._chats.get(chat_id, (0.0, {}))
+            self._chats[chat_id] = (self._clock(), stored)
+            self._absent.setdefault(chat_id, set()).add(item_id)
+
+    def is_absent(self, chat_id: str, item_id: str) -> bool:
+        with self._lock:
+            self._expire()
+            return chat_id in self._chats and item_id in self._absent.get(chat_id, set())
+
     def forget(self, chat_id: str) -> None:
         with self._lock:
             self._chats.pop(chat_id, None)
+            self._absent.pop(chat_id, None)
 
     def purge(self) -> int:
         """Drop expired chats now; returns how many chats are kept."""
@@ -84,3 +99,5 @@ class ShortTermMemory:
         now = self._clock()
         for chat_id in [c for c, (seen, _) in self._chats.items() if now - seen > self._ttl]:
             del self._chats[chat_id]
+        for chat_id in [c for c in self._absent if c not in self._chats]:
+            del self._absent[chat_id]
