@@ -1,4 +1,6 @@
+ifeq ($(filter test-llm-extended,$(MAKECMDGOALS)),)
 -include .env
+endif
 APP_PORT ?= 5000
 
 .PHONY: help start stop restart logs build test test-integration test-llm llm-budget llm-budget-reset test-image \
@@ -79,3 +81,13 @@ llm-budget-reset:
 knowledge:
 	docker run --rm --network none -v "$(CURDIR):/app" -v "$(CURDIR)/tests/empty.env:/app/.env:ro" -w /app \
 		-e BANKNOTEAI_NO_DOTENV=1 -e HF_HUB_OFFLINE=1 banknoteai-test python -m app.knowledge.build
+
+.PHONY: test-llm-extended
+EXTENDED_GROUPS := visual historical territories ambiguous denominations discovery dialogue
+ifeq ($(OS),Windows_NT)
+test-llm-extended: export PATH := $(PATH);$(LOCALAPPDATA)\Programs\DockerDesktop\resources\bin;C:\Program Files\Git\bin
+endif
+test-llm-extended:
+	$(if $(word 2,$(GROUP)),$(error Choose one GROUP))
+	$(if $(filter-out $(EXTENDED_GROUPS),$(GROUP)),$(error Unknown GROUP. Choose $(EXTENDED_GROUPS)))
+	sh scripts/test-live.sh -o python_files=cases.py -k "test_extended$(if $(strip $(GROUP)), and $(strip $(GROUP)))" --tb=no --show-capture=no
