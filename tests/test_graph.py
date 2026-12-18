@@ -684,3 +684,12 @@ def test_every_catalog_call_of_a_turn_runs_inside_that_turns_budget(chat, monkey
     listed(chat)
     assert seen and all(b is not None and b.limits.catalog_search == 1 for b in seen)
     assert budget.current() is None  # closed after the turn
+
+
+def test_a_reject_whose_always_answered_fields_are_empty_still_asks_for_more(chat):
+    """The model now always answers place, denomination and sides ("" / [] when not stated)."""
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    reply = chat.say("no, that's not it", intent="reject",
+                     criteria_update={"place": "", "denomination": "", "sides": []})
+    assert texts(reply)[0].startswith("clarification") and chat.brain.last_reason == prompts.REASON_REJECTED

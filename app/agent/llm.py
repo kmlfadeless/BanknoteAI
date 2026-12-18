@@ -14,6 +14,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.utils.function_calling import convert_to_openai_function
+from openai import LengthFinishReasonError
 from pydantic import BaseModel
 
 from app.agent import countries, prompts
@@ -53,14 +54,40 @@ def describe_criteria(criteria: SearchCriteria) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+def finish_details(completion) -> dict:
+    """Why and where a completion stopped, from the provider's answer (the `completion` an OpenAI-client
+    LengthFinishReasonError carries): our numbers and the provider's codes only, never the text."""
+    details: dict = {}
+    try:
+        choice = completion.choices[0]
+        extra = getattr(choice, "model_extra", None) or {}
+        details |= {"finish_reason": choice.finish_reason, "native_finish_reason": extra.get("native_finish_reason"),
+                    "content_chars": len(choice.message.content or "")}
+        usage = completion.usage
+        if usage is not None:
+            reasoning = getattr(usage.completion_tokens_details, "reasoning_tokens", None) \
+                if usage.completion_tokens_details else None
+            details |= {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+                        "reasoning_tokens": reasoning, "cost": (usage.model_extra or {}).get("cost")}
+        details["provider"] = (completion.model_extra or {}).get("provider")
+    except (AttributeError, IndexError, TypeError):
+        pass
+    return details
+
+
 def compact_schema(schema: type[BaseModel]) -> dict:
     """The JSON schema the model is sent, without what costs tokens and says nothing: no defaults, no titles, no
     class docstrings (written for developers), and an optional field is simply not required, not "anyOf null".
+    A field marked ALWAYS (app/agent/schemas.py) is required: answered "" or [] when not stated.
     Field descriptions stay: they are written for the model."""
     def walk(node, top=False):
         if isinstance(node, dict):
             if "properties" in node:  # its keys are field names (a field may be called "title"): all kept
-                node = {**node, "properties": {name: walk(field) for name, field in node["properties"].items()}}
+                always = [name for name, field in node["properties"].items() if field.get("x-always")]
+                node = {**node, "properties": {name: walk({k: v for k, v in field.items() if k != "x-always"})
+                                               for name, field in node["properties"].items()}}
+                if always:
+                    node["required"] = list(dict.fromkeys([*node.get("required", []), *always]))
             node = {k: v if k == "properties" else walk(v) for k, v in node.items() if k not in ("default", "title")
                     and not (k == "description" and "properties" in node and not top)}
             options = node.get("anyOf")
@@ -153,16 +180,21 @@ class LlmBrain:
             system += prompts.IDENTIFY_THEMATIC.format(
                 kind=kind, themes=" and ".join(objective["themes"]),
                 exclusions=f" (but not {', '.join(excluded)})" if excluded else "")
-        try:
-            result = self._identifier.invoke([
-                SystemMessage(system),
-                HumanMessage(f"Facts the customer gave: {describe_criteria(criteria)}\n"
-                             f"The customer's own words (latest last): {description[-DESCRIPTION_CHARS:] or '-'}"),
-            ])
-        except Exception as error:  # the search still works without it, only the ranking is weaker
-            log.warning("identification failed: %s", type(error).__name__)
-            return []
-        return [i.model_copy(update={"source": "model"}) for i in result.items[:5]]
+        facts = HumanMessage(f"Facts the customer gave: {describe_criteria(criteria)}\n"
+                             f"The customer's own words (latest last): {description[-DESCRIPTION_CHARS:] or '-'}")
+        # One bounded recovery: an answer cut off at the output limit is asked for once more, smaller. Never more.
+        for attempt, extra in enumerate(("", prompts.IDENTIFY_SHORTER)):
+            try:
+                result = self._identifier.invoke([SystemMessage(system + extra), facts])
+            except LengthFinishReasonError as error:
+                log.warning("identification cut off at the output limit (attempt %d): %s", attempt + 1,
+                            finish_details(error.completion))
+                continue
+            except Exception as error:  # the search still works without it, only the ranking is weaker
+                log.warning("identification failed: %s", type(error).__name__)
+                return []
+            return [i.model_copy(update={"source": "model"}) for i in result.items[:5]]
+        return []
 
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
@@ -177,6 +209,12 @@ class LlmBrain:
             return None
 
 
+# The most output tokens one call may produce (hidden reasoning included). Without a limit a runaway answer ran to the
+# provider's own maximum (65,521 tokens, $0.25 for one call, live run of 2026-12-18); the longest normal answer measured
+# was about 3,200 tokens.
+MAX_OUTPUT_TOKENS = 8000
+
+
 def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int = 2,
                       callbacks: list | None = None, reasoning_effort: str = "low") -> BaseChatModel:
     """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (here: Gemini).
@@ -186,6 +224,7 @@ def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int 
 
     return ChatOpenAI(
         model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=max_retries, callbacks=callbacks,
+        max_tokens=MAX_OUTPUT_TOKENS,
         # OpenRouter usage accounting: the call's cost comes back with its token counts (app/services/usage.py).
         extra_body={"usage": {"include": True}}
         | ({"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}),

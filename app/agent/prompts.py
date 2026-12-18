@@ -78,7 +78,7 @@ currency or country in general), catalog_lookup (a Pick/KM number). place: the i
 kept; bought_in: where they got it; not_place: ruled out. {denomination_rule} One year: year_from = year_to; "the
 70s": 1970-1979. era: current, old, unknown. sides: put everything shown (animals, people, buildings, objects) in
 features and the colours in colors, also when no side is named (then claimed_side unknown; front = obverse, back =
-reverse); inscriptions verbatim. unknown_fields / unrestricted_fields (they don't know / don't mind): country,
+reverse); inscriptions verbatim. place, denomination, sides: "" or [] when not stated. unknown_fields / unrestricted_fields (they don't know / don't mind): country,
 denomination, period, theme, colors, currency, catalog_number, material. mentions_defect: misprints."""
 
 ANALYZE_SYSTEM = """Read the customer's LAST message in a chat that finds a banknote or coin. Stage: {phase}
@@ -97,8 +97,11 @@ intent:
 - not_english (quoted inscriptions may be any language); off_topic. Never "overview".
 search_mode only when the goal is stated: identification (one item they have), thematic_search (items showing a
 theme or material), currency_overview (a currency or country in general), catalog_lookup (a Pick/KM number).
-criteria_update: only what THIS message changes. place: the issuer in their words, uncertainty kept; bought_in: where
-they got it; not_place: ruled out. claimed_side only if named; features: what is shown; inscriptions verbatim. One
+criteria_update: every value THIS message states, also each one a correction restates or replaces (a corrected face
+value, place, years, what is shown); never values only earlier messages gave; "" or [] for place, denomination and
+sides it does not state. place: the issuer in their words,
+uncertainty kept; bought_in: where they got it; not_place: ruled out. sides: put everything shown in features and the
+colours in colors, also when no side is named (then claimed_side unknown); inscriptions verbatim. One
 year: year_from = year_to; "around 1980": 1975-1985; a face value is not a year. era: current, old, unknown.
 unknown_fields / unrestricted_fields only when named. removed_features: themes dropped; excluded_features: themes
 ruled out ("not electric trains"). mentions_defect: misprints. {denomination_rule}"""
@@ -184,6 +187,8 @@ Officially issued items, and souvenir notes when described (zero euro notes: cou
 If the description fits nothing you know, return an empty list. Misprints and printing defects are not covered."""
 
 
+IDENTIFY_SHORTER = ("\nYour last answer was cut off at the length limit: give at most 3 items this time, every "
+                    "field short, nothing repeated.")
 IDENTIFY_THEMATIC = """
 This customer does not identify one item: they look for {kind}s that SHOW {themes}{exclusions}. List up to 5
 officially issued {kind}s you are confident show it (within their place and years if given; any country if not):

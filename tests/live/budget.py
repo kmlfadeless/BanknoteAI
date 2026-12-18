@@ -42,6 +42,7 @@ VERSION = 2
 # Why the current run was stopped (None: not stopped). Read by tests/live/conftest.py to tell a spent budget from a
 # functional failure: the application may swallow the refusal (a failed hypothesis call is not fatal there).
 EXHAUSTED: str | None = None
+LAST_FAILURE: str | None = None  # the text of the last failed completion, in memory only (diagnosis in the output)
 
 
 class LiveBudgetExhausted(RuntimeError):
@@ -214,14 +215,15 @@ def _add(stats: dict, stage: str, tokens_in: int, tokens_out: int, reasoning: in
     stats["errors"] = stats.get("errors", 0) + int(error)
 
 
-def account(stage: str, tokens_in: int, tokens_out: int, reasoning: int, cost: float | None, error: bool) -> None:
+def account(stage: str, tokens_in: int, tokens_out: int, reasoning: int, cost: float | None, error: bool,
+            details: dict | None = None) -> None:
     with _run_lock:
         _add(RUN, stage, tokens_in, tokens_out, reasoning, cost, error)
         with _locked():
             data = load()
             _add(data["lifetime"], stage, tokens_in, tokens_out, reasoning, cost, error)
             # One line per call (our numbers only), so runs can be compared call by call.
-            data["calls"].append([stage, tokens_in, tokens_out, reasoning, int(error)])
+            data["calls"].append([stage, tokens_in, tokens_out, reasoning, int(error), details or {}])
             _save(data)
 
 
@@ -269,16 +271,31 @@ class LiveBudget(BaseCallbackHandler):
             reasoning = int((usage.get("output_token_details") or {}).get("reasoning", 0) or 0)
             reported = ((message.response_metadata or {}).get("token_usage") or {}).get("cost")
             cost = float(reported) if reported is not None else None
+            metadata = message.response_metadata or {}
+            details = {"finish_reason": metadata.get("finish_reason"),
+                       "native_finish_reason": metadata.get("native_finish_reason")}
         except (AttributeError, IndexError, TypeError, ValueError):
-            pass
+            details = {}
         with self._lock:
             stage = self._stage.pop(run_id, "other")
-        account(stage, tokens_in, tokens_out, reasoning, cost, error=False)
+        account(stage, tokens_in, tokens_out, reasoning, cost, error=False, details=details)
 
     def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
+        """A failed call: what the provider still reported (a length stop carries the whole completion)."""
+        from app.agent.llm import finish_details
+
+        global LAST_FAILURE
+        completion = getattr(error, "completion", None)
+        details = {"error": type(error).__name__} | (finish_details(completion) if completion is not None else {})
+        if completion is not None:  # the text, for the test output only (synthetic input): never saved
+            with contextlib.suppress(AttributeError, IndexError):
+                LAST_FAILURE = completion.choices[0].message.content or ""
         with self._lock:
             stage = self._stage.pop(run_id, "other")
-        account(stage, 0, 0, 0, None, error=True)
+        cost = details.get("cost")
+        account(stage, int(details.get("prompt_tokens") or 0), int(details.get("completion_tokens") or 0),
+                int(details.get("reasoning_tokens") or 0), float(cost) if cost is not None else None, error=True,
+                details=details)
 
 
 # --- Report ------------------------------------------------------------------------------------------------------------

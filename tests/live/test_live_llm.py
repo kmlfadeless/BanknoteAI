@@ -90,7 +90,12 @@ def facts(state) -> str:
     criteria = {k: v for k, v in state.get("criteria", {}).items() if v not in (None, [], "", {})}
     criteria.pop("observations", None)
     hypotheses = [(i.get("title"), i.get("country")) for i in state.get("identifications", [])]
-    return f"criteria={criteria} asked={state.get('objective', {}).get('asked')} hypotheses={hypotheses}"
+    analysis = state.get("analysis") or {}
+    reading = {"intent": analysis.get("intent"),
+               "update": {k: v for k, v in (analysis.get("criteria_update") or {}).items() if v not in (None, [], "")}}
+    themes = [t.get("term") for t in state.get("objective", {}).get("themes", [])]
+    return (f"criteria={criteria} asked={state.get('objective', {}).get('asked')} hypotheses={hypotheses} "
+            f"last_reading={reading} themes={themes}")
 
 
 def countries_of(hypotheses):
@@ -180,9 +185,9 @@ def test_a_correction_in_a_follow_up(live):
     live.say("A Russian 1 ruble note from 1961")
     live.say("Actually it is Belarusian, from 1992, and it shows a squirrel")
     state = live.state()
-    assert state["criteria"]["countries"] == ["by"] and state["criteria"]["year_from"] == 1992
-    assert "by" in countries_of(live.hypotheses())
-    assert any("squirrel" in t["term"] for t in state["objective"]["themes"])
+    assert state["criteria"]["countries"] == ["by"] and state["criteria"]["year_from"] == 1992, facts(state)
+    assert "by" in countries_of(live.hypotheses()), facts(state)
+    assert any("squirrel" in t["term"] for t in state["objective"]["themes"]), facts(state)
 
 
 # --- Prepared scenarios with the production configuration (not yet run: they spend the live budget) ---------------
@@ -264,3 +269,37 @@ def test_production_correction_replaces_the_issuer(production):
     assert state["criteria"]["countries"] == ["by"], facts(state)
     assert face_value(state["criteria"]["denomination"]) == 5, facts(state)
     assert production.results()[:1] == ["bx-5"], f"{facts(state)} results={production.results()}"
+
+
+# --- The hypothesis call's finish (diagnosis of length stops) -------------------------------------------------------
+HYPOTHESIS_CASES = {
+    "ukrainian": ("banknote", {"countries": ["ua"], "place_text": "Ukrainian", "denomination": "100 hryvnia",
+                               "year_from": 2014, "year_to": 2014, "era": "current",
+                               "sides": [{"features": ["Taras Shevchenko"]}]},
+                  "A Ukrainian 100 hryvnia note from 2014 with Taras Shevchenko"),
+    "belarus-correction": ("banknote", {"countries": ["by"], "place_text": "Belarusian", "year_from": 1992,
+                                        "year_to": 1992, "era": "old", "denomination": "1 ruble",
+                                        "sides": [{"features": ["squirrel"]}]},
+                           "A Russian 1 ruble note from 1961\nActually it is Belarusian, from 1992, and it shows a "
+                           "squirrel"),
+}
+
+
+@pytest.mark.parametrize("repeat", [1])
+@pytest.mark.parametrize("case", list(HYPOTHESIS_CASES))
+def test_the_hypothesis_call_finishes(case, repeat):
+    """One request each. A length stop is recorded with the provider's finish details (tests/live/budget.py)."""
+    from app.agent.schemas import SearchCriteria
+    from tests.live import budget
+
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not key:
+        pytest.skip("no OpenRouter key")
+    model = create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+                              max_retries=0, callbacks=[BUDGET])
+    kind, criteria, words = HYPOTHESIS_CASES[case]
+    errors = budget.RUN["errors"]
+    hypotheses = LlmBrain(model).identify(kind, SearchCriteria(**criteria), description=words)
+    tail = (budget.LAST_FAILURE or "")[-400:]
+    assert budget.RUN["errors"] == errors, f"the call failed; last output (synthetic input): ...{tail!r}"
+    assert hypotheses

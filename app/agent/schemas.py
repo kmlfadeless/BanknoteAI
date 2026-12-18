@@ -16,6 +16,11 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
 
+# A field the model must always answer ("" or [] when the message does not state it): an optional field was left
+# out of short answers even when stated (live runs of 2026-12-18: "5 rubles" in a correction, 3 of 3 times).
+# compact_schema (app/agent/llm.py) turns the mark into "required"; an empty value counts as not given.
+ALWAYS = {"x-always": True}
+
 ItemKind = Literal["banknote", "coin"]
 Method = Literal["description", "photo"]
 # The side the customer *says* a feature is on. It may be wrong: the search matches features against both sides.
@@ -45,14 +50,14 @@ class CriteriaUpdate(BaseModel):
     countries are resolved by local code (app/agent/countries.py), not by the LLM. The reading rules are in the
     analyzer's prompt (app/agent/prompts.py), not repeated here: every word of this schema is sent with each call."""
 
-    place: str | None = None
-    denomination: str | None = None
+    place: str | None = Field(None, json_schema_extra=ALWAYS)
+    denomination: str | None = Field(None, json_schema_extra=ALWAYS)
     currency: str | None = None
     year_from: int | None = None
     year_to: int | None = None
     era: Era | None = None
     material: str | None = Field(None, description="silver, bimetallic, paper, polymer, ...")
-    sides: list[SideDescription] = Field(default_factory=list)
+    sides: list[SideDescription] = Field(default_factory=list, json_schema_extra=ALWAYS)
     other: list[str] = Field(default_factory=list, description="size, shape, security features, ...")
     not_place: str | None = None
     bought_in: str | None = None
@@ -62,6 +67,10 @@ class CriteriaUpdate(BaseModel):
     removed_features: list[str] = Field(default_factory=list)
     excluded_features: list[str] = Field(default_factory=list)
     answers_last_question: Literal["unknown", "unrestricted"] | None = None
+
+    def states_something(self) -> bool:
+        """Any detail at all: the always-answered fields come back "" or [] when the message states nothing."""
+        return any(value not in (None, "", []) for value in self.model_dump().values())
 
 
 class SearchCriteria(BaseModel):
@@ -178,7 +187,7 @@ class InputAnalysis(BaseModel):
     """Structured reading of one customer message (one LLM call per turn)."""
 
     intent: TurnIntent
-    criteria_update: CriteriaUpdate | None = None
+    criteria_update: CriteriaUpdate | None = Field(None, json_schema_extra=ALWAYS)
     selected_numbers: list[int] = Field(default_factory=list)
     refers_to_all: bool = False
     mentions_defect: bool = False
@@ -191,17 +200,18 @@ class FirstDescription(BaseModel):
 
     intent: Literal["describe", "not_english", "off_topic"] = "describe"
     search_mode: SearchModeName | None = None
-    place: str | None = None
+    place: str | None = Field(None, json_schema_extra=ALWAYS)
     not_place: str | None = None
     bought_in: str | None = None
-    denomination: str | None = Field(None, description="digits and unit, e.g. \"1000000 Mark\"")
+    denomination: str | None = Field(None, description="digits and unit, e.g. \"1000000 Mark\"",
+                                     json_schema_extra=ALWAYS)
     currency: str | None = None
     year_from: int | None = None
     year_to: int | None = None
     era: Era | None = None
     material: str | None = None
     catalog_number: str | None = None
-    sides: list[SideDescription] = Field(default_factory=list)
+    sides: list[SideDescription] = Field(default_factory=list, json_schema_extra=ALWAYS)
     excluded_features: list[str] = Field(default_factory=list)
     # Plain strings here (the names are in the prompt; an enum would be sent twice): checked in to_analysis.
     unknown_fields: list[str] = Field(default_factory=list)
