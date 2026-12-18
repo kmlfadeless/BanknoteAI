@@ -361,10 +361,22 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
         links[item.id], found[item.id] = linked, hit["found_by"]
         prior = linked if linked is not None else len(candidates) + position
         entries.append((item, linked, prior))
-    ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"],
-                                          objective.required_themes(), objective.excluded_themes())
     own_query = {h["id"] for h in state.get("catalog_hits", []) if h.get("found_by") == lookup.BY_DESCRIPTION}
-    selection = presentation.select(ranked, links, objective.mode, keep_all, SEARCH_LIMIT, own_query)
+    found_links = dict(links)
+
+    def rank(entries):
+        chosen = dict(found_links)  # select() records each presented item's hypothesis here
+        ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"],
+                                              objective.required_themes(), objective.excluded_themes())
+        return ranked, outcome, presentation.select(ranked, chosen, objective.mode, keep_all, SEARCH_LIMIT,
+                                                    own_query), chosen
+
+    ranked, outcome, selection, links = rank(entries)
+    best = ranked[0].item_id if ranked and ranked[0].item_id in {r.item_id for r in selection.presented} else None
+    full = preload(deps, chat_id, entries, best, outcome)
+    if full is not None:  # rank again with the full record: what is presented reflects it, never the summary
+        entries = [(full if item.id == full.id else item, linked, prior) for item, linked, prior in entries]
+        ranked, outcome, selection, links = rank(entries)
     items = {item.id: item for item, _, _ in entries}
     revision = state.get("result_revision", 0) + 1
     refs = []
@@ -383,8 +395,6 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
             found_by=found[item.id], confidence=r.confidence, verification=r.verification, theme_status=theme_status,
             shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision))
     considered = [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered]
-    if outcome == "strong" and len(refs) == 1:
-        preload(deps, chat_id, refs[0], state)
     if not refs:  # nothing to present: the list on screen (if any) stays the current one, with its numbers
         return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered,
                 "presentation": selection.to_dict()}
@@ -431,18 +441,24 @@ def recheck(item: ItemDetails, ref: ResultRef, state: dict) -> tuple[ItemDetails
     return item, note
 
 
-def preload(deps, chat_id: str, ref: ResultRef, state: dict) -> None:
-    """One confidently matched item: its full record goes into the chat's short-term memory now (one details
-    request, within the turn budget), checked again like "More details" does. Any failure: the summary stays."""
-    item = deps.memory.get(chat_id, ref.id)
-    if item is None or item.record == "full" or deps.catalog is None:
-        return
+def preload(deps, chat_id: str, entries: list, item_id: str | None, outcome: str) -> ItemDetails | None:
+    """The one confident match (item_id: the best of a "strong" ranking, about to be shown), known only from a
+    summary: its full record (one details request, within the turn budget), kept in the chat's short-term memory.
+    The caller ranks again with it before anything is shown. Any failure: None, and the summary stays."""
+    if outcome != "strong" or item_id is None or deps.catalog is None:
+        return None
+    summary = next((item for item, _, _ in entries if item.id == item_id), None)
+    if summary is None or summary.record == "full":
+        return None
     try:
-        full = deps.catalog.get(ref.id)
+        full = deps.catalog.get(item_id)
     except (CatalogError, budget.BudgetExhausted, budget.NoActiveBudget):
-        return
-    if full is not None:
-        deps.memory.put(chat_id, [recheck(full, ref, state)[0]])
+        return None
+    if full is None or full.id != item_id:
+        return None
+    full = full.model_copy(update={"record": "full"})
+    deps.memory.put(chat_id, [full])
+    return full
 
 
 def unchecked_hypotheses(state: dict) -> list[Identification]:

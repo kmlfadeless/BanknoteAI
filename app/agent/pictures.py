@@ -24,7 +24,7 @@ import requests
 
 from app.agent import countries
 from app.agent.catalog import base_number, catalog_number
-from app.domain.denomination import MULTIPLIERS, face_value
+from app.domain.denomination import MULTIPLIERS, item_value
 from app.agent.schemas import CurrencyOverview, Identification, ItemDetails, ItemKind, Picture, SearchCriteria
 
 log = logging.getLogger(__name__)
@@ -207,7 +207,7 @@ def front_and_back(fitting_: list[Picture]) -> list[Picture]:
 
 def fitting(item: ItemDetails, found: list[Picture]) -> list[Picture]:
     """All files whose names fit this item (program logic), in the order Commons found them."""
-    value = face_value(item.denomination) or face_value(item.title)
+    value = item_value(item.denomination, item.title)
     years = [int(y) for y in _YEAR.findall(item.years or "")]
     pick = catalog_number(item.catalog_ids.pick)
     pick = base_number(pick) if pick else None

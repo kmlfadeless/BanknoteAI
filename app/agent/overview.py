@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 
-from app.domain.denomination import face_value
+from app.domain.denomination import item_value
 from app.agent.schemas import ItemDetails
 
 PAGE_SIZE = 50  # Numista's largest page: one request
@@ -35,7 +35,7 @@ def of_currency(items: list[ItemDetails], names: list[str]) -> list[ItemDetails]
 def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:
     """Lowest value first; items without a readable value last; then by years."""
     def key(item: ItemDetails) -> tuple[float, str]:
-        value = face_value(item.denomination) or face_value(item.title)
+        value = item_value(item.denomination, item.title)
         return (value if value is not None else math.inf, item.years)
     return sorted(items, key=key)
 

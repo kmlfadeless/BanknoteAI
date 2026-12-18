@@ -128,6 +128,13 @@ def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str]
     return None
 
 
+def item_value(denomination: str | None, title: str | None) -> float | None:
+    """An item's face value: from its value text, else from its title. 0 is a value (zero euro souvenir notes), not a
+    missing one: only None falls back."""
+    value = face_value(denomination)
+    return value if value is not None else face_value(title)
+
+
 def unit_of_record(denomination: str | None, title: str | None) -> str | None:
     """A catalog record's unit: from its face value text, else from its title when the title has the same amount
     (a summary's value is a bare number: "50"; its title says "50 Kapeek")."""

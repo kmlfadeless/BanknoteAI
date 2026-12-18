@@ -4,7 +4,6 @@ details preload of one confident match. Synthetic data and fakes only: no networ
 
 from app.agent import countries, overview
 from app.agent.memory import ShortTermMemory
-from app.agent.schemas import ResultRef
 from app.services import budget, search_flow
 from tests.test_scenarios import FIXTURE, FixtureCatalog, fx, note  # noqa: F401 (fx: the fixture)
 
@@ -59,15 +58,16 @@ class _Deps:
         self.catalog, self.memory = catalog, ShortTermMemory(ttl_seconds=60)
 
 
-def test_one_confident_match_is_preloaded_once_into_short_term_memory():
+def test_a_preload_only_for_one_strong_summary_and_never_twice():
     catalog = FixtureCatalog(FIXTURE)
     deps = _Deps(catalog)
     summary = note("fx-in-100", "India", "100", "Rupees", "2000-2010").model_copy(update={"record": "summary"})
-    deps.memory.put("chat-1", [summary])
-    ref = ResultRef(id="fx-in-100", number=1, kind="banknote", numista_id="N#fx-in-100")
+    entries = [(summary, 0, 0)]
     with budget.opened(budget.TurnBudget(budget.BudgetLimits())):
-        search_flow.preload(deps, "chat-1", ref, {"criteria": {}})
-        search_flow.preload(deps, "chat-1", ref, {"criteria": {}})  # already full: nothing more
+        assert search_flow.preload(deps, "chat-1", entries, "fx-in-100", "tentative") is None
+        full = search_flow.preload(deps, "chat-1", entries, "fx-in-100", "strong")
+        assert full is not None and full.record == "full"
+        assert search_flow.preload(deps, "chat-1", [(full, 0, 0)], "fx-in-100", "strong") is None
     assert deps.memory.get("chat-1", "fx-in-100").record == "full" and catalog.calls["details"] == 1
 
 
@@ -79,7 +79,7 @@ def test_a_preload_failure_keeps_the_summary():
     deps = _Deps(Broken(FIXTURE))
     summary = note("fx-in-5", "India", "5", "Rupees", "2000").model_copy(update={"record": "summary"})
     deps.memory.put("chat-1", [summary])
-    search_flow.preload(deps, "chat-1", ResultRef(id="fx-in-5", number=1, kind="banknote", numista_id="N#fx-in-5"), {"criteria": {}})
+    assert search_flow.preload(deps, "chat-1", [(summary, 0, 0)], "fx-in-5", "strong") is None
     assert deps.memory.get("chat-1", "fx-in-5").record == "summary"
 
 

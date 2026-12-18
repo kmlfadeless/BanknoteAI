@@ -3,6 +3,10 @@
 Reading "the 70s", "around 1900" or "the newest one" is the analyzer's job (one structured LLM call per message);
 this module only validates the reading and turns an era into years. era: "current" (the newest, still in use),
 "old" (old, years unknown), "unknown" (the customer does not know).
+
+An era is an approximate SEARCH criterion, not proof of when an item circulated: "Modern" means issued in the last
+CURRENT_SPAN years, "Historical" first issued before that. The two meet without a gap. Years the customer gives
+always win over the era.
 """
 
 from __future__ import annotations
@@ -13,8 +17,8 @@ Era = str  # "current" | "old" | "unknown"
 
 FIRST_YEAR = 1500
 BEFORE_SPAN = 50  # "until 1996", no start: 1946-1996
-CURRENT_SPAN = 25  # "the current one": issued in the last 25 years (series stay in use for a long time)
-OLD_AGE = 30  # "old", no years: issued more than 30 years ago
+CURRENT_SPAN = 25  # "Modern": issued in the last 25 years (this year - 25 .. this year)
+OLD_AGE = CURRENT_SPAN + 1  # "Historical", no years: up to this year - 26, the year before "Modern" starts
 
 
 def valid_years(year_from: int | None, year_to: int | None,

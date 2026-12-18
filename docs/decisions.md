@@ -111,9 +111,11 @@ listed); it says when one page is not the whole collection, and invites a narrow
 *Why:* a long list hides the useful choice. Invented popularity or collection sizes would be false.
 
 **D21. One details preload for one confident match.**
-When a search ends with a single strong match, its full record is fetched once into the chat's short-term memory
-(the turn budget allows one details request). Other details are fetched only on "More details". A failure keeps
-the summary.
+When a search ranks one item as a strong match and that item is only a summary, its full record is fetched once
+into the chat's short-term memory (the turn budget allows one details request), and the list is ranked again with
+it BEFORE anything is shown. Statuses, confidence and the outcome come from the full record; a record that
+contradicts the customer is never presented as verified. Other details are fetched only on "More details". A
+failure keeps the summary and its ranking.
 *Why:* the customer is likely to open that card; no other card is paid for in advance.
 
 **D22. Lean model calls, measured.**
@@ -132,3 +134,8 @@ Identification and thematic lists are ranked by evidence (the model's order brea
 hypothesis model's order (relevance, notability, variety) decides which of the shown items come first, before the
 cap of 5; items no hypothesis named come last. Only a currency overview presents its examples by ascending value.
 No popularity figures are used or invented.
+
+**D24. Eras are approximate search criteria.**
+"Modern" means issued in the last 25 years; "Historical" means first issued before that. The two meet without a
+gap (`app/agent/periods.py`). Years the customer gives always win over the era. An era narrows the search; it
+does not prove when an item circulated.
