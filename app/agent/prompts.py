@@ -64,13 +64,21 @@ EXPIRED = ("(The catalog details are only kept while the chat is active. Without
 
 FINISH = "Glad I could help! The result is saved in your **Found** list. Start a new chat to search for another one."
 
+# The face value contract: the LLM normalizes a stated value to digits (our parser reads digits, not words); the
+# customer's own words stay in the conversation and go to the hypotheses unchanged.
+DENOMINATION_RULE = ('denomination: only a face value they state, as digits followed by the unit as written ("one '
+                     'million Mark" -> "1000000 Mark", "five thousand rubles" -> "5000 rubles", "half a dollar" -> '
+                     '"0.5 dollar", "1/2 kopek" -> "0.5 kopek", "zero euro" -> "0 euro", "a dollar coin" -> '
+                     '"1 dollar"); never a year.')
+
 FIRST_DESCRIPTION_SYSTEM = """Extract search details from a customer's first message about a {kind}. Only what
 they say. intent: describe, not_english (quoted inscriptions may be any language) or off_topic. search_mode:
 identification (one item they have), thematic_search (items showing a theme or material), currency_overview (a
 currency or country in general), catalog_lookup (a Pick/KM number). place: the issuer in their words, uncertainty
-kept; bought_in: where they got it; not_place: ruled out. denomination as written, never a year. One year: year_from
-= year_to; "the 70s": 1970-1979. era: current, old, unknown. sides: claimed_side only if named; features: what is
-shown; inscriptions verbatim. unknown_fields / unrestricted_fields (they don't know / don't mind): country,
+kept; bought_in: where they got it; not_place: ruled out. {denomination_rule} One year: year_from = year_to; "the
+70s": 1970-1979. era: current, old, unknown. sides: put everything shown (animals, people, buildings, objects) in
+features and the colours in colors, also when no side is named (then claimed_side unknown; front = obverse, back =
+reverse); inscriptions verbatim. unknown_fields / unrestricted_fields (they don't know / don't mind): country,
 denomination, period, theme, colors, currency, catalog_number, material. mentions_defect: misprints."""
 
 ANALYZE_SYSTEM = """Read the customer's LAST message in a chat that finds a banknote or coin. Stage: {phase}
@@ -93,7 +101,7 @@ criteria_update: only what THIS message changes. place: the issuer in their word
 they got it; not_place: ruled out. claimed_side only if named; features: what is shown; inscriptions verbatim. One
 year: year_from = year_to; "around 1980": 1975-1985; a face value is not a year. era: current, old, unknown.
 unknown_fields / unrestricted_fields only when named. removed_features: themes dropped; excluded_features: themes
-ruled out ("not electric trains"). mentions_defect: misprints."""
+ruled out ("not electric trains"). mentions_defect: misprints. {denomination_rule}"""
 
 OVERVIEW_SYSTEM = """You are an expert in {kind}s (numismatics). The customer wants to see all {kind}s of a currency.
 From what they said and your own knowledge, name the currency: the issuing country, the currency, how catalog titles

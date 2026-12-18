@@ -2,8 +2,8 @@
 real model through OpenRouter. Run only with `make test-llm` (BANKNOTEAI_LIVE_LLM=1); skipped everywhere else.
 
 Everything else is mocked: a synthetic catalog (no Numista adapter at all: zero Numista requests), fake Commons
-pictures, a fake QA agent, no tracing. A hard cumulative budget (tests/live/budget.py) stops before the 51st real
-request, retries are off. Assertions are about structured results (criteria, objective, hypotheses, requests),
+pictures, a fake QA agent, no tracing. A daily and a per-run request limit (tests/live/budget.py) stop before a
+request over either is sent, retries are off. Assertions are about structured results (criteria, objective, hypotheses, requests),
 never about the model's wording.
 """
 
@@ -83,6 +83,14 @@ def live(request):
     return Live()
 
 
+def facts(state) -> str:
+    """For an assertion message: what the extraction and the hypotheses gave (synthetic test input, our own data)."""
+    criteria = {k: v for k, v in state.get("criteria", {}).items() if v not in (None, [], "", {})}
+    criteria.pop("observations", None)
+    hypotheses = [(i.get("title"), i.get("country")) for i in state.get("identifications", [])]
+    return f"criteria={criteria} asked={state.get('objective', {}).get('asked')} hypotheses={hypotheses}"
+
+
 def countries_of(hypotheses):
     return {c for h in hypotheses for c in countries.find_places(h.country).countries}
 
@@ -108,9 +116,14 @@ def test_coin_visual_description_without_a_country(live):
     live.start("coin", "modern")
     live.say("A golden coloured one dollar coin with a loon swimming on a lake")
     state = live.state()
-    assert state["item_kind"] == "coin" and state["objective"]["mode"] == "identification"
-    assert not state["criteria"]["countries"]  # the customer gave no country: none invented as a fact
-    assert "ca" in countries_of(live.hypotheses())  # the hypotheses infer it
+    assert any(s["features"] for s in state["criteria"]["sides"]), facts(state)  # what is shown is kept
+    assert face_value(state["criteria"]["denomination"]) == 1, facts(state)
+    if state["objective"]["asked"]:  # at most one useful question; "I don't know" never blocks
+        live.say("I don't know")
+        state = live.state()
+    assert state["item_kind"] == "coin" and state["objective"]["mode"] == "identification", facts(state)
+    assert not state["criteria"]["countries"], facts(state)  # the customer gave no country: none invented as a fact
+    assert "ca" in countries_of(live.hypotheses()), facts(state)  # the hypotheses infer it
 
 
 def test_zero_euro_souvenir_note(live):
@@ -135,8 +148,9 @@ def test_historical_issuer(live):
     live.say("German inflation money from 1923, one million Mark")
     state = live.state()
     places = {*state["criteria"]["countries"], *state["criteria"]["related_countries"]}
-    assert places & {"de", "weimar_republic", "german_empire"}
-    assert state["criteria"]["year_from"] == 1923 and face_value(state["criteria"]["denomination"]) == 1e6
+    assert places & {"de", "weimar_republic", "german_empire"}, facts(state)
+    assert state["criteria"]["year_from"] == 1923, facts(state)
+    assert face_value(state["criteria"]["denomination"]) == 1e6, facts(state)  # "one million": normalized to digits
 
 
 def test_thematic_search_and_a_short_reply(live):

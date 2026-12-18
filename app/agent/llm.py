@@ -124,10 +124,12 @@ class LlmBrain:
         objective = objective or {}
         if is_first_description(phase, items, objective) and messages:
             # Nothing to relate the message to yet: a compact extraction of the last message only.
-            system = SystemMessage(prompts.FIRST_DESCRIPTION_SYSTEM.format(kind=kind or "banknote or coin"))
+            system = SystemMessage(prompts.FIRST_DESCRIPTION_SYSTEM.format(kind=kind or "banknote or coin",
+                                                                           denomination_rule=prompts.DENOMINATION_RULE))
             return self._first_reader.invoke([system, HumanMessage(str(messages[-1].content))]).to_analysis()
         system = SystemMessage(prompts.ANALYZE_SYSTEM.format(
             phase=phase, kind=kind or "not chosen yet", items=items or "none",
+            denomination_rule=prompts.DENOMINATION_RULE,
             objective=json.dumps({k: v for k, v in objective.items() if k != "asked"}, ensure_ascii=False),
             asked=", ".join(objective.get("asked") or []) or "nothing"))
         history = [m if len(str(m.content)) <= HISTORY_CHARS or m is messages[-1]
