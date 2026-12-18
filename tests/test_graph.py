@@ -33,14 +33,32 @@ def test_a_new_chat_greets_and_offers_the_buttons_before_any_input(chat):
     assert view["messages"] == [{"role": "assistant", "text": prompts.WELCOME}] and view["phase"] == "choose_kind"
 
 
-def test_buttons_set_kind_and_method_without_the_llm(chat):
+def test_buttons_set_kind_and_era_without_the_llm(chat):
     # Nothing is queued for the scripted analyzer: it would fail if it were called.
-    assert texts(chat.choose("coin")) == [prompts.ASK_METHOD.format(kind="coin")]
-    assert chat.state()["phase"] == "choose_method"
-    assert texts(chat.method()) == [prompts.ASK_DESCRIPTION.format(kind="coin")]
+    assert texts(chat.choose("coin")) == [prompts.ASK_ERA.format(kind="coin")]
+    assert chat.state()["phase"] == "choose_era"
+    assert texts(chat.era("historical")) == [prompts.ASK_DESCRIPTION.format(kind="coin")]
     state = chat.state()
     assert (state["item_kind"], state["method"], state["phase"]) == ("coin", "description", "describe")
-    assert [m["text"] for m in chat.service.history(chat.id) if m["role"] == "user"] == ["Coin", "By description"]
+    assert state["criteria"]["era"] == "old" and state["objective"]["history"][0]["fields"] == ["period"]
+    assert [m["text"] for m in chat.service.history(chat.id) if m["role"] == "user"] == ["Coin", "Historical"]
+
+
+@pytest.mark.parametrize("period, era, status", [("modern", "current", None), ("unknown", "unknown", "unknown")])
+def test_the_era_buttons_are_never_asked_again(chat, period, era, status):
+    chat.start(era=period)
+    state = chat.state()
+    assert state["criteria"]["era"] == era and state["objective"]["statuses"].get("period") == status
+    chat.say("a green note with a bridge", intent="describe",
+             criteria_update={"sides": [{"features": ["bridge"], "colors": ["green"]}]})
+    assert "period" not in [f for a in chat.state()["objective"]["history"][1:] for f in a["fields"]]
+
+
+def test_the_description_may_be_typed_instead_of_clicking_an_era(chat):
+    chat.choose()
+    chat.say("Ukrainian 100 hryvnias 2014", intent="describe",
+             criteria_update={"place": "Ukraine", "denomination": "100", "year_from": 2014, "year_to": 2014})
+    assert chat.state()["phase"] != "choose_era" and chat.state()["criteria"]["countries"] == ["ua"]
 
 
 def test_out_of_order_actions_are_refused(chat):
@@ -51,11 +69,11 @@ def test_out_of_order_actions_are_refused(chat):
     chat.choose("banknote")
     with pytest.raises(ChatStateError):
         chat.choose("coin")
-    with pytest.raises(ChatStateError, match="photo is not available"):
-        chat.method("photo")
-    chat.method("description")
     with pytest.raises(ChatStateError):
-        chat.method("description")
+        chat.service.choose_method("user-1", chat.id, "description")  # the start no longer asks the method
+    chat.era("modern")
+    with pytest.raises(ChatStateError):
+        chat.era("modern")
     assert chat.state()["item_kind"] == "banknote"
 
 
@@ -69,7 +87,7 @@ def test_other_scripts_are_answered_without_the_llm(chat):
 def test_other_latin_languages_are_recognised_by_the_analyzer(chat):
     chat.start()
     assert texts(chat.say("Ich suche einen Geldschein", intent="not_english")) == [prompts.NOT_ENGLISH]
-    assert chat.state()["phase"] == "describe"
+    assert chat.state()["phase"] == "choose_era"  # the open question stays open
 
 
 def test_quoted_inscriptions_in_other_scripts_are_fine(chat):
@@ -115,7 +133,7 @@ def test_related_countries_follow_new_years(chat):
 def test_off_topic_gets_a_reminder_and_keeps_the_phase(chat):
     chat.start("coin")
     assert texts(chat.say("what's the weather?", intent="off_topic")) == [prompts.OFF_TOPIC.format(target="coin")]
-    assert chat.state()["phase"] == "describe"
+    assert chat.state()["phase"] == "choose_era"  # the open question stays open
 
 
 def test_broad_description_gets_clarifying_questions_until_the_limit(chat):
@@ -432,7 +450,7 @@ def test_no_period_is_asked_once_with_buttons(chat):
     assert chat.brain.identify_calls == 0  # nothing searched yet
     reply = chat.service.choose_period("user-1", chat.id, "unknown")  # no LLM reading for the click
     assert chat.state()["phase"] == "results" and chat.state()["criteria"]["era"] == "unknown"
-    assert [m["text"] for m in chat.service.history(chat.id) if m["role"] == "user"][-1] == "I don't know"
+    assert [m["text"] for m in chat.service.history(chat.id) if m["role"] == "user"][-1] == "Unknown"
     # More details later: not asked again.
     chat.say("it had a bridge", intent="describe", criteria_update={"sides": [{"features": ["bridge"]}]})
     assert chat.state()["phase"] != "choose_period"
@@ -487,7 +505,7 @@ def test_the_period_reading_is_validated_and_a_new_one_replaces_the_old(chat):
 
 
 def test_period_buttons_only_while_asked(chat):
-    chat.start()
+    chat.start(era="unknown")
     with pytest.raises(ChatStateError):
         chat.service.choose_period("user-1", chat.id, "modern")
     chat.say(intent="describe", criteria_update=NO_PERIOD)

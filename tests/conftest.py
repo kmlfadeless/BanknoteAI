@@ -5,9 +5,13 @@ from urllib.parse import urlparse
 # --- Offline guard (before anything from the app is imported) ------------------------------------------------------
 # The tests never use real credentials, never read the .env, never trace and never reach the internet. The only
 # connections allowed are local ones and the throwaway test database (scripts/test-offline.sh).
+# Live mode (BANKNOTEAI_LIVE_LLM=1, only `make test-llm`): the OpenRouter key stays and OpenRouter is reachable;
+# every other key is still removed and every other host still blocked (no Numista, no Commons, no tracing).
+LIVE_LLM = os.environ.get("BANKNOTEAI_LIVE_LLM") == "1"
 os.environ["BANKNOTEAI_NO_DOTENV"] = "1"
 for _name in ("NUMISTA_API_KEY", "OPENROUTER_API_KEY", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "GOOGLE_CLIENT_SECRET"):
-    os.environ[_name] = ""
+    if not (LIVE_LLM and _name == "OPENROUTER_API_KEY"):
+        os.environ[_name] = ""
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 os.environ["HF_HUB_OFFLINE"] = "1"
@@ -22,9 +26,21 @@ class OutboundNetworkBlocked(RuntimeError):
 _real_connect = socket.socket.connect
 
 
+_LIVE_HOST = "openrouter.ai"
+_live_addresses: set[str] = set()
+
+
+def _is_openrouter(host: str) -> bool:
+    if not LIVE_LLM:
+        return False
+    if host not in _live_addresses:  # resolved again on a miss: the provider's addresses may rotate
+        _live_addresses.update(info[4][0] for info in socket.getaddrinfo(_LIVE_HOST, 443))
+    return host in _live_addresses
+
+
 def _guarded_connect(self, address):
     host = address[0] if isinstance(address, tuple) else None
-    if host is not None and host not in _ALLOWED_HOSTS:
+    if host is not None and host not in _ALLOWED_HOSTS and not _is_openrouter(host):
         raise OutboundNetworkBlocked(f"tests may not connect to {host}")
     return _real_connect(self, address)
 
@@ -83,8 +99,9 @@ class ScriptedBrain:
         self.seen.append(criteria.model_dump_json())
         return self.overview_info
 
-    def identify(self, kind, criteria, objective=None):
+    def identify(self, kind, criteria, objective=None, description=""):
         self.identify_calls += 1
+        self.last_description = description
         self.last_objective = objective
         self.last_identify_criteria = criteria
         self.seen.append(criteria.model_dump_json())
@@ -142,12 +159,14 @@ def chat():
         def choose(self, kind="banknote"):
             return service.choose_kind("user-1", self.id, kind)
 
-        def method(self, method="description"):
-            return service.choose_method("user-1", self.id, method)
+        def era(self, period="unknown"):
+            return service.choose_period("user-1", self.id, period)
 
-        def start(self, kind="banknote"):
-            self.choose(kind)
-            return self.method()
+        def start(self, kind="banknote", era=None):
+            """Banknote / Coin, then Modern / Historical / Unknown if given (else the description is typed at once,
+            which the era question allows)."""
+            reply = self.choose(kind)
+            return self.era(era) if era else reply
 
         def say(self, text="…", **analysis):
             brain.queue(**analysis)
@@ -157,6 +176,27 @@ def chat():
             return service._graph.get_state({"configurable": {"thread_id": self.id}}).values
 
     return Chat()
+
+
+# --- Test kinds -------------------------------------------------------------------------------------------------------
+# unit: isolated (no graph run, no service, no database, no web app); integration: the offline end-to-end tests
+# (graph, chat service, Flask app or the test database); llm: live model tests (tests/live, `make test-llm` only).
+INTEGRATION_FIXTURES = {"chat", "fx", "client", "pool", "app"}
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "integration: offline end-to-end test (graph, service, web app, database)")
+    config.addinivalue_line("markers", "llm: live model test through OpenRouter (make test-llm only)")
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        if "tests/live/" in item.nodeid.replace("\\", "/"):
+            item.add_marker(pytest.mark.llm)
+            if not LIVE_LLM:
+                item.add_marker(pytest.mark.skip(reason="live model tests run only with make test-llm"))
+        elif INTEGRATION_FIXTURES & set(getattr(item, "fixturenames", ())):
+            item.add_marker(pytest.mark.integration)
 
 
 @pytest.fixture(autouse=True)

@@ -94,3 +94,24 @@ The customer's tool switches gate our knowledge wherever it is used: reference h
 `search_theme_knowledge`, issuer notes and the "which issuer?" question need `search_issuer_knowledge`, not only the
 search step's tool calls. Internal operations (the country finder, ranking, unit comparison) are not tools and cannot
 be switched off.
+
+**D19. Buttons first, then two semantic model stages.**
+Banknote / Coin and Modern / Historical / Unknown are buttons: no model call. A description typed instead of
+clicking an era is accepted. Then each message gets one structured extraction (criteria, intent, what answers the
+last question), and a search gets one hypothesis call. The hypothesis call sees both the structured facts and the
+customer's own typed words (button labels left out, at most 1500 characters, the latest last so a correction wins).
+Hypotheses are labelled as the model's (`source="model"`), never as customer facts. A missing or unknown country
+does not block them. Souvenir notes (zero euro) are an issuer of their own.
+*Why:* the structured criteria lose nuance, and the raw words alone lose the corrections the extraction resolved.
+
+**D20. Broad answers are a few ranked examples.**
+An overview shows 5 examples spread from the lowest to the highest value; a thematic answer shows at most 5. The
+rest stay in "Show the others" at no extra request. The scope text uses only counts we hold (what the catalog page
+listed); it says when one page is not the whole collection, and invites a narrower period, value or motif.
+*Why:* a long list hides the useful choice. Invented popularity or collection sizes would be false.
+
+**D21. One details preload for one confident match.**
+When a search ends with a single strong match, its full record is fetched once into the chat's short-term memory
+(the turn budget allows one details request). Other details are fetched only on "More details". A failure keeps
+the summary.
+*Why:* the customer is likely to open that card; no other card is paid for in advance.

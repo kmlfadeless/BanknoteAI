@@ -116,6 +116,18 @@ def _last_customer_text(state: SearchState) -> str:
     return next((str(m.content) for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
 
 
+BROAD_EXAMPLES = 5  # a broad answer (overview) shows this many ranked examples, the rest on request
+BUTTON_TEXTS = {"Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
+                "Modern (still issued)"}
+
+
+def _customer_words(state: SearchState) -> str:
+    """The customer's own typed messages (not the button labels), oldest first: the hypotheses see corrections."""
+    words = [str(m.content) for m in state["messages"] if isinstance(m, HumanMessage)
+             and str(m.content) not in BUTTON_TEXTS and not str(m.content).startswith("Number ")]
+    return "\n".join(words[-6:])
+
+
 def shown(state: SearchState) -> dict[int, ResultRef]:
     """The result list as shown: list number -> reference. Numbers stay the same for the whole result."""
     shown = state.get("results", []) if state.get("overview") else state.get("results", [])[:MAX_RESULTS_SHOWN]
@@ -170,14 +182,24 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {**_say(prompts.WELCOME), "phase": "choose_kind"}
 
     def set_item_kind(state: SearchState) -> dict:
-        """A click on Banknote or Coin: the kind came with the run's input."""
-        return {"phase": "choose_method"}
+        """A click on Banknote or Coin: the kind came with the run's input. Next: Modern / Historical / Unknown."""
+        return {**_say(prompts.ASK_ERA.format(kind=state["item_kind"])), "phase": "choose_era",
+                "method": "description", "objective": SearchObjective().model_dump(mode="json")}
 
-    def ask_method(state: SearchState) -> dict:
-        """The page shows the Photo (not available yet) / Description buttons."""
-        return _say(prompts.ASK_METHOD.format(kind=state["item_kind"]))
+    def set_era(state: SearchState) -> dict:
+        """A click on Modern / Historical / Unknown at the start: program logic, no LLM. The period counts as asked,
+        so the dialogue policy never asks it again; then the free-text description."""
+        era = {"modern": "current", "historical": "old", "old": "old", "unknown": "unknown"}[state["period_choice"]]
+        objective = dialogue.ask_record(SearchObjective(), dialogue.Decision("ask_period", ["period"], "start"))
+        objective.asked = []
+        if era == "unknown":
+            objective.statuses["period"] = ConstraintStatus.UNKNOWN
+        criteria = _criteria(state).model_copy(update={"era": era})
+        return {"criteria": criteria.model_dump(), "period_choice": None, "phase": "describe", "method": "description",
+                "objective": objective.model_dump(mode="json")}
 
     def set_method(state: SearchState) -> dict:
+        """Chats saved while the start asked "by photo / by description" (before the era buttons)."""
         return {"phase": "describe", "objective": SearchObjective().model_dump(mode="json")}
 
     def ask_description(state: SearchState) -> dict:
@@ -194,7 +216,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def set_period(state: SearchState) -> dict:
         """A click on Modern / Old / I don't know: program logic, no LLM."""
-        era = {"modern": "current", "old": "old", "unknown": "unknown"}[state["period_choice"]]
+        era = {"modern": "current", "historical": "old", "old": "old", "unknown": "unknown"}[state["period_choice"]]
         criteria = _criteria(state).model_copy(update={"era": era})
         objective = objective_of(state)
         objective.asked = []
@@ -284,7 +306,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                   "dialogue": {"intent": analysis.intent, "proposed_mode": str(proposed) if proposed else None,
                                "turn": turn.changes, "decision": decision.to_dict(),
                                "statuses": dialogue.statuses(objective, criteria)}}
-        if state["phase"] == "choose_period":  # typed instead of clicking: the answer to the period question
+        if state["phase"] in ("choose_period", "choose_era"):  # typed instead of clicking
             result["phase"] = "describe"
         if state["phase"] in AFTER_RESULTS and decision.action != "acknowledge":  # a fresh list follows
             result |= {"selected_item_ids": [], "pending_question": None}
@@ -350,7 +372,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         """Hypotheses before the lookup: our LLM's own (no catalog data involved) and our sourced reference notes on
         the required themes. A thematic search asks the LLM for items showing the theme, not for one item."""
         objective, criteria = objective_of(state), _criteria(state)
-        found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary())
+        found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary(),
+                                    description=_customer_words(state))
         found += search_flow.reference_hypotheses(criteria, objective, found, tools_on(runtime))
         return {"identifications": [i.model_dump() for i in found]}
 
@@ -475,23 +498,25 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if not kept:
             return {"search_failed": False, "last_search": last_search, "catalog_hits": []}
         deps.memory.put(runtime.context.chat_id, kept)
+        shown_items = overview.representatives(kept, BROAD_EXAMPLES)  # a few ranked examples; the rest on request
         refs = []
         revision = state.get("result_revision", 0) + 1
-        for number, item in enumerate(kept, 1):
+        for number, item in enumerate(shown_items, 1):
             numista_id = item.catalog_ids.numista or item.id
             refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
                                   url=numista_url(numista_id, item.kind), found_by="currency overview",
                                   revision=revision))
         return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
                 "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True,
-                "result_revision": revision, "considered": []}
+                "result_revision": revision,
+                "considered": [{"id": i.id, "found_by": "currency overview"} for i in kept if i not in shown_items]}
 
     def report_no_overview(state: SearchState) -> dict:
         return _say(prompts.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
 
     def present_overview(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """The overview's list (the customer asked about the collection): every item of the page, saved in Found,
-        with honest coverage: one catalog page is never called the whole collection."""
+        """The overview's answer: a few representative examples of the page (lowest to highest value), saved in
+        Found, with the scope in counts we really have: one catalog page is never called the whole collection."""
         plan, kind, chat_id = state["overview_plan"], state["item_kind"], runtime.context.chat_id
         refs = [ResultRef(**r) for r in state["results"]]
         deps.store.add(chat_id, runtime.context.user_id, kind, refs)
@@ -500,13 +525,14 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         intro = prompts.OVERVIEW_INTRO.format(
             kinds=f"{kind.capitalize()}s",
             currency=(info.currency if info else _criteria(state).currency) or "currency",
-            country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to))
+            country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to),
+            shown=len(refs))
         coverage = state.get("last_search", {}).get("page_coverage", "unknown")
         full_page = state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE
-        if coverage == "partial" or (coverage == "unknown" and full_page):
-            footer = prompts.OVERVIEW_FOOTER_PAGE.format(count=len(refs), kinds_lower=f"{kind}s")
-        else:
-            footer = prompts.OVERVIEW_FOOTER.format(count=len(refs), kinds_lower=f"{kind}s")
+        count = state.get("last_search", {}).get("kept", len(refs))
+        template = prompts.OVERVIEW_FOOTER_PAGE if coverage == "partial" or (coverage == "unknown" and full_page) \
+            else prompts.OVERVIEW_FOOTER
+        footer = template.format(shown=len(refs), count=count, kinds_lower=f"{kind}s", kind=kind)
         message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
                                          revision=state.get("result_revision", 0))
         return {"messages": [message], "phase": "results", "published_revision": state.get("result_revision", 0),
@@ -631,6 +657,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "ask_item_kind"
         if state.get("phase") == "choose_kind":
             return "set_item_kind"
+        if state.get("phase") == "choose_era" and state.get("period_choice"):
+            return "set_era"
         if state.get("phase") == "choose_method":
             return "set_method"
         if state.get("phase") == "choose_period" and state.get("period_choice"):
@@ -650,7 +678,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "defect_notice"
         if analysis.intent == "off_topic":
             return "reply_off_topic"
-        if phase in ("describe", "choose_period"):  # choose_period: the years typed instead of a click
+        if phase in ("describe", "choose_period", "choose_era"):  # the period or description typed, no click
             return "merge_criteria"
         if analysis.intent == "request_more_results":  # the rest of the page first (free), else one more search
             return "show_considered" if state.get("considered") else (
@@ -714,12 +742,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     # --- Graph -----------------------------------------------------------------------------------------------
     graph = StateGraph(SearchState, context_schema=ChatContext)
-    replies = (ask_item_kind, ask_method, ask_description, ask_period, ask_years, reply_not_english,
+    replies = (ask_item_kind, ask_description, ask_period, ask_years, reply_not_english,
                reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
                present_results, mark_mine, show_considered,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
-    steps = (set_item_kind, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results,
+    steps = (set_item_kind, set_era, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results,
              identify_item, search_catalog, search_more, compare_results, name_items, find_pictures, name_currency,
              browse_currency)
     for node in (*steps, *replies):
@@ -731,9 +759,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                "identify_item"]
     graph.add_conditional_edges(
         START, route_start,
-        ["ask_item_kind", "set_item_kind", "set_method", "set_period", "mark_mine", "search_more", "analyze_input",
-         "reply_not_english"])
-    graph.add_edge("set_item_kind", "ask_method")
+        ["ask_item_kind", "set_item_kind", "set_era", "set_method", "set_period", "mark_mine", "search_more",
+         "analyze_input", "reply_not_english"])
+    graph.add_edge("set_item_kind", END)
+    graph.add_edge("set_era", "ask_description")
     graph.add_edge("set_method", "ask_description")
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])

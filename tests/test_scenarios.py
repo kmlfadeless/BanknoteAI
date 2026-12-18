@@ -182,7 +182,8 @@ def test_d_all_indian_banknotes_is_one_overview_with_honest_coverage(fx):
                    criteria_update={"place": "India"})
     assert fx.fixture.calls == {"search": 0, "browse": 1, "number": 0, "details": 0, "figures": 0}
     text = texts(reply)[0]
-    assert "whole collection is saved" not in text and len(fx.state()["results"]) == 7
+    assert "whole collection is saved" not in text and len(fx.state()["results"]) == 5  # examples, not all 7
+    assert "5 of the 7" in text and fx.state()["considered"]
 
 
 # --- E. Cows, then "forget the cows, show all denominations" --------------------------------------------------------

@@ -37,7 +37,7 @@ def test_the_photo_method_and_direct_submissions_are_refused(chat):
 
     chat.choose()
     with pytest.raises(ChatStateError, match="not available"):
-        chat.service.choose_method("user-1", chat.id, "photo")
+        chat.service.choose_method("user-1", chat.id, "photo")  # the photo method stays refused (unavailable)
     with pytest.raises(ImageUnavailable):
         chat.service.submit_photo("user-1", chat.id)
 

@@ -53,12 +53,17 @@ def test_saying_one_of_an_overview_is_theirs_keeps_only_that_in_found(chat):
     assert [i.numista_id for i in entry.items] == ["N#D2"]
 
 
-def test_more_than_eight_are_all_shown_in_an_overview(chat, monkeypatch):
+def test_a_broad_overview_shows_five_representative_examples_and_the_rest_on_request(chat, monkeypatch):
     many = [item(f"{n} Demo Dollars", f"{n} Demo Dollars", "2005").model_copy(
         update={"id": f"demo-x-{n}", "country": "Demo Republic"}) for n in range(1, 13)]
     monkeypatch.setattr(chat.catalog, "browse", lambda *args: (args[-1].append({"hits": 12}), many)[1])
     reply = overview_chat(chat)
-    assert len(reply["messages"][-1]["picker"]["items"]) == 12 and chat.state()["last_search"]["requests"] == 1
+    shown = [i["numista_id"] for i in reply["messages"][-1]["picker"]["items"]]
+    assert shown[0] == "demo-x-1" and shown[-1] == "demo-x-12" and len(shown) == 5  # lowest to highest value
+    assert chat.state()["last_search"]["requests"] == 1
+    assert "5 of the 12" in reply["messages"][-1]["text"]  # the scope in counts we really have
+    chat.say("show me the others", intent="request_more_results")
+    assert len(chat.state()["results"]) == 7 and chat.state()["last_search"]["requests"] == 1  # no new request
 
 
 def test_an_overview_without_a_place_asks_for_the_country(chat):

@@ -40,6 +40,14 @@ def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:
     return sorted(items, key=key)
 
 
+def representatives(items: list[ItemDetails], count: int) -> list[ItemDetails]:
+    """count examples spread over a list ordered by face value (lowest, highest and between), in that order."""
+    if len(items) <= count:
+        return list(items)
+    step = (len(items) - 1) / (count - 1)
+    return [items[round(i * step)] for i in range(count)]
+
+
 def years_text(year_from: int | None, year_to: int | None) -> str:
     if year_from and year_to and year_from != year_to:
         return f"{year_from}–{year_to}"

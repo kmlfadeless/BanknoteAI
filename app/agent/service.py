@@ -41,7 +41,7 @@ MAX_MESSAGE_LENGTH = 2000
 ITEM_KINDS = ("banknote", "coin")
 METHODS = ("description", "photo")
 AVAILABLE_METHODS = ("description",)  # identification by photo: later
-PERIODS = {"modern": "Modern (still issued)", "old": "Old", "unknown": "I don't know"}
+PERIODS = {"modern": "Modern", "historical": "Historical", "old": "Historical", "unknown": "Unknown"}
 
 
 def display_title(title: str | None, kind: str | None) -> str:
@@ -165,11 +165,13 @@ class ChatService:
         raise ImageUnavailable("not_implemented", "Identification by photo is coming soon.")
 
     def choose_period(self, user_id: str, chat_id: str, period: str) -> dict:
-        """A click on Modern / Old / I don't know. Program logic: no LLM call."""
+        """A click on Modern / Historical / Unknown: at the start, or when the dialogue asks about the period.
+        Program logic: no LLM call."""
         if period not in PERIODS:
             raise ChatStateError("Choose one of the options.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(PERIODS[period])], "period_choice": period},
-                         lambda phase: phase == "choose_period", "The chat is not asking about the period right now.")
+                         lambda phase: phase in ("choose_period", "choose_era"),
+                         "The chat is not asking about the period right now.")
 
     def mark_mine(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
         """"This is mine" under a listed item: Found keeps only that item. Program logic: no LLM call."""

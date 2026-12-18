@@ -5,11 +5,11 @@ WELCOME = (
     "Please note: I only search for items as they were officially issued, not for misprints or other printing defects."
 )
 
-ASK_METHOD = "A {kind}. How would you like to identify it?"
+ASK_ERA = "A {kind}. Is it modern (still issued) or historical? Choose below, or choose Unknown."
 
 ASK_DESCRIPTION = (
-    "Please describe the {kind}: country, face value, year, colors, and what is shown on it. You can describe one "
-    "side or both; it's fine if you are not sure which side is the front."
+    "Please describe the {kind} in your own words. Anything you know helps: the country, face value, year, colors, "
+    "words printed on it and what is shown. You can describe one side or both; leave out what you are not sure of."
 )
 
 ASK_PERIOD = (
@@ -134,19 +134,21 @@ Also list its main {kind}s (notes): each face value with the year(s) printed on 
 Pick (banknotes) or KM (coins) number only when you are sure. Only list what you are sure was issued."""
 
 OVERVIEW_INTRO = (
-    "{kinds} of the **{currency}** ({country}, {years}), from the lowest value. Open **More details** on any of them "
-    "to read more:"
+    "{kinds} of the **{currency}** ({country}, {years}): {shown} examples from the lowest to the highest value. Open "
+    "**More details** on any of them to read more:"
 )
 
+# Scope in counts we actually have (the items on the catalog page we got), never a collection size.
 OVERVIEW_FOOTER = (
-    "These {count} {kinds_lower} are saved in your **Found** list. Ask me anything about them, or describe one and "
-    "I'll look for it."
+    "These are {shown} of the {count} {kinds_lower} the catalog listed for this currency and period; they are saved "
+    "in your **Found** list. Ask for the others, tell me a period, a face value or what is shown to narrow it down, "
+    "or describe your {kind} and I'll look for it."
 )
 
 OVERVIEW_FOOTER_PAGE = (
-    "These {count} {kinds_lower} from one catalog page are saved in your **Found** list; it is not the whole "
-    "collection, the catalog has more for these years. Tell me a narrower period to see others, or ask me about "
-    "these."
+    "These are {shown} of the {count} {kinds_lower} on one catalog page; the catalog has more for these years, so "
+    "this is not the whole collection. They are saved in your **Found** list. Ask for the others, or tell me a "
+    "narrower period, a face value or what is shown."
 )
 
 OVERVIEW_PARTIAL = ("This is one page of the catalog: it has more for these years. Tell me the years you are "
@@ -188,8 +190,10 @@ Most useful missing details: {missing}
 Ask ONE short, friendly question about the most useful missing detail. Never ask for something the customer
 already said they don't know or don't care about. Do not invent facts and do not suggest specific items."""
 
-IDENTIFY_SYSTEM = """You are an expert in {kind}s (numismatics). From the customer's description only, name the
-officially issued {kind}s it most likely is, most likely first, at most 5. Use your own knowledge.
+IDENTIFY_SYSTEM = """You are an expert in {kind}s (numismatics). From the customer's facts and own words (a later
+correction wins), name the {kind}s it most likely is, most likely first, at most 5. Use your own knowledge: these are
+hypotheses, not facts. An unknown or unclear country does not stop you: infer the likely issuers from the rest.
+Officially issued items, and souvenir notes when described (zero euro notes: country "Zero euro souvenir notes").
 - Each candidate is looked up in a catalog by its country and its {number} number, so give the number whenever you
   know it (e.g. "{example}"), and leave it empty if you don't: a wrong number finds the wrong item.
 - country: the issuing country's usual English name ("Soviet Union", not "Russia", for a 1961 ruble).
@@ -199,6 +203,7 @@ officially issued {kind}s it most likely is, most likely first, at most 5. Use y
   it is still issued.
 - If the description fits several face values or series, list them as separate candidates.
 If the description fits nothing you know, return an empty list. Misprints and printing defects are not covered."""
+
 
 IDENTIFY_THEMATIC = """
 This customer does not identify one item: they look for {kind}s that SHOW {themes}{exclusions}. List up to 6

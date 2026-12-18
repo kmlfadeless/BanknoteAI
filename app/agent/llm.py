@@ -18,7 +18,8 @@ from app.agent.schemas import CurrencyOverview, Identification, Identifications,
 
 log = logging.getLogger(__name__)
 
-HISTORY_FOR_ANALYSIS = 8  # last messages the analyzer sees
+HISTORY_FOR_ANALYSIS = 4  # last messages the analyzer sees (it also gets what we know so far, as data)
+DESCRIPTION_CHARS = 1500  # the customer's own words given to the identification (latest kept)
 
 
 class Brain(Protocol):
@@ -28,9 +29,11 @@ class Brain(Protocol):
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str: ...
 
-    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None) -> list[Identification]:
-        """The LLM's own idea of what the item is (no catalog data involved); for a thematic search, items that
-        show the theme (objective: SearchObjective.summary())."""
+    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
+                 description: str = "") -> list[Identification]:
+        """The LLM's own ranked hypotheses of what the item is (no catalog data involved), from the structured
+        criteria (the customer's facts) and the customer's own words (description: their messages, corrections
+        included); for a thematic search, items that show the theme (objective: SearchObjective.summary())."""
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
         """The currency the customer asks about in general (no catalog data involved)."""
@@ -88,7 +91,8 @@ class LlmBrain:
         ))
         return str(self._model.invoke([system, HumanMessage("Write the question.")]).content)
 
-    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None) -> list[Identification]:
+    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
+                 description: str = "") -> list[Identification]:
         system = prompts.IDENTIFY_SYSTEM.format(kind=kind, number="Pick" if kind == "banknote" else "KM",
                                                 example="P-222" if kind == "banknote" else "KM#129")
         if objective and objective.get("mode") == "thematic_search" and objective.get("themes"):
@@ -99,7 +103,8 @@ class LlmBrain:
         try:
             result = self._identifier.invoke([
                 SystemMessage(system),
-                HumanMessage(f"The customer's description: {describe_criteria(criteria)}"),
+                HumanMessage(f"Facts the customer gave: {describe_criteria(criteria)}\n"
+                             f"The customer's own words (latest last): {description[-DESCRIPTION_CHARS:] or '-'}"),
             ])
         except Exception as error:  # the search still works without it, only the ranking is weaker
             log.warning("identification failed: %s", type(error).__name__)
@@ -119,12 +124,14 @@ class LlmBrain:
             return None
 
 
-def create_chat_model(api_key: str, model: str, base_url: str) -> BaseChatModel:
-    """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (here: Gemini)."""
+def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int = 2,
+                      callbacks: list | None = None) -> BaseChatModel:
+    """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (here: Gemini).
+    Live tests pass max_retries=0 and their request budget as a callback."""
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
-        model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=2,
+        model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=max_retries, callbacks=callbacks,
         # OpenRouter usage accounting: the call's cost comes back with its token counts (app/services/usage.py).
         extra_body={"usage": {"include": True}},
         # Optional OpenRouter attribution headers: the app's public name and address.

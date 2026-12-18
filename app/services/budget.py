@@ -36,11 +36,12 @@ class NoActiveBudget(RuntimeError):
 @dataclass(frozen=True)
 class BudgetLimits:
     """Per action. Defaults: one automatic catalog search per customer turn, shared by every tool, plan and
-    fallback; at most two cold metadata lists; card details and figures only through their own explicit actions."""
+    fallback; at most two cold metadata lists; the details of ONE confidently matched item may be preloaded; other
+    details and figures only through their own explicit actions."""
 
     catalog_search: int = 1
     catalog_metadata: int = 2
-    catalog_details: int = 0
+    catalog_details: int = 1
     catalog_figures: int = 0
     model_calls: int = 8
     tool_calls: int = 12

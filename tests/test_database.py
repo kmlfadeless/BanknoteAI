@@ -58,7 +58,6 @@ def test_a_chat_is_saved_per_customer_and_survives_a_restart(pool):
     service.remember_user("user-1", "Ann", "ann@example.org")
     chat_id = service.new_chat("user-1")
     service.choose_kind("user-1", chat_id, "banknote")
-    service.choose_method("user-1", chat_id, "description")
     brain.queue(intent="describe", criteria_update=LIST)
     service.send("user-1", chat_id, "Demo Republic dollars")
     brain.queue(intent="select", selected_numbers=[2])
@@ -69,7 +68,7 @@ def test_a_chat_is_saved_per_customer_and_survives_a_restart(pool):
     view = restarted.view(chat_id)
     assert view["phase"] == "results" and view["kind"] == "banknote"
     assert [m["role"] for m in view["messages"]] == ["assistant", "user", "assistant", "user", "assistant", "user",
-                                                     "assistant", "user", "assistant"]
+                                                     "assistant"]
     assert "N#D2" in view["messages"][-1]["text"]
     [entry] = restarted.found("user-1")
     assert [i.numista_id for i in entry.items] == ["N#D2"] and restarted.found("user-2") == []
@@ -79,7 +78,7 @@ def test_a_chat_is_saved_per_customer_and_survives_a_restart(pool):
         assert (chat["user_id"], chat["item_kind"], chat["method"]) == ("user-1", "banknote", "description")
         assert chat["criteria"]["place_text"] == "Demo Republic"
         assert conn.execute("SELECT name FROM users WHERE id = 'user-1'").fetchone()["name"] == "Ann"
-        assert conn.execute("SELECT count(*) AS n FROM messages WHERE chat_id = %s", (chat_id,)).fetchone()["n"] == 9
+        assert conn.execute("SELECT count(*) AS n FROM messages WHERE chat_id = %s", (chat_id,)).fetchone()["n"] == 7
         results = conn.execute("SELECT number, visible, chosen FROM search_results WHERE chat_id = %s ORDER BY number",
                                (chat_id,)).fetchall()
         assert [(r["number"], r["visible"], r["chosen"]) for r in results] == [
@@ -91,7 +90,6 @@ def test_results_visibility_on_postgres(pool):
     service = make_service(pool, brain, ShortTermMemory())
     chat_id = service.new_chat("user-1")
     service.choose_kind("user-1", chat_id, "banknote")
-    service.choose_method("user-1", chat_id, "description")
     brain.queue(intent="describe", criteria_update=LIST)
     service.send("user-1", chat_id, "Demo Republic dollars")
     [entry] = service.found("user-1")
@@ -111,7 +109,6 @@ def test_no_catalog_data_is_written_to_any_table(pool):
     service = make_service(pool, brain, ShortTermMemory())
     chat_id = service.new_chat("user-1")
     service.choose_kind("user-1", chat_id, "banknote")
-    service.choose_method("user-1", chat_id, "description")
     brain.queue(intent="describe", criteria_update=LIST)
     service.send("user-1", chat_id, "Demo Republic dollars")
     brain.queue(intent="select", selected_numbers=[1, 2, 3])
@@ -146,7 +143,6 @@ def test_deleting_a_chat_on_postgres(pool):
     for target in (kept, gone):
         chat_id = service.new_chat("user-1")
         service.choose_kind("user-1", chat_id, "banknote")
-        service.choose_method("user-1", chat_id, "description")
         brain.queue(intent="describe", criteria_update=LIST)
         service.send("user-1", chat_id, "Demo Republic dollars")
         target.append(chat_id)

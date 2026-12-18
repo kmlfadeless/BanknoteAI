@@ -119,7 +119,8 @@
       const pictures = document.createElement("span");
       pictures.className = "result-pictures";
       item.images.forEach((src, i) =>
-        pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (item.links || [])[i])));
+        pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (item.links || [])[i],
+                                     (item.fallbacks || [])[i], dropCredit(pictures))));
       if (!item.images.length) {
         const none = document.createElement("img");
         none.src = script.dataset.noImage;
@@ -195,7 +196,9 @@
       const card = div.querySelector(`.result-card[data-number="${number}"]`);
       if (!card || !item.images) return;
       const box = card.querySelector(".result-pictures");
-      box.replaceChildren(...item.images.map((src, i) => picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i])));
+      const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].map((img) => img.src);
+      box.replaceChildren(...item.images.map((src, i) =>
+        picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box))));
       const about = card.querySelector(".result-about");
       if (item.credits && !about.querySelector(".picture-credit")) {
         const source = about.querySelector(".source");
@@ -266,12 +269,28 @@
     return line;
   }
 
-  function picture(src, alt, page) {
+  // A picture that fails to load: the other verified source if there is one (a Commons file that does not load
+  // gives way to the catalog's picture, and its credit line goes with it), else the "No image" placeholder.
+  function picture(src, alt, page, fallback = null, onFallback = null) {
     const link = document.createElement("a");
     link.href = page || src;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     const img = document.createElement("img");
+    const placeholder = () => {
+      img.onerror = null;
+      img.src = script.dataset.noImage;
+      img.alt = img.title = "No image";
+      img.className = "no-image";
+      link.removeAttribute("href");
+    };
+    img.onerror = () => {
+      if (!fallback) return placeholder();
+      img.onerror = placeholder;
+      img.src = fallback;
+      link.href = fallback;
+      if (onFallback) onFallback();
+    };
     img.src = src;
     img.alt = alt;
     img.loading = "lazy";
@@ -279,6 +298,8 @@
     link.appendChild(img);
     return link;
   }
+
+  const dropCredit = (box) => () => box.closest("article")?.querySelector(".picture-credit")?.remove();
 
   function row(list, label, value) {
     const dt = document.createElement("dt");
@@ -396,7 +417,8 @@
         const pictures = document.createElement("div");
         pictures.className = "item-pictures";
         card.images.forEach((src, i) =>
-          pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (card.links || [])[i])));
+          pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (card.links || [])[i],
+                                       (card.fallbacks || [])[i], dropCredit(pictures))));
         article.appendChild(pictures);
         if (card.credits) article.appendChild(credits(card.credits));
       }
@@ -450,7 +472,7 @@
     if (phase !== "results" && phase !== "selected") lockPickers();
     kindPicker.hidden = phase !== "choose_kind";
     methodPicker.hidden = phase !== "choose_method";
-    periodPicker.hidden = phase !== "choose_period";
+    periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
     const picker = phase === "choose_kind" ? kindPicker : phase === "choose_method" ? methodPicker : null;
     form.hidden = picker !== null;
     if (!picker) input.focus({ preventScroll: true });

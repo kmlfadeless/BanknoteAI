@@ -21,7 +21,7 @@ from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.knowledge import themes as theme_data
-from app.services import dialogue, evaluation, presentation
+from app.services import budget, dialogue, evaluation, presentation
 from app.tools import search_agent
 from app.tools.registry import ToolContext, ToolRefused
 from app.tools.search_agent import SearchJob
@@ -383,6 +383,8 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
             found_by=found[item.id], confidence=r.confidence, verification=r.verification, theme_status=theme_status,
             shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision))
     considered = [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered]
+    if outcome == "strong" and len(refs) == 1:
+        preload(deps, chat_id, refs[0], state)
     if not refs:  # nothing to present: the list on screen (if any) stays the current one, with its numbers
         return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered,
                 "presentation": selection.to_dict()}
@@ -427,6 +429,20 @@ def recheck(item: ItemDetails, ref: ResultRef, state: dict) -> tuple[ItemDetails
     else:
         note = ""
     return item, note
+
+
+def preload(deps, chat_id: str, ref: ResultRef, state: dict) -> None:
+    """One confidently matched item: its full record goes into the chat's short-term memory now (one details
+    request, within the turn budget), checked again like "More details" does. Any failure: the summary stays."""
+    item = deps.memory.get(chat_id, ref.id)
+    if item is None or item.record == "full" or deps.catalog is None:
+        return
+    try:
+        full = deps.catalog.get(ref.id)
+    except (CatalogError, budget.BudgetExhausted, budget.NoActiveBudget):
+        return
+    if full is not None:
+        deps.memory.put(chat_id, [recheck(full, ref, state)[0]])
 
 
 def unchecked_hypotheses(state: dict) -> list[Identification]:
