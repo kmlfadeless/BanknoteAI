@@ -6,6 +6,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
                    url_for)
 
 from app.agent import devlog
+from app.services import failures
 from app.agent.service import ChatStateError
 from app.domain.images import ImageUnavailable
 from app.tools.settings import SettingsRefused
@@ -257,8 +258,10 @@ def _run(action):
         return jsonify(action())
     except ChatStateError as error:
         return jsonify(error=str(error)), 409
-    except Exception:  # the page always gets JSON it can show; the details go to the server log
+    except Exception as error:  # the page always gets JSON it can show; the details go to the (redacted) server log
         current_app.logger.exception("Chat request failed: %s", request.path)
+        failures.record((request.view_args or {}).get("chat_id"), request.url_rule.rule if request.url_rule
+                        else "", error)
         return jsonify(error="The assistant ran into a problem. Please try again in a moment."), 500
 
 

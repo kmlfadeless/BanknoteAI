@@ -320,7 +320,7 @@ class ChatService:
     def developer_log(self, chat_id: str) -> dict:
         """Every step of the chat, in our own data only (app/agent/devlog.py). Developers only."""
         results = [r.model_dump(mode="json") for r in self._store.of_chat(chat_id)]
-        return devlog.build_log(self._graph, chat_id, results, self.settings)
+        return devlog.build_log(self._graph, chat_id, results, self.settings, self.usage.total(chat_id))
 
     def found(self, user_id: str) -> list[FoundEntry]:
         entries = self._store.list_for_user(user_id)
