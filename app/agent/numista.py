@@ -1,14 +1,19 @@
 """Catalog backed by the Numista API v3 (https://en.numista.com/api/doc/): banknotes and coins, with catalogue
 references (Pick, KM, ...), side descriptions, pictures and mintages. Needs a free API key (header Numista-API-Key).
 
+Every request goes through the metered transport (app/integrations/numista_transport.py): charged to the turn's
+budget and reserved against the monthly allowance before it is sent; no retries, no redirects.
+
 Lookups (app/agent/catalog.py): by catalogue number (Pick / KM) in one country, by country and years, or by the
-customer's description. Each is one request to /types: Numista takes one issuer per request and has no way to fetch
-several items at once. The issuers come from the local country finder (app/agent/countries.py): Numista's issuer
-list is matched to our country codes by local code. Lookups give summaries (title, issuer, years); the full details
-of an item (2 requests: the type and its issues) are fetched only for a card the customer opens.
+customer's description. Each method sends at most ONE /types request (no hidden second query, no base-number retry,
+no second issuer: those are offered to the customer as an explicit extra search). Lookups give SUMMARIES (title,
+issuer, years, a face value parsed conservatively from the title; no sides, no verified catalogue numbers); the full
+record (1 request) only when the customer opens "More details"; the issues (1 request) only on "Show printing
+figures".
 
 Terms of use: nothing from Numista is cached here beyond short-term memory (the issuer and object type lists, for
-an hour), and nothing is logged except our own search parameters. Items are kept per chat in app/agent/memory.py.
+an hour), and nothing is logged except our own parameters (our country codes, years): never Numista's issuer codes,
+titles or responses. Items are kept per chat in app/agent/memory.py.
 """
 
 from __future__ import annotations
@@ -23,9 +28,13 @@ from typing import Any
 import requests
 
 from app.agent import countries
-from app.agent.catalog import CatalogError, base_number, best_matches, catalog_number, match_item
+from app.agent.catalog import best_matches, catalog_number, match_item
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, SearchCriteria
+from app.domain.denomination import face_value
+from app.integrations.numista_transport import MeteredTransport
+from app.services.budget import DETAILS, FIGURES, METADATA, SEARCH
+from app.services.quota import InMemoryQuota, Quota
 
 log = logging.getLogger(__name__)
 
@@ -37,63 +46,65 @@ SEARCH_PAGE_SIZE = 50
 CATALOGUES = {"banknote": 931, "coin": 3}
 MINTAGE_YEARS_SHOWN = 8
 COMMENTS_LENGTH = 800  # characters of Numista's comments shown under "More details"
-MAX_ISSUERS_PER_SEARCH = 3  # "Soviet or Russian": one search per country, the named ones first
+MAX_ISSUERS_PER_SEARCH = 3  # issuers considered (ranked); one is searched per request, the others are offered
 LISTS_TTL_SECONDS = 60 * 60  # issuer and object type lists: short-term memory only
 # Top-level object types of Numista; resolved by name from /object_types (147 = Coins per the API documentation).
 OBJECT_TYPE_NAMES = {"coin": "coins", "banknote": "banknotes"}
 
 
 class NumistaCatalog:
-    def __init__(self, api_key: str, session: requests.Session | None = None, timeout: float = 15) -> None:
-        self._session = session or requests.Session()
-        self._session.headers.update({"Numista-API-Key": api_key})
-        self._timeout = timeout
+    def __init__(self, api_key: str, session: requests.Session | None = None, timeout: float = 15,
+                 quota: Quota | None = None, transport: MeteredTransport | None = None) -> None:
+        self._transport = transport or MeteredTransport(api_key, quota or InMemoryQuota(), session, timeout)
         self._lock = threading.Lock()
         self._lists: dict[str, tuple[float, Any]] = {}  # short-term: issuers by country code, object types
 
     # --- Catalog interface -------------------------------------------------------------------------------------
     def find_by_number(self, kind: ItemKind, codes: list[str], country_name: str, number: str,
-                       trace: list[dict]) -> list[ItemDetails]:
+                       trace: list[dict], year_from: int | None = None, year_to: int | None = None) -> list[ItemDetails]:
+        """ONE request for exactly this number (suffixes kept: "222a" is not "222"). The hits are what Numista
+        returned for the query: the number is NOT copied onto them as a fact (`requested_number` says what was
+        asked); a verified catalogue number only comes from the full record."""
         wanted = catalog_number(number)
         if not wanted:
             return []
-        issuer = next(iter(self._issuer_codes(codes, country_name)), None)
+        issuer = next(iter(self._issuer_codes(codes, country_name, year_from, year_to)), None)
         scope = self._base_params(kind) | {"catalogue": CATALOGUES[kind]} | ({"issuer": issuer} if issuer else {})
-        found = self._search_types(scope | {"number": wanted}, trace)
-        if not found and base_number(wanted) != wanted:  # "222a": the variant may be part of type 222
-            found = self._search_types(scope | {"number": base_number(wanted)}, trace)
+        found = self._search_types(scope | {"number": wanted}, trace, codes)
         if not issuer and codes:  # the country is not one of Numista's issuers by name: filtered locally
             found = [h for h in found if countries.identify_issuer(self._issuer_name(h)) in codes]
-        ids = {"pick": f"P#{wanted}"} if kind == "banknote" else {"krause": f"KM#{wanted}"}
-        return [self._from_search_hit(h, kind, **ids) for h in found]
+        return [self._from_search_hit(h, kind).model_copy(update={"requested_number": wanted}) for h in found]
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
                year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
-        issuer = next(iter(self._issuer_codes(codes, country_name)), None)
+        issuer = next(iter(self._issuer_codes(codes, country_name, year_from, year_to)), None)
         if issuer is None:
+            trace.append({"skipped": "browse", "reason": "no catalog issuer for the place"})
             return []  # all countries of a period: too broad for one page
         params = self._base_params(kind) | {"issuer": issuer} | self._date(year_from, year_to)
-        return [self._from_search_hit(h, kind) for h in self._search_types(params, trace)]
+        return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,
                trace: list[dict] | None = None) -> list[ItemDetails]:
+        """ONE request: the best-ranked issuer and the period (matched locally), or, without a known issuer, the
+        face value and currency as text. Further issuers are reported in the trace, not searched."""
         trace = trace if trace is not None else []
-        params = self._base_params(kind) | self._date(*search_years(criteria.year_from, criteria.year_to,
-                                                                    criteria.era))
+        year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era)
+        params = self._base_params(kind) | self._date(year_from, year_to)
         query = " ".join(v for v in (criteria.denomination, criteria.currency) if v)
-        hits: dict[int, dict] = {}
-        issuers = self._issuer_codes([*criteria.countries, *criteria.related_countries], criteria.place_text)
-        for issuer in issuers or [None]:
-            scoped = params | ({"issuer": issuer} if issuer else {})
-            found = self._search_types(scoped | ({"q": query, "order": "relevance"} if query else {}), trace)
-            if not found and query and (issuer or "date" in params):
-                found = self._search_types(scoped, trace)  # the text was too narrow: issuer / years only
-            for hit in found:
-                hits.setdefault(hit["id"], hit)
-        if criteria.regions and not criteria.countries:  # "somewhere in Europe": filtered locally
+        codes = [*criteria.countries, *criteria.related_countries]
+        issuers = self._issuer_codes(codes, criteria.place_text, year_from, year_to)
+        if issuers:
+            scoped = params | {"issuer": issuers[0]}
+            if len(issuers) > 1:
+                trace.append({"deferred_issuers": len(issuers) - 1})
+        else:
+            scoped = params | ({"q": query, "order": "relevance"} if query else {})
+        hits = {hit["id"]: hit for hit in self._search_types(scoped, trace, codes[:1])}
+        if criteria.regions and not criteria.countries:  # "somewhere in Europe": filtered locally, one page only
             hits = {i: h for i, h in hits.items()
                     if countries.in_regions(countries.identify_issuer(self._issuer_name(h)) or "", criteria.regions)}
-            trace.append({"region_filter": criteria.regions, "hits_left": len(hits)})
+            trace.append({"region_filter": criteria.regions, "hits_left": len(hits), "coverage": "one page"})
         # Scored by the summaries only (title, issuer, years): no details are fetched, to save requests.
         scored = [item.model_copy(update={"match": match_item(item, criteria)})
                   for item in (self._from_search_hit(h, kind) for h in hits.values())]
@@ -103,7 +114,7 @@ class NumistaCatalog:
         if not item_id.startswith(ID_PREFIX) or not item_id[len(ID_PREFIX):].isdigit():
             return None
         type_id = item_id[len(ID_PREFIX):]
-        data = self._get(f"/types/{type_id}", {"lang": "en"})
+        data = self._get(f"/types/{type_id}", {"lang": "en"}, DETAILS)
         if data is None:
             return None
         # One request: the issues (only for the printed / minted numbers) would cost a second one.
@@ -113,29 +124,27 @@ class NumistaCatalog:
         """The issues (printed / minted per year): one request, only when the customer asks for them."""
         if not item_id.startswith(ID_PREFIX) or not item_id[len(ID_PREFIX):].isdigit():
             return None
-        return self._mintage(self._get(f"/types/{item_id[len(ID_PREFIX):]}/issues", {"lang": "en"}) or [])
+        return self._mintage(self._get(f"/types/{item_id[len(ID_PREFIX):]}/issues", {"lang": "en"}, FIGURES) or [])
 
     # --- Numista requests --------------------------------------------------------------------------------------
-    def _get(self, path: str, params: dict | None = None) -> Any:
-        try:
-            response = self._session.get(f"{API}{path}", params=params, timeout=self._timeout)
-        except requests.RequestException as error:
-            raise CatalogError(f"Numista is not reachable: {error}") from error
-        if response.status_code == 404:
-            return None
-        if response.status_code == 429:
-            raise CatalogError("Numista: too many requests or monthly quota reached")
-        if response.status_code == 401:
-            raise CatalogError("Numista: invalid API key")
-        if not response.ok:
-            raise CatalogError(f"Numista answered HTTP {response.status_code}")
-        return response.json()
+    def _get(self, path: str, params: dict | None, family: str) -> Any:
+        """One metered attempt (raises CatalogError = CatalogUnavailable with a reason)."""
+        return self._transport.get(path, params, family)
 
-    def _search_types(self, params: dict, trace: list[dict]) -> list[dict]:
-        ours = {k: v for k, v in params.items() if k != "lang"}  # our parameters only
-        log.info("numista search %s", ours)
-        found = (self._get("/types", params) or {}).get("types", [])
-        trace.append({"query": ours, "hits": len(found)})  # issuer / object type: Numista ids, like the N#
+    def _search_types(self, params: dict, trace: list[dict], codes: list[str] | None = None) -> list[dict]:
+        # The trace (developer log, saved with the chat) gets OUR parameters only: our country codes instead of
+        # Numista's issuer code, no object type id, no catalog text.
+        ours = {k: v for k, v in params.items() if k in ("date", "number", "q", "count")}
+        if "issuer" in params:
+            ours["countries"] = list(codes or [])
+        body = self._get("/types", params, SEARCH) or {}
+        found = body.get("types", []) if isinstance(body, dict) else []
+        total = body.get("count") if isinstance(body, dict) else None
+        # Coverage from Numista's own total when it sends one; a full page alone does not prove there are more.
+        coverage = ("complete" if isinstance(total, int) and total <= len(found)
+                    else "partial" if isinstance(total, int) else "unknown")
+        trace.append({"query": ours, "hits": len(found), "coverage": coverage,
+                      **({"total": total} if isinstance(total, int) else {})})
         return found
 
     def _short_term(self, name: str, load):
@@ -150,7 +159,7 @@ class NumistaCatalog:
 
     def _kind_filter(self, kind: ItemKind) -> dict:
         def load():
-            listing = self._get("/object_types", {"lang": "en"}) or {}
+            listing = self._get("/object_types", {"lang": "en"}, METADATA) or {}
             types = listing.get("object_types", listing) if isinstance(listing, dict) else listing
             return {t["name"].lower(): t["id"] for t in types if isinstance(t, dict) and not t.get("parent")}
 
@@ -168,9 +177,11 @@ class NumistaCatalog:
         low, high = year_from or year_to, year_to or year_from
         return {"date": str(low) if low == high else f"{low}-{high}"}
 
-    def _issuer_codes(self, codes: list[str], place_text: str | None = None) -> list[str]:
-        """Numista issuer codes for our country codes (in that order: named ones first, then related ones), at most
-        MAX_ISSUERS_PER_SEARCH. A place that is not one of our countries is matched by name."""
+    def _issuer_codes(self, codes: list[str], place_text: str | None = None, year_from: int | None = None,
+                      year_to: int | None = None) -> list[str]:
+        """Numista issuer codes for our country codes (named ones first, then related ones), ranked by the SEARCH
+        period (not by when the country existed), at most MAX_ISSUERS_PER_SEARCH. A place that is not one of our
+        countries is matched by name."""
         if not (codes or place_text):
             return []
         exact, loose = self._short_term("issuers", self._load_issuers)
@@ -178,12 +189,12 @@ class NumistaCatalog:
         if not wanted and place_text:  # not one of our countries: the customer's words as a name
             text = place_text.lower()
             wanted = [c for c in exact if countries.name_of(c).lower() in text]
-        codes = [code for c in wanted if (code := self._issuer_of(c, exact, loose))]
+        codes = [code for c in wanted if (code := self._issuer_of(c, exact, loose, year_from, year_to))]
         return list(dict.fromkeys(codes))[:MAX_ISSUERS_PER_SEARCH]
 
     def _load_issuers(self) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
         """Numista's issuer list matched to our country codes by local code: exact name matches and loose ones."""
-        listing = self._get("/issuers", {"lang": "en"}) or {}
+        listing = self._get("/issuers", {"lang": "en"}, METADATA) or {}
         issuers = listing.get("issuers", []) if isinstance(listing, dict) else listing
         exact: dict[str, list[dict]] = {}
         loose: dict[str, list[dict]] = {}
@@ -197,17 +208,24 @@ class NumistaCatalog:
         return exact, loose
 
     @staticmethod
-    def _issuer_of(code: str, exact: dict, loose: dict) -> str | None:
-        """The best Numista issuer for one of our countries:
-        1. an exact name match whose years fit (the most specific: a parent issuer includes its children);
+    def _issuer_of(code: str, exact: dict, loose: dict, year_from: int | None = None,
+                   year_to: int | None = None) -> str | None:
+        """The best Numista issuer for one of our countries, for the search period:
+        1. an exact name match whose years fit the period (the most specific: a parent issuer includes its children);
         2. an exact match of a related country whose years fit, e.g. Weimar Republic -> "Germany (1871-1948)";
-        3. a loose match ("... within the Russian Empire")."""
+        3. a loose match ("... within the Russian Empire").
+        Without a period, the issuer's years are compared with the country's own existence."""
         entry = countries.country(code)
 
         def fit(issuer: dict) -> int:  # 0: years known and overlapping, 1: no years, 2: other years
-            if issuer["years"] is None or entry is None:
+            if issuer["years"] is None:
                 return 1
             low, high = issuer["years"]
+            if year_from or year_to:
+                p_low, p_high = year_from or year_to, year_to or year_from
+                return 0 if low <= p_high and (high or 9999) >= p_low else 2
+            if entry is None:
+                return 1
             return 0 if entry.active_in(low, high or 9999) else 2
 
         def best(issuers):  # years fit, named like our country ("United Kingdom", not "England"), most specific
@@ -243,15 +261,17 @@ class NumistaCatalog:
         text = f"{data.get('category', '')} {(data.get('object_type') or {}).get('name', '')} {data.get('type', '')}"
         return "banknote" if "banknote" in text.lower() else "coin" if "coin" in text.lower() else fallback
 
-    def _from_search_hit(self, hit: dict, kind: ItemKind, **ids: str) -> ItemDetails:
-        """An item known from a lookup (summary): its details are fetched only for its card, to save requests.
-        `ids`: the catalogue number it was looked up by."""
+    def _from_search_hit(self, hit: dict, kind: ItemKind) -> ItemDetails:
+        """An item known from a lookup: a SUMMARY. The face value is parsed from the title conservatively (empty if
+        unreadable), sides are unknown (never a visual match), no catalogue numbers are verified."""
         issuer = _display_issuer(hit)
+        value = face_value(hit["title"])
         return ItemDetails(
             id=f"{ID_PREFIX}{hit['id']}", kind=self._kind_of(hit, kind), title=hit["title"],
-            country=issuer, years=self._years(hit), catalog_ids=CatalogIds(numista=f"N#{hit['id']}", **ids),
-            denomination=hit["title"], currency="", short_description="", obverse="", reverse="",
+            country=issuer, years=self._years(hit), catalog_ids=CatalogIds(numista=f"N#{hit['id']}"),
+            denomination=_value_text(value), currency="", short_description="", obverse="", reverse="",
             image_urls=[url for url in (hit.get("obverse_thumbnail"), hit.get("reverse_thumbnail")) if url],
+            record="summary",
         )
 
     def _to_details(self, data: dict, issues: list[dict]) -> ItemDetails:
@@ -281,6 +301,7 @@ class NumistaCatalog:
             material=(data.get("composition") or {}).get("text"),
             dimensions=", ".join(d for d in (size, weight) if d) or None,
             image_urls=[p for p in pictures if p], source_url=data.get("url"), more=self._more(data),
+            record="full",
         )
 
     @staticmethod
@@ -341,6 +362,12 @@ class NumistaCatalog:
         if len(known) == len(issues) and len(years) > 1:
             parts.append(f"total {number(sum(i['mintage'] for i in known))}")
         return "; ".join(parts)
+
+
+def _value_text(value: float | None) -> str:
+    if value is None:
+        return ""
+    return str(int(value)) if value == int(value) else str(value)
 
 
 def _display_issuer(data: dict) -> str:

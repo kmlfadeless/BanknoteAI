@@ -53,6 +53,11 @@ class CriteriaUpdate(BaseModel):
     material: str | None = Field(None, description="coins: silver, bimetallic, ...; banknotes: paper, polymer")
     sides: list[SideDescription] = Field(default_factory=list)
     other: list[str] = Field(default_factory=list, description="anything else: size, shape, security features, ...")
+    not_place: str | None = Field(None, description="a country the customer says it is NOT from, in their words "
+                                                    "('not Russian' -> 'Russian')")
+    bought_in: str | None = Field(None, description="where the customer got it, if they say so; NOT the issuer")
+    catalog_number: str | None = Field(None, description="a Pick or KM number the customer read or knows, "
+                                                         "e.g. 'P-222a'")
 
 
 class SearchCriteria(BaseModel):
@@ -71,6 +76,12 @@ class SearchCriteria(BaseModel):
     material: str | None = None
     sides: list[SideDescription] = Field(default_factory=list)
     other: list[str] = Field(default_factory=list)
+    excluded_countries: list[str] = Field(default_factory=list, description="country codes the customer ruled out")
+    bought_in: str | None = None  # where they got it: context only, never the place of issue
+    catalog_number: str | None = None  # a Pick / KM number the customer gave (their observation, not verified)
+    # Observations with their source and polarity, kept so a later message can correct an earlier one
+    # (app/domain/observations.py). Our own data: the customer's words and our readings of them.
+    observations: list[dict] = Field(default_factory=list)
 
     def merged(self, update: CriteriaUpdate | None) -> SearchCriteria:
         """New values win; side descriptions and other details are collected, without duplicates. The place is set
@@ -78,7 +89,8 @@ class SearchCriteria(BaseModel):
         if update is None:
             return self.model_copy(deep=True)
         data = self.model_dump()
-        for name in ("denomination", "currency", "year_from", "year_to", "era", "material"):
+        for name in ("denomination", "currency", "year_from", "year_to", "era", "material", "bought_in",
+                     "catalog_number"):
             value = getattr(update, name)
             if value not in (None, ""):
                 data[name] = value
@@ -248,22 +260,21 @@ class Picture(BaseModel):
 
 
 class ResultRef(BaseModel):
-    """One search result as the graph state keeps it: no Numista data, only its ID and our own data."""
+    """One search result as the graph state keeps it: no Numista data, only its ID and our own data.
+
+    Catalog-derived evidence and scores are NOT here (they stay with the record in short-term memory); older saved
+    references that still carry them load fine (unknown fields are ignored)."""
 
     id: str  # internal item id, e.g. "numista-12345"
     number: int  # position in the list shown to the customer
     kind: ItemKind
     numista_id: str  # "N#12345": Numista's terms require showing it with every result
     url: str | None = None  # built from the ID
-    score: float = 0.0  # local comparison score
-    side_mismatch: bool = False  # a described feature is on the side the customer did not name
-    identification: Identification | None = None  # the LLM identification this result agrees with
-    # How the score came about (our own computation; for the developer log, docs/agent-graph.md):
-    match_score: float = 0.0  # local match with the customer's description
-    agreement: float = 0.0  # local agreement with the LLM identification
-    reasons: list[str] = Field(default_factory=list)  # e.g. "same Pick", "same country"
-    matched_sides: list[str] = Field(default_factory=list)
-    found_by: str = ""  # "catalogue number", "country and years" or "description" (app/agent/lookup.py)
+    # Our model's hypothesis this result agrees with: a HYPOTHESIS, never a verified identification.
+    identification: Identification | None = None
+    found_by: str = ""  # "catalogue number", "country and years", "description", "currency overview"
+    confidence: str = ""  # strong | tentative | weak: coarse control state only
+    revision: int = 0  # the published list this reference belongs to (stale list actions are refused)
     pictures: list[Picture] = Field(default_factory=list)  # from Wikimedia Commons (app/agent/pictures.py)
 
 
@@ -272,7 +283,10 @@ class FoundItem(BaseModel):
 
     numista_id: str
     url: str | None = None
-    title: str | None = None  # from the LLM identification; None: only the N# is shown
+    # From our model's hypothesis (provenance below); None: only the N# is shown. Never verified by saving,
+    # reloading or selecting it.
+    title: str | None = None
+    title_source: Literal["ai_hypothesis", ""] = ""
     years: str | None = None
     description: str | None = None
     pictures: list[Picture] = Field(default_factory=list)  # Wikimedia Commons only; none: "No image"
@@ -302,11 +316,13 @@ class CatalogIds(BaseModel):
 
 
 class MatchInfo(BaseModel):
-    """How a catalog item matches the customer's description (computed locally)."""
+    """How a catalog item matches the customer's description (computed locally; transient: short-term memory)."""
 
     score: float = 0.0
     matched_sides: list[Literal["obverse", "reverse"]] = Field(default_factory=list)
     side_mismatch: bool = False  # the customer put a feature on one side, but it is on the other one
+    evidence: list[str] = Field(default_factory=list)  # app/domain/ranking.Code values
+    confidence: str = ""  # strong | tentative | weak
 
 
 class ItemSummary(BaseModel):
@@ -317,6 +333,9 @@ class ItemSummary(BaseModel):
     years: str
     catalog_ids: CatalogIds = Field(default_factory=CatalogIds)
     match: MatchInfo = Field(default_factory=MatchInfo)
+    # summary: from a lookup (no sides, no verified numbers); full: the item's own record ("More details").
+    record: Literal["summary", "full"] = "full"
+    requested_number: str | None = None  # the number a lookup ASKED for: never a fact about the item
 
 
 class ItemDetails(ItemSummary):

@@ -39,7 +39,8 @@ def own_name(ref: ResultRef) -> str:
 
 
 def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = None,
-                    footer: str | None = None, mine_buttons: bool = True) -> AIMessage:
+                    footer: str | None = None, mine_buttons: bool = True, revision: int = 0,
+                    more_search: bool = False) -> AIMessage:
     """The list: every item with its details folded. mine_buttons: "This is mine" under each item (not for a
     currency overview: the customer asked about the whole collection)."""
     if intro is None:
@@ -47,7 +48,8 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
                                                                                                   kind=kind)
     footer = footer or prompts.RESULTS_FOOTER
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
-    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons)
+    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons, revision=revision,
+                    more_search=more_search)
 
 
 def _message(text: str, view: str, refs: list[ResultRef], intro: str, footer: str, **extra) -> AIMessage:
@@ -78,7 +80,7 @@ def _result_line(ref: ResultRef, item: ItemDetails | None) -> str:
         return own_line(ref)
     ids = ", ".join(v for v in (item.catalog_ids.pick, item.catalog_ids.krause) if v)
     line = f"{ref.number}. **{item.title}**, {item.years}" + (f" ({ids})" if ids else "")
-    if ref.side_mismatch:
+    if item.match.side_mismatch:
         line += " — note: a feature you described is on the other side"
     return f"{line}\n   {source(ref)}"
 
@@ -100,7 +102,7 @@ def _card(ref: ResultRef, item: ItemDetails | None, numbered: bool) -> str:
     ]
     if item.mintage:  # asked on the card ("Printing figures") only
         lines.insert(3, f"- {'Printed' if item.kind == 'banknote' else 'Minted'}: {item.mintage}")
-    if ref.side_mismatch:
+    if item.match.side_mismatch:
         lines.append("\nNote: a feature you described is on the other side.")
     lines.append(source(ref))
     return "\n".join(lines)
@@ -117,7 +119,8 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
     for ref in (ResultRef(**r) for r in view["refs"]):
         item = memory.get(chat_id, ref.id)
         entry = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "ids": "",
-                 "note": "A feature you described is on the other side." if ref.side_mismatch else ""}
+                 "note": "A feature you described is on the other side."
+                 if item is not None and item.match.side_mismatch else ""}
         if item is not None:
             entry |= {"title": item.title, "country": item.country, "years": item.years,
                       "images": item.image_urls[:2],  # Numista's, while the memory has them (replaced below)
@@ -127,7 +130,8 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         entry |= _commons(ref)
         items.append(entry)
     return {"intro": view["intro"], "footer": view["footer"] + _expired_note(view, memory, chat_id), "items": items,
-            "mine_buttons": bool(view.get("mine_buttons"))}
+            "mine_buttons": bool(view.get("mine_buttons")), "revision": view.get("revision", 0),
+            "more_search": bool(view.get("more_search"))}
 
 
 def details(ref: ResultRef, item: ItemDetails | None) -> dict:
@@ -155,7 +159,8 @@ def card_view(message: BaseMessage, memory: ShortTermMemory, chat_id: str) -> di
     for ref in (ResultRef(**r) for r in view["refs"]):
         item = memory.get(chat_id, ref.id)
         card = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "rows": [],
-                "about": "", "note": "A feature you described is on the other side." if ref.side_mismatch else ""}
+                "about": "", "note": "A feature you described is on the other side."
+                if item is not None and item.match.side_mismatch else ""}
         if item is not None:
             ids = item.catalog_ids
             catalog = ", ".join(v for v in (ids.pick, ids.krause, *ids.others) if v)

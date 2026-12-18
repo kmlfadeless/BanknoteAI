@@ -31,6 +31,8 @@ def create_app(config_class: type = Config) -> Flask:
             base_url=app.config["LLM_BASE_URL"],
             numista_api_key=app.config["NUMISTA_API_KEY"], database_url=app.config["DATABASE_URL"],
             commons_user_agent=app.config["COMMONS_USER_AGENT"],
+            quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
+                                                      "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET")},
         )
 
     @app.context_processor

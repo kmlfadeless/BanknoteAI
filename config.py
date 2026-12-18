@@ -28,6 +28,12 @@ class Config:
 
     # Catalog: Numista API (free key from numista.com). No key = made-up demo items.
     NUMISTA_API_KEY = os.environ.get("NUMISTA_API_KEY", "")
+    # The subscription's monthly requests, a reserve never used by the app, a per-customer daily limit, and the
+    # requests already used this month outside the counter ("2026-12:300"). Every attempt is counted (fail closed).
+    NUMISTA_MONTHLY_LIMIT = os.environ.get("NUMISTA_MONTHLY_LIMIT", "2000")
+    NUMISTA_SAFETY_RESERVE = os.environ.get("NUMISTA_SAFETY_RESERVE", "100")
+    NUMISTA_USER_DAILY_LIMIT = os.environ.get("NUMISTA_USER_DAILY_LIMIT", "40")
+    NUMISTA_USAGE_OFFSET = os.environ.get("NUMISTA_USAGE_OFFSET", "")
 
     # Wikimedia Commons pictures (no key). Its API etiquette asks for a User-Agent with the app's name and a contact,
     # e.g. "BanknoteAI/1.0 (https://example.org; admin@example.org)"; empty = a generic one (throttled sooner).

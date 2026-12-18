@@ -45,6 +45,13 @@ class SearchState(TypedDict, total=False):
     picture_search: dict  # the Commons queries of the last list, files found, picture checks (developer log)
     naming: dict  # how the shown items got our own names (developer log)
     overview_plan: dict | None  # a currency overview: our LLM's CurrencyOverview, country codes and years
+    search_plans: list[dict]  # lookup.Plan: every single-request lookup planned for the current criteria (ours)
+    plan_cursor: int  # the plan executed last; the next ones are offered as "one more search"
+    more_search: bool | None  # the "one more search" button (input of that run only)
+    search_outcome: str  # strong | tentative | ambiguous | weak | empty (coarse, from the local ranking)
+    search_error: str | None  # our own message for a catalog that could not be used in this turn
+    result_revision: int  # increases with every new result list (draft)
+    published_revision: int  # the list the customer sees: card actions must name it
 
 
 @dataclass(frozen=True)

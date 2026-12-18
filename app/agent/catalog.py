@@ -15,12 +15,14 @@ import re
 from typing import Protocol
 
 from app.agent import countries
+from app.integrations.numista_transport import CatalogUnavailable
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
 
 
-class CatalogError(RuntimeError):
-    """The catalog cannot be reached or refused the request (quota, key, network)."""
+# The catalog cannot be reached or refused the request (quota, budget, key, network): one error type for the
+# metered transport and the catalogs (`reason` says why; its message is ours, safe to show).
+CatalogError = CatalogUnavailable
 
 
 class Catalog(Protocol):
@@ -132,6 +134,13 @@ def best_matches(results: list[ItemDetails], limit: int) -> list[ItemDetails]:
     return [r for r in results if r.match.score >= best - 1][:limit]
 
 
+def _summary(item: ItemDetails) -> ItemDetails:
+    """What a lookup gives, like Numista's: no sides, no verified catalogue numbers, no figures."""
+    return item.model_copy(update={"short_description": "", "obverse": "", "reverse": "", "mintage": None,
+                                   "catalog_ids": CatalogIds(numista=item.catalog_ids.numista), "record": "summary"},
+                           deep=True)
+
+
 class DemoCatalog:
     """Stand-in with made-up items ("Demo Republic"), to run the dialogue without a Numista key. Not real data, but
     handled exactly like Numista data (short-term memory, attribution)."""
@@ -141,11 +150,11 @@ class DemoCatalog:
 
     def find_by_number(self, kind: ItemKind, codes: list[str], country_name: str, number: str,
                        trace: list[dict]) -> list[ItemDetails]:
-        wanted = catalog_number(number)
-        found = [i for i in self._of(kind, codes, country_name) if wanted and base_number(wanted) == base_number(
-            catalog_number(i.catalog_ids.pick if kind == "banknote" else i.catalog_ids.krause) or "")]
+        wanted = catalog_number(number)  # exact, suffix kept: "222" is not "222a"
+        found = [i for i in self._of(kind, codes, country_name, summary=False) if wanted and wanted == catalog_number(
+            i.catalog_ids.pick if kind == "banknote" else i.catalog_ids.krause)]
         trace.append({"catalog": "demo", "number": number, "hits": len(found)})
-        return found
+        return [_summary(i).model_copy(update={"requested_number": wanted}) for i in found]
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
                year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
@@ -166,15 +175,14 @@ class DemoCatalog:
             trace.append({"catalog": "demo", "description search": True, "hits": len(results)})
         return best_matches(results, limit)
 
-    def _of(self, kind: ItemKind, codes: list[str], country_name: str) -> list[ItemDetails]:
+    def _of(self, kind: ItemKind, codes: list[str], country_name: str, summary: bool = True) -> list[ItemDetails]:
         def in_country(item: ItemDetails) -> bool:
             if codes:
                 return countries.identify_issuer(item.country) in codes
             return not country_name or bool(words(country_name) & words(item.country))
 
         # Summaries, like Numista's lookups: the details come from `get`, for a card.
-        return [i.model_copy(update={"short_description": "", "obverse": "", "reverse": "", "mintage": None},
-                             deep=True) for i in self._items.values() if i.kind == kind and in_country(i)]
+        return [_summary(i) if summary else i for i in self._items.values() if i.kind == kind and in_country(i)]
 
     def get(self, item_id: str) -> ItemDetails | None:
         item = self._items.get(item_id)  # like Numista: the printing figures are asked separately

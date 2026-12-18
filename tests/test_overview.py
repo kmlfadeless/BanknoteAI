@@ -21,7 +21,7 @@ def test_only_the_currencys_items_sorted_by_face_value():
     kept = by_face_value(of_currency(items, ["Karbovanets", "Karbovantsiv"]))
     assert [i.title for i in kept] == ["1 Karbovanets", "100 Karbovantsiv", "5 000 Karbovantsiv",
                                        "1,000,000 Karbovantsiv"]
-    assert len(of_currency(items, ["Zloty"])) == 5  # names that fit nothing: the whole list
+    assert of_currency(items, ["Zloty"]) == []  # names that fit nothing: nothing (never the whole page)
     assert years_text(1991, 1996) == "1991–1996" and years_text(2002, None) == "since 2002"
 
 

@@ -147,7 +147,8 @@
         mine.className = "button confirm small";
         mine.textContent = "This is mine";
         mine.addEventListener("click", () =>
-          post(script.dataset.mineUrl, { number: item.number }, `Number ${item.number} is my ${kind}`, buttons,
+          post(script.dataset.mineUrl, { number: item.number, revision: picker.revision },
+            `Number ${item.number} is my ${kind}`, buttons,
             () => markMine(div, [item.number])));
         actions.appendChild(mine);
         buttons.push(mine);
@@ -159,9 +160,39 @@
     const footer = document.createElement("p");
     footer.innerHTML = render(picker.footer);
     div.append(intro, items, footer);
+    if (active && picker.more_search) { // exactly one more catalog request, only on this click
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "button small";
+      more.textContent = "One more search";
+      more.addEventListener("click", () =>
+        post(script.dataset.moreUrl, { revision: picker.revision }, "One more search, please", buttons));
+      actions.appendChild(more);
+      buttons.push(more);
+      div.appendChild(actions);
+    }
     list.appendChild(div);
     pickers.push(div);
     return div;
+  }
+
+  // "One more search" under a reply without a list (nothing found): exactly one more catalog request.
+  function addMoreSearch(after) {
+    if (!after) return;
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "button small";
+    more.textContent = "One more search";
+    more.addEventListener("click", () => {
+      actions.remove();
+      post(script.dataset.moreUrl, {}, "One more search, please", [more]);
+    });
+    actions.appendChild(more);
+    after.appendChild(actions);
   }
 
   // The item(s) marked as theirs: a badge on them, the others lose theirs.
@@ -417,6 +448,7 @@
       if (data.messages.some((m) => m.picker)) lockPickers();
       kind = data.kind || kind;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
+      if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
       first = following ? added[0] : null;
       if (done) done();
       if (pickers.length) markMine(pickers[pickers.length - 1], data.mine || []);

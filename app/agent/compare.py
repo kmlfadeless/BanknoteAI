@@ -27,8 +27,10 @@ from datetime import date
 from typing import Protocol
 
 from app.agent import countries
-from app.agent.catalog import base_number, catalog_number, words, years_overlap
+from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails
+from app.domain.denomination import face_value  # noqa: F401  (re-exported: older imports)
+from app.domain.ranking import normalize_number
 
 AGREEMENT_THRESHOLD = 3.0
 AGREEMENT_WEIGHT = 0.5  # how much the agreement adds to the description match when ranking
@@ -49,24 +51,6 @@ class Comparator(Protocol):
     def compare(self, identifications: list[Identification], items: list[ItemDetails]) -> list[Comparison]: ...
 
 
-_GROUPED = re.compile(r"\d{1,3}(?:([,.'\u2019 \u00a0\u202f])\d{3})(?:\1\d{3})*(?!\d)")
-MULTIPLIERS = {"thousand": 1e3, "million": 1e6, "mln": 1e6, "billion": 1e9, "milliard": 1e9, "trillion": 1e12}
-
-
-def face_value(value: str | None) -> float | None:
-    """A face value as a number: "1000000", "1,000,000", "1 000 000", "1.000.000", "10 Trillion", "0.5", "2,5"."""
-    text = value or ""
-    grouped, plain = _GROUPED.search(text), re.search(r"\d+(?:[.,]\d{1,2}(?!\d))?", text)
-    if grouped and (plain is None or grouped.start() <= plain.start()):
-        number, end = float(re.sub(r"\D", "", grouped.group())), grouped.end()
-    elif plain:
-        number, end = float(plain.group().replace(",", ".")), plain.end()
-    else:
-        return None
-    word = re.match(r"\s*([a-z]+)", text[end:].lower())
-    return number * MULTIPLIERS.get(word.group(1) if word else "", 1)
-
-
 class LocalComparator:
     def compare(self, identifications: list[Identification], items: list[ItemDetails]) -> list[Comparison]:
         results = []
@@ -84,10 +68,12 @@ class LocalComparator:
     @staticmethod
     def agreement(identification: Identification, item: ItemDetails) -> tuple[float, list[str]]:
         score, reasons = 0.0, []
+        # A catalogue number counts only when verified on the item's own record, and only if exactly equal
+        # (suffix kept): the number a lookup asked for is never evidence, and P-222 is not P-222a.
         for ours, theirs, name in ((identification.pick, item.catalog_ids.pick, "Pick number"),
                                    (identification.km, item.catalog_ids.krause, "KM number")):
-            a, b = catalog_number(ours), catalog_number(theirs)
-            if a and b and base_number(a) == base_number(b):
+            a, b = normalize_number(ours), normalize_number(theirs)
+            if a and b and item.record == "full" and a == b:
                 score += 3
                 reasons.append(f"same {name}")
         ours = countries.find_places(identification.country)
@@ -115,8 +101,8 @@ class LocalComparator:
             score += 1
             reasons.append("years overlap")
         described = words(f"{identification.obverse or ''} {identification.reverse or ''}")
-        catalog_sides = words(f"{item.obverse} {item.reverse}")
-        if described and catalog_sides:
+        catalog_sides = words(f"{item.obverse} {item.reverse}") if item.record == "full" else set()
+        if described and catalog_sides:  # a summary has no sides: no design evidence either way
             common = len(described & catalog_sides) / min(len(described), len(catalog_sides))
             if common:
                 score += round(2 * common, 2)

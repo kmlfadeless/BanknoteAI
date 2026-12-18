@@ -34,9 +34,10 @@ class StoredResult(BaseModel):
     item_id: str
     numista_id: str
     url: str | None = None
+    # Kept for older rows; new rows store neutral values: catalog-derived scores stay transient.
     score: float = 0.0
     side_mismatch: bool = False
-    title: str | None = None  # from our LLM identification (None: only the N# is known)
+    title: str | None = None  # our model's HYPOTHESIS (None: only the N# is known); never verified by saving
     years: str | None = None
     description: str | None = None
     pictures: list[Picture] = Field(default_factory=list)  # Wikimedia Commons only (never Numista's)
@@ -49,14 +50,14 @@ class StoredResult(BaseModel):
                  visible: bool = True) -> StoredResult:
         known = ref.identification
         return cls(chat_id=chat_id, user_id=user_id, kind=kind, search_no=search_no, number=ref.number,
-                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, score=ref.score,
-                   side_mismatch=ref.side_mismatch, title=known.title if known else None,
+                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, title=known.title if known else None,
                    years=known.years() if known else None, description=known.description if known else None,
                    pictures=ref.pictures, visible=visible)
 
     def found_item(self) -> FoundItem:
         return FoundItem(numista_id=self.numista_id, url=self.url, title=self.title, years=self.years,
-                         description=self.description, pictures=self.pictures)
+                         description=self.description, pictures=self.pictures,
+                         title_source="ai_hypothesis" if self.title else "")
 
 
 class ResultsStore(Protocol):
