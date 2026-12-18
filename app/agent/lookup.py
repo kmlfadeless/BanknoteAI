@@ -25,7 +25,6 @@ from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
 from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
-from app.domain.denomination import face_value
 
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
@@ -133,9 +132,9 @@ def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind
 
 def _linked(items: list[ItemDetails], found_by: str, plan: Plan, members: list[Identification],
             comparator: Comparator, criteria: SearchCriteria) -> list[Hit]:
-    """Items that agree with one of the plan's hypotheses (local comparison), or with the face value the customer
-    gave. A customer's number lookup keeps everything it returned (ranking decides)."""
-    wanted = face_value(criteria.denomination)
+    """Every item of the page, each linked to the plan's hypothesis it agrees with (local comparison) or to none.
+    Nothing is dropped here: a record that does not fit a (possibly wrong) hypothesis is still a candidate; the
+    ranking and the presentation policy decide what is shown (app/services/presentation.py)."""
     hits = []
     for item in items:
         link = None
@@ -143,9 +142,7 @@ def _linked(items: list[ItemDetails], found_by: str, plan: Plan, members: list[I
             [comparison] = comparator.compare(members, [item])
             if comparison.identification is not None:
                 link = plan.members[comparison.identification]
-        fits_customer = wanted is not None and face_value(item.denomination) == wanted
-        if link is not None or fits_customer or plan.source == "customer":
-            hits.append(Hit(item, found_by, link))
+        hits.append(Hit(item, found_by, link))
     return hits
 
 

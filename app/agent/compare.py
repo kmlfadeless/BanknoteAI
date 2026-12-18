@@ -21,7 +21,6 @@ with the customer's description, so items that both fit the description and what
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Protocol

@@ -13,16 +13,36 @@ from app.domain.denomination import face_value
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
 from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, SearchCriteria
+from app.knowledge.themes import expand, stems
 
 
-def customer_from(criteria: SearchCriteria) -> Customer:
+def theme_alternatives(terms: list[str]) -> list[list[frozenset[str]]]:
+    return [expand(t).alternatives() for t in terms]
+
+
+def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
+                  excluded_themes: list[str] | None = None) -> Customer:
+    """themes: the objective's required themes. Theme words are compared as themes (with their equivalent terms),
+    not again as side words (one signal, not two)."""
     year_from, year_to = search_years(criteria.year_from, criteria.year_to, None)
+    # A feature the customer put on a named side is checked as a side feature (which also notices the other side);
+    # the other theme words are checked as themes.
+    on_named_side = {expand(f).name for s in criteria.sides if s.claimed_side in ("obverse", "reverse")
+                     for f in s.features}
+    themes = [t for t in (themes or []) if expand(t).name not in on_named_side]
+    theme_keys = {expand(t).name for t in themes}
+    side_words = []
+    for s in criteria.sides:
+        features = [f for f in s.features if expand(f).name not in theme_keys]
+        text = " ".join(features + s.inscriptions)
+        if text.strip() or s.colors:
+            side_words.append((s.claimed_side, words(text) or words(" ".join(s.colors))))
     return Customer(
         countries=list(criteria.countries), related=list(criteria.related_countries), regions=list(criteria.regions),
         excluded=list(criteria.excluded_countries), value=face_value(criteria.denomination),
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
-        side_words=[(s.claimed_side, words(" ".join(s.features + s.inscriptions)) or words(" ".join(s.colors)))
-                    for s in criteria.sides if not s.is_empty()],
+        side_words=[w for w in side_words if w[1]], themes=theme_alternatives(themes or []),
+        excluded_themes=theme_alternatives(excluded_themes or []),
     )
 
 
@@ -31,7 +51,9 @@ def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesi
     number = identification.pick if kind == "banknote" else identification.km
     return Hypothesis(countries=[*found.countries, *found.related], value=face_value(identification.denomination),
                       year_from=identification.year_from, year_to=identification.year_to or identification.year_from,
-                      number=ranking.normalize_number(number))
+                      number=ranking.normalize_number(number),
+                      depicts=stems(" ".join(v or "" for v in (identification.title, identification.obverse,
+                                                               identification.reverse, identification.description))))
 
 
 def record_from(item: ItemDetails) -> Record:
@@ -40,7 +62,8 @@ def record_from(item: ItemDetails) -> Record:
     full = item.record == "full"
     sides = None
     if full and any(side and side != "no description" for side in (item.obverse, item.reverse)):
-        sides = {"obverse": words(item.obverse), "reverse": words(item.reverse)}
+        sides = {"obverse": words(item.obverse) | stems(item.obverse),
+                 "reverse": words(item.reverse) | stems(item.reverse)}
     number = item.catalog_ids.pick if item.kind == "banknote" else item.catalog_ids.krause
     return Record(
         item_id=item.id, country=code, country_in_regions=set(entry.regions) if entry else set(),
@@ -52,9 +75,10 @@ def record_from(item: ItemDetails) -> Record:
 
 
 def evaluate(items: list[tuple[ItemDetails, int | None, int]], criteria: SearchCriteria,
-             identifications: list[Identification], kind: ItemKind) -> tuple[list[Ranked], str]:
+             identifications: list[Identification], kind: ItemKind, themes: list[str] | None = None,
+             excluded_themes: list[str] | None = None) -> tuple[list[Ranked], str]:
     """items: (record, linked hypothesis index or None, prior index). Returns the ranking and its outcome."""
-    customer = customer_from(criteria)
+    customer = customer_from(criteria, themes, excluded_themes)
     hypotheses = [hypothesis_from(i, kind) for i in identifications]
     scored = [ranking.score(record_from(item), customer, hypotheses, linked, prior)
               for item, linked, prior in items]
