@@ -71,6 +71,10 @@ class ResultsStore(Protocol):
     def choose(self, chat_id: str, item_ids: list[str]) -> None:
         """The customer chose these items of the latest list: only they stay visible."""
 
+    def save(self, chat_id: str, item_ids: list[str]) -> None:
+        """The customer saved these items (thematic search): each becomes visible in its latest list; everything
+        saved earlier stays."""
+
     def hide(self, chat_id: str, item_ids: list[str]) -> None:
         """The customer rejected these items."""
 
@@ -120,6 +124,15 @@ class InMemoryResultsStore:
             latest = max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
             self._update(chat_id, lambda r: {"visible": (hit := r.search_no == latest and r.item_id in item_ids),
                                              "chosen": hit})
+
+    def save(self, chat_id: str, item_ids: list[str]) -> None:
+        with self._lock:
+            latest = {}
+            for r in self.rows:
+                if r.chat_id == chat_id and r.item_id in item_ids:
+                    latest[r.item_id] = max(latest.get(r.item_id, 0), r.search_no)
+            self._update(chat_id, lambda r: {"visible": True, "chosen": True}
+                         if latest.get(r.item_id) == r.search_no else {})
 
     def hide(self, chat_id: str, item_ids: list[str]) -> None:
         with self._lock:

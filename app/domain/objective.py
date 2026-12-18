@@ -76,7 +76,8 @@ class SearchObjective(BaseModel):
     def summary(self) -> dict:
         """Compact form for developer logs and model briefs (our own data)."""
         return {"mode": str(self.mode), "statuses": {k: str(v) for k, v in self.statuses.items()},
-                "themes": self.required_themes(), "excluded_themes": self.excluded_themes(), "asked": self.asked}
+                "themes": self.required_themes(), "excluded_themes": self.excluded_themes(), "asked": self.asked,
+                "asked_before": sorted({f for a in self.history if a.mode == self.mode for f in a.fields})}
 
 
 def status_of(objective: SearchObjective, field: str, has_value: bool, uncertain: bool = False) -> ConstraintStatus:

@@ -101,6 +101,26 @@ def test_logs_and_tracebacks_are_redacted():
     assert "Traceback" in output and leaked(output) == []
 
 
+def test_records_of_any_logger_are_redacted_even_without_wrapped_handlers():
+    """A module logger whose handler was added after install_logging (or Python's last-resort handler)."""
+    redaction.install_logging(())
+    stream = io.StringIO()
+    logger = logging.getLogger("tests.redaction.late")
+    handler = logging.StreamHandler(stream)  # plain formatter, never wrapped
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        logger.warning("GET %s", TEXTS[4])
+        try:
+            raise RuntimeError(SENTINELS["refresh"])
+        except RuntimeError:
+            logger.exception("failed for %s", SENTINELS["email"])
+    finally:
+        logger.removeHandler(handler)
+    output = stream.getvalue()
+    assert "Traceback" in output and leaked(output) == []
+
+
 def test_failure_records_keep_the_type_only():
     failures.record("chat-x", "/route", RuntimeError(f"boom {SENTINELS['access']}"))
     assert leaked(json.dumps(failures.of_chat("chat-x"))) == []

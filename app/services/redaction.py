@@ -101,8 +101,36 @@ def _wrap(handler: logging.Handler) -> None:
         handler.setFormatter(RedactingFormatter(handler.formatter))
 
 
+_TRACEBACKS = logging.Formatter()
+
+
+def _install_record_factory() -> None:
+    """Every log record, from any logger and for any handler (also ones created later, and Python's last-resort
+    handler), is redacted when it is created: the message with its arguments, the traceback and the stack."""
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "redacting", False):
+        return
+
+    def factory(*args, **kwargs):
+        record = previous(*args, **kwargs)
+        try:
+            record.msg, record.args = redact(record.getMessage()), None
+            if record.exc_info and record.exc_info[0] is not None and not record.exc_text:
+                record.exc_text = redact(_TRACEBACKS.formatException(record.exc_info))
+            if record.stack_info:
+                record.stack_info = redact(record.stack_info)
+        except Exception:  # never lose a log line because of redaction: mask it instead
+            record.msg, record.args = MASK, None
+        return record
+
+    factory.redacting = True
+    logging.setLogRecordFactory(factory)
+
+
 def install_logging(logger_names: tuple[str, ...] = ("", "gunicorn.error", "gunicorn.access", "werkzeug")) -> None:
-    """Every handler of these loggers (and the app's) writes redacted lines only. Idempotent."""
+    """Redacts every log record when it is created, and wraps the existing handlers of these loggers (the app's,
+    gunicorn's) so their final lines are redacted too. Idempotent."""
+    _install_record_factory()
     for name in logger_names:
         for handler in logging.getLogger(name).handlers:
             _wrap(handler)

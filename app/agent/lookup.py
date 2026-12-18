@@ -120,17 +120,18 @@ def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind
     trace.append({"plan": plan.method, "source": plan.source, "countries": plan.codes, "years": [plan.year_from,
                                                                                                plan.year_to],
                   **({"number": plan.number} if plan.number else {})})
-    members = [candidates[i] for i in plan.members if i < len(candidates)]
+    indexes = [i for i in plan.members if i < len(candidates)]  # plans saved before the hypotheses changed
+    members = [candidates[i] for i in indexes]
     if plan.method == BY_DESCRIPTION:
         return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace)]
     if plan.method == BY_NUMBER:
         found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
-        return _linked(found, BY_NUMBER, plan, members, comparator, criteria)
+        return _linked(found, BY_NUMBER, indexes, members, comparator, criteria)
     page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace)
-    return _linked(page, BY_COUNTRY, plan, members, comparator, criteria)
+    return _linked(page, BY_COUNTRY, indexes, members, comparator, criteria)
 
 
-def _linked(items: list[ItemDetails], found_by: str, plan: Plan, members: list[Identification],
+def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members: list[Identification],
             comparator: Comparator, criteria: SearchCriteria) -> list[Hit]:
     """Every item of the page, each linked to the plan's hypothesis it agrees with (local comparison) or to none.
     Nothing is dropped here: a record that does not fit a (possibly wrong) hypothesis is still a candidate; the
@@ -141,7 +142,7 @@ def _linked(items: list[ItemDetails], found_by: str, plan: Plan, members: list[I
         if members:
             [comparison] = comparator.compare(members, [item])
             if comparison.identification is not None:
-                link = plan.members[comparison.identification]
+                link = indexes[comparison.identification]
         hits.append(Hit(item, found_by, link))
     return hits
 

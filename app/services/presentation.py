@@ -24,12 +24,14 @@ EXCLUDING = (Code.COUNTRY_EXCLUDED, Code.THEME_EXCLUDED)
 @dataclass
 class Selection:
     presented: list[Ranked] = field(default_factory=list)
-    considered: list[Ranked] = field(default_factory=list)
+    considered: list[Ranked] = field(default_factory=list)  # may be shown on "show the others"
+    ruled_out: int = 0  # excluded by the customer (a theme or country they ruled out): never shown
     shared: dict[int, int] = field(default_factory=dict)  # hypothesis index -> how many presented records share it
     code: str = ""
 
     def to_dict(self) -> dict:
         return {"code": self.code, "presented": len(self.presented), "considered": len(self.considered),
+                "ruled_out": self.ruled_out,
                 "shared_hypotheses": {str(k): v for k, v in self.shared.items() if v > 1}}
 
 
@@ -53,6 +55,9 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
             theme_ok = r.theme_status in ("not_required", "verified")
             show = not excluded and (keep_all or linked is not None or supported
                                      or (r.item_id in own_query and theme_ok))
+        if excluded:
+            selection.ruled_out += 1
+            continue
         (selection.presented if show else selection.considered).append(r)
         if show:
             links[r.item_id] = linked

@@ -309,3 +309,83 @@ def test_l_searching_again_keeps_the_theme_and_never_repeats_a_paid_request(fx):
     fx.say("search again please", intent="describe", criteria_update={"other": []})
     assert fx.fixture.requests == before  # an equivalent request is never paid for twice
     assert any(t["term"] == "squirrel" for t in fx.state()["objective"]["themes"])
+
+
+# --- Regressions found in the independent review ---------------------------------------------------------------------
+def test_saving_in_a_thematic_search_adds_to_found_and_keeps_earlier_saves(fx):
+    test_g_any_denomination_with_elephants_searches_without_more_questions(fx)
+    fx.say("save number 1", intent="select", selected_numbers=[1])
+    fx.say("show me the others", intent="request_more_results")  # a new list, from the same page
+    fx.say("save number 1", intent="select", selected_numbers=[1])
+    saved = {r.item_id for r in found_visible(fx)}
+    assert "fx-in-10" in saved and len(saved) == 2 and fx.fixture.requests == 1
+
+
+def test_a_number_already_looked_up_is_never_paid_again():
+    from app.agent import lookup
+    from app.agent.schemas import SearchCriteria
+    from app.tools.registry import ToolRefused
+    from app.tools.search_agent import SearchJob
+
+    catalog = FixtureCatalog(FIXTURE)
+    paid = lookup.Plan(lookup.BY_NUMBER, "hypothesis", codes=["by"], country="Belarus", number="1")
+    job = SearchJob(catalog, None, "banknote", [], SearchCriteria(countries=["by"]), [], [],
+                    already_searched={tuple(str(v) for v in paid.key())})
+    with pytest.raises(ToolRefused):
+        job.run_number("P-1", "Belarus")
+    assert catalog.requests == 0
+
+
+def test_the_fast_path_never_requests_a_country_the_customer_did_not_name():
+    from app.agent import lookup
+    from app.agent.schemas import SearchCriteria
+    from app.domain.objective import SearchObjective
+    from app.services.search_flow import _fast_path
+
+    german_page = lookup.Plan(lookup.BY_COUNTRY, "hypothesis", codes=["de"], country="Germany")
+    assert _fast_path([german_page], SearchCriteria(countries=["at"]), SearchObjective()) is None
+
+
+def test_the_search_step_cannot_ask_the_same_question_twice(fx):
+    question = "Is there a portrait on it?"
+    fx.graph_deps.search_model = ScriptedToolModel(lambda m: tool_call("ask_customer", field="theme",
+                                                                       question=question))
+    fx.brain.identifications = [SQUIRREL]
+    fx.start()
+    criteria = {"year_from": 1990, "year_to": 1999, "denomination": "50", "sides": [{"features": ["squirrel"]}]}
+    assert texts(fx.say("a 1990s 50 note with a squirrel", intent="describe", criteria_update=criteria)) == [question]
+    reply = fx.say("I don't know", intent="describe")
+    assert texts(reply) != [question]
+    decision = fx.state()["search_decision"]
+    assert decision["code"] == "question_already_asked_or_no_rounds_left" and fx.fixture.requests == 0
+
+
+def test_the_issuer_question_is_asked_once(chat):
+    chat.start()
+    first = chat.say("it says Banco Nacional", intent="describe",
+                     criteria_update={"place": "Banco Nacional", "era": "unknown", "denomination": "10"})
+    assert "Which country" in texts(first)[-1]
+    second = chat.say("no idea", intent="describe")
+    assert "Which country" not in texts(second)[-1]
+
+
+def test_an_unlinked_new_page_keeps_the_list_on_screen(fx):
+    test_b_squirrel_correction_and_one_hypothesis_with_two_records(fx)
+    before = [r["id"] for r in fx.state()["results"]]
+    fx.brain.identifications = []
+    fx.say("it might also show a castle", intent="refine", criteria_update={"sides": [{"features": ["castle"]}]})
+    assert [r["id"] for r in fx.state()["results"]] == before  # numbers on screen still mean the same items
+
+
+def test_show_the_others_never_lists_what_the_customer_excluded():
+    from app.domain.ranking import Code, Ranked
+    from app.domain.objective import SearchMode
+    from app.services.presentation import select
+
+    def ranked(item_id, evidence):
+        return Ranked(item_id=item_id, customer_score=0, hypothesis_score=0, prior=0, evidence=evidence, conflicts=0,
+                      hypothesis=None)
+
+    selection = select([ranked("a", [Code.THEME_EXCLUDED]), ranked("b", [])], {"a": None, "b": None},
+                       SearchMode.THEMATIC_SEARCH)
+    assert [r.item_id for r in selection.considered] == ["b"] and selection.ruled_out == 1

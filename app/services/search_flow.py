@@ -17,10 +17,10 @@ import json
 from app.agent import countries, lookup, prompts
 from app.agent.catalog import CatalogError, numista_url
 from app.agent.schemas import Identification, ResultRef, SearchCriteria
-from app.agent.state import MAX_RESULTS_SHOWN
-from app.domain.objective import SearchMode, SearchObjective
+from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
+from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.knowledge import themes as theme_data
-from app.services import evaluation, presentation
+from app.services import dialogue, evaluation, presentation
 from app.tools import search_agent
 from app.tools.registry import ToolContext, ToolRefused
 from app.tools.search_agent import SearchJob
@@ -124,9 +124,23 @@ def _fast_path(plans: list[lookup.Plan], criteria: SearchCriteria, objective: Se
     if plans and plans[0].method == lookup.BY_NUMBER and plans[0].source == "customer":
         return "customer_number"
     real = [p for p in plans if p.method != lookup.BY_DESCRIPTION]
-    if objective.mode == SearchMode.IDENTIFICATION and len(real) == 1 and criteria.countries:
+    if objective.mode == SearchMode.IDENTIFICATION and len(real) == 1 and criteria.countries and real[0].codes \
+            and set(real[0].codes) <= {*criteria.countries, *criteria.related_countries}:
         return "single_plan_for_customer_country"
     return None
+
+
+def may_ask(state: dict, objective: SearchObjective, field_name: str) -> bool:
+    """A question is allowed while rounds are left and this field was not asked before in this mode."""
+    return state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS \
+        and not objective.was_asked(field_name, objective.mode)
+
+
+def issuer_question(deps, state: dict, criteria: SearchCriteria, objective: SearchObjective) -> str | None:
+    """The informative "which issuer?" question, once per mode (then the customer's answer, or "no idea", stands)."""
+    if not may_ask(state, objective, "country") or objective.explicit("country") in SETTLED:
+        return None
+    return ambiguous_issuer(deps, criteria)
 
 
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
@@ -137,8 +151,11 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                 "catalog_hits": [], "search_decision": {"by": "deterministic", "outcome": "finished",
                                                         "code": "catalog_switched_off"},
                 "last_search": {"skipped": "catalog switched off (local-only mode)", "requests": 0}}
-    if not more and (question := ambiguous_issuer(deps, criteria)):  # informative question, no request
+    if not more and (question := issuer_question(deps, state, criteria, objective)):  # no request
+        asked = dialogue.ask_record(objective, dialogue.Decision("ask", ["country"], "ambiguous_issuer"))
         return {"search_failed": True, "search_error": question, "catalog_hits": [],
+                "objective": asked.model_dump(mode="json"),
+                "clarification_rounds": state.get("clarification_rounds", 0) + 1,
                 "search_decision": {"by": "deterministic", "outcome": "clarify", "code": "ambiguous_issuer"},
                 "last_search": {"skipped": "ambiguous issuer: asked first", "requests": 0}}
     candidates = [Identification(**i) for i in state.get("identifications", [])]
@@ -197,7 +214,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                                                      "skipped_equivalent": len(repeated)}}
     ordered = [plans[i] for i in left]
     job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, ordered, trace,
-                    SEARCH_LIMIT, objective=objective.summary())
+                    SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys))
     decision = {"by": "deterministic", "outcome": "", "code": ""}
     fast = None if more else _fast_path(ordered, criteria, objective)
     if more:
@@ -209,14 +226,17 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         agent_run = search_agent.run(deps.search_model, deps.registry, context, job)
         last_search["agent"] = agent_run.to_dict() | {"tool_calls": context.calls}
         decision = {"by": "model", "outcome": agent_run.outcome, "code": agent_run.outcome}
-        if agent_run.outcome == "clarify":
+        if agent_run.outcome == "clarify" and not may_ask(state, objective, job.decision.get("field") or "other"):
+            decision |= {"outcome": "clarify_refused", "code": "question_already_asked_or_no_rounds_left"}
+            job.decision = None  # a repeated question is not a decision: treated like a failure below
+        if agent_run.outcome == "clarify" and job.decision is not None:
             return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
                            "agent_question": job.decision, "last_search": last_search | {"requests": 0}}
         if agent_run.outcome in ("finished", "catalog_off"):
             decision["reason"] = (job.decision or {}).get("reason", "catalog_off")
             return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
                            "last_search": last_search | {"requests": 0}}
-        if agent_run.outcome in search_agent.FAILURES:
+        if agent_run.outcome in search_agent.FAILURES or decision["outcome"] == "clarify_refused":
             rule = safe_fallback(ordered, criteria, candidates)
             if rule is None:  # no safe deterministic choice: no request
                 decision |= {"outcome": "finished", "reason": "no_safe_fallback", "fallback": False}
@@ -340,14 +360,15 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
             identification=candidates[linked] if linked is not None and linked < len(candidates) else None,
             found_by=found[item.id], confidence=r.confidence, verification=r.verification, theme_status=theme_status,
             shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision))
-    if not refs:
-        outcome = "unconfirmed" if ranked else "empty"
-    elif outcome == "strong" and len({r.identification.title if r.identification else r.id for r in refs}) < len(refs):
+    considered = [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered]
+    if not refs:  # nothing to present: the list on screen (if any) stays the current one, with its numbers
+        return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered,
+                "presentation": selection.to_dict()}
+    if outcome == "strong" and len({r.identification.title if r.identification else r.id for r in refs}) < len(refs):
         outcome = "ambiguous"  # several records for one hypothesis: not one clear answer
     return {"results": [r.model_dump() for r in refs], "results_saved": False,
             "overview": False, "search_outcome": outcome, "result_revision": revision,
-            "considered": [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered],
-            "presentation": selection.to_dict()}
+            "considered": considered, "presentation": selection.to_dict()}
 
 
 def unchecked_hypotheses(state: dict) -> list[Identification]:
