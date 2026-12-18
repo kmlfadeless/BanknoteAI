@@ -50,9 +50,17 @@ class CallLog(BaseCallbackHandler):
         self._open = {}
 
     def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kwargs):
+        call = {"turn": self.turn, "step": (metadata or {}).get("langgraph_node") or self.step}
         if messages and messages[0] and str(messages[0][0].content).endswith(prompts.IDENTIFY_SHORTER):
+            # The shorter retry recovers the latest unrecovered length stop of this turn, and only that call.
             self.retries += 1
-        self._open[run_id] = {"turn": self.turn, "step": (metadata or {}).get("langgraph_node") or self.step}
+            call["retry"] = True
+            for earlier in reversed(self.calls):
+                if (earlier["turn"] == self.turn and earlier.get("error") == "LengthFinishReasonError"
+                        and not earlier.get("recovered_by_retry")):
+                    earlier["recovered_by_retry"] = True
+                    break
+        self._open[run_id] = call
 
     def _close(self, run_id, **fields):
         self.calls.append(self._open.pop(run_id, {"turn": self.turn, "step": self.step}) | fields)
@@ -84,11 +92,13 @@ class CallLog(BaseCallbackHandler):
                     cost_usd=details.get("cost"))
 
     def unrecovered(self):
-        """Failed calls the run did not recover from. A length stop followed by the shorter retry is recovered.
-        A manual interrupt is not a provider error."""
-        failed = [c for c in self.calls if c.get("outcome") == "error" and c.get("error") != "KeyboardInterrupt"]
-        recovered = min(self.retries, sum(c.get("error") == "LengthFinishReasonError" for c in failed))
-        return failed[recovered:]
+        return unrecovered(self.calls)
+
+
+def unrecovered(calls):
+    """Failed calls not recovered by their own shorter retry. A manual interrupt is not a provider error."""
+    return [c for c in calls if c.get("outcome") == "error" and c.get("error") != "KeyboardInterrupt"
+            and not c.get("recovered_by_retry")]
 
 
 STRUCTURED = {"ValidationError", "OutputParserException", "JSONDecodeError"}

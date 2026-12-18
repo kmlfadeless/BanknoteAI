@@ -8,15 +8,18 @@ import copy
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 if os.environ.get("BANKNOTEAI_LIVE_LLM") == "1":
     raise RuntimeError("Replay is offline only")
 
+from app.agent.state import MAX_RESULTS_SHOWN
 from . import checks
 from .checks import assess, observe, verdict, warnings
-from .report import HERE, dataset_sha256, summary, write_report
+from .diagnostics import unrecovered
+from .report import HERE, dataset_sha256, fingerprint, summary, write_report
 
 SCENARIOS = {c["id"]: c for c in json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))}
 REPORTS = HERE / "reports"
@@ -42,46 +45,48 @@ class Recorded(dict):
         return self[key] if key in self or key in self.defaults else default
 
 
-def unrecovered(row):
-    """Failed model calls from the saved call log, else from the usage counters (older reports)."""
-    if "calls" in row:
-        failed = [c for c in row["calls"] if c.get("outcome") == "error" and c.get("error") != "KeyboardInterrupt"]
-        return len(failed) - min(row.get("retries", 0),
-                                 sum(c.get("error") == "LengthFinishReasonError" for c in failed))
-    return max(0, row.get("errors", 0) - row.get("retries", 0))
+def recorded(saved):
+    # Before rubric 4 "shown" was the state's result list. It equals the displayed picker only up to the
+    # display limit of an ordinary result list; a longer one cannot be told apart and counts as unrecorded.
+    if "shown_source" not in saved and len(saved.get("shown", [])) > MAX_RESULTS_SHOWN:
+        del saved["shown"]
+    turn = Recorded(saved, TURN)
+    turn["signals"] = Recorded(saved.get("signals", {}), SIGNALS)
+    return turn
 
 
 def rescore(row):
-    case = SCENARIOS.get(row["id"])
+    case, note = SCENARIOS.get(row["id"]), []
     out = {k: v for k, v in row.items() if k not in ("issues", "warnings", "status")}
     out["original"] = {"status": row["status"], "issues": row["issues"]}
-    if not case or any(row.get(k) != case[k] for k in ("group", "level", "expected")):
-        return out | {"status": row["status"], "issues": row["issues"], "warnings": [],
-                      "replay": "not re-scored: scenario differs from the current dataset"}
-    if not row["actual"] or row["status"] == "SKIPPED" or any(i.startswith(("execution:", "evaluation", "provider",
-                                                                            "application", "structured", "interrupted"))
-                                                               for i in row["issues"]):
-        return out | {"status": row["status"], "issues": row["issues"], "warnings": [],
-                      "replay": "not re-scored: no complete observations"}
-    turns = []
-    for saved in copy.deepcopy(row["actual"]):
-        turn = Recorded(saved, TURN)
-        if "signals" in saved:
-            turn["signals"] = Recorded(saved["signals"], SIGNALS)
-        turns.append(turn)
+    kept = out | {"status": row["status"], "issues": row["issues"], "warnings": []}
+    if not case:
+        return kept | {"replay": "not re-scored: scenario no longer exists"}
+    if "fingerprint" in row:
+        if row["fingerprint"] != fingerprint(case):
+            return kept | {"replay": "not re-scored: scenario input changed (fingerprint)"}
+    elif any(row.get(k) != case[k] for k in ("group", "level", "expected")):
+        return kept | {"replay": "not re-scored: scenario differs from the current dataset"}
+    else:
+        note = ["legacy row without fingerprint: matched by id, group, level and expected text"]
+    # An exception or interrupt stopped the run: its observations are partial.
+    stopped = any(re.match(r"execution:|interrupted|\w+ error during", i) for i in row["issues"])
+    if not row["actual"] or row["status"] == "SKIPPED" or stopped:
+        return kept | {"replay": "not re-scored: no complete observations"}
+    turns = [recorded(saved) for saved in copy.deepcopy(row["actual"])]
     issues = assess(case, turns)
     status = verdict(issues)
-    failed = unrecovered(row)
+    # Failed calls from the saved call log, else from the usage counters of older reports.
+    failed = len(unrecovered(row["calls"])) if "calls" in row else max(0, row.get("errors", 0) - row.get("retries", 0))
     if failed and status in ("FAIL", "INCONCLUSIVE"):
-        status, issues = "ERROR", [f"{failed} model call(s) failed (recorded counts)"] + issues
+        status, issues = "ERROR", [f"{failed} model call(s) failed (recorded)"] + issues
         out["error"] = {"category": "provider", "stage": None, "exception": None}
     elif status == "ERROR":
         out["error"] = {"category": "application", "stage": "assessment", "exception": None}
-    out["actual"] = json.loads(json.dumps(turns))
-    replay_warnings = warnings(turns) + ([f"{failed} failed model call(s) absorbed"] if failed and status == "PASS"
-                                         else [])
     unrecorded = sorted({i.split("needs unrecorded ")[1] for i in issues if "[replay]" in i})
-    return out | {"status": status, "issues": issues, "warnings": replay_warnings,
+    return out | {"actual": json.loads(json.dumps(turns)), "status": status, "issues": issues,
+                  "warnings": note + warnings(turns) + ([f"{failed} failed model call(s) absorbed"]
+                                                        if failed and status == "PASS" else []),
                   "replay": "re-scored" + (f"; unrecorded: {'; '.join(unrecorded)}" if unrecorded else "")}
 
 
@@ -98,8 +103,7 @@ def replay(path):
 
 
 def main(argv):
-    sources = [Path(p) for p in argv] or sorted(REPORTS.glob("*.json"))
-    for source in sources:
+    for source in [Path(p) for p in argv] or sorted(REPORTS.glob("*.json")):
         rows, model, extra = replay(source)
         path = write_report(rows, model, REPORTS / "replays", run="replay", extra=extra,
                             suffix=".replay-of-" + source.stem)
@@ -108,10 +112,8 @@ def main(argv):
         for row in rows:
             if row["status"] != "SKIPPED":
                 print(f"  {row['id']}: {row['original']['status']} -> {row['status']} ({row['replay']})")
-                for issue in row["issues"]:
-                    print("    " + issue)
-                for warning in row["warnings"]:
-                    print("    warning: " + warning)
+                for line in row["issues"] + ["warning: " + w for w in row["warnings"]]:
+                    print("    " + line)
         groups = {r["group"] for r in rows} | {"overall"}
         print("\n".join(line for line in summary(rows) if line.split(":")[0] in groups))
 

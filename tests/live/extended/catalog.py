@@ -59,6 +59,8 @@ ROWS = [
 TAGS = {row[0]: set(row[-1].split()) for row in ROWS}
 ISSUER = {row[0]: row[1] for row in ROWS}
 DESIGN = {row[0]: row[5] for row in ROWS}
+CURRENCY = {row[0]: row[3] for row in ROWS}
+RECORD = {row[0]: f"{row[1]} {row[-1]}" for row in ROWS}  # issuer and tags: what "relevant" patterns match
 
 
 class ObservedCatalog(SyntheticCatalog):

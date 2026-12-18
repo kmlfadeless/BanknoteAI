@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tests.live import budget
-from .checks import RUBRIC
+from .checks import RUBRIC, SOFT
 
 HERE = Path(__file__).resolve().parent
 
@@ -50,21 +50,39 @@ def usage_delta(before):
     return delta
 
 
+def fingerprint(case):
+    """What the model is given: replay refuses rows whose scenario input has changed since."""
+    data = json.dumps({k: case[k] for k in ("id", "kind", "level", "messages")}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
 def pending(case):
     return {k: case[k] for k in ("id", "group", "level", "expected")} | {
-        "status": "SKIPPED", "actual": [], "issues": [], "warnings": [], "error": None, "truncations": 0,
-        "retries": 0, "catalog_requests": 0, "calls": [], "app_warnings": [], **usage_delta(usage())}
+        "fingerprint": fingerprint(case), "status": "SKIPPED", "actual": [], "issues": [], "warnings": [],
+        "error": None, "truncations": 0, "retries": 0, "catalog_requests": 0, "calls": [], "app_warnings": [],
+        **usage_delta(usage())}
+
+
+def percent(part, whole):
+    return round(100 * part / whole, 1) if whole else None
 
 
 def rates(rows):
+    """Per group: PASS of all attempted rows and PASS of judged rows (PASS + FAIL), with the reasons behind
+    INCONCLUSIVE (soft issue areas) and ERROR (categories)."""
     result = {}
     for group in [*dict.fromkeys(r["group"] for r in rows), "overall"]:
-        counts = Counter(r["status"] for r in rows if group == "overall" or r["group"] == group)
-        judged = counts["PASS"] + counts["FAIL"]
-        errors = Counter((r.get("error") or {}).get("category") or "unclassified" for r in rows
-                         if r["status"] == "ERROR" and (group == "overall" or r["group"] == group))
-        result[group] = dict(counts, judged=judged, error_categories=dict(errors),
-                             pass_percent=round(100 * counts["PASS"] / judged, 1) if judged else None)
+        selected = [r for r in rows if group == "overall" or r["group"] == group]
+        counts = Counter(r["status"] for r in selected)
+        attempted, judged = len(selected) - counts["SKIPPED"], counts["PASS"] + counts["FAIL"]
+        reasons = Counter(area for r in selected if r["status"] == "INCONCLUSIVE"
+                          for area in {a for a in SOFT for i in r["issues"] if f"[{a}]" in i})
+        errors = Counter((r.get("error") or {}).get("category") or "unclassified" for r in selected
+                         if r["status"] == "ERROR")
+        result[group] = dict(counts, attempted=attempted, judged=judged,
+                             pass_of_attempted=percent(counts["PASS"], attempted),
+                             pass_of_judged=percent(counts["PASS"], judged), inconclusive_reasons=dict(reasons),
+                             error_categories=dict(errors), warnings=sum(len(r.get("warnings", [])) for r in selected))
     return result
 
 
@@ -110,9 +128,17 @@ def summary(rows):
         for warning in r.get("warnings", []):
             yield "  warning: " + warning
     for group, stats in rates(rows).items():
-        rate = stats["pass_percent"]
-        errors = ", ".join(f"{k} {v}" for k, v in stats["error_categories"].items())
-        yield (f"{group}: {rate if rate is not None else 'n/a'}{'%' if rate is not None else ''} "
-               f"({stats.get('PASS', 0)}/{stats['judged']} judged, {stats.get('ERROR', 0)} errors"
-               f"{' (' + errors + ')' if errors else ''}, "
-               f"{stats.get('INCONCLUSIVE', 0)} inconclusive, {stats.get('SKIPPED', 0)} skipped)")
+        passed = stats.get("PASS", 0)
+        yield (f"{group}: PASS {passed}/{stats['attempted']} attempted ({_share(stats['pass_of_attempted'])}), "
+               f"{passed}/{stats['judged']} judged ({_share(stats['pass_of_judged'])}); "
+               f"FAIL {stats.get('FAIL', 0)}, ERROR {stats.get('ERROR', 0)}{_detail(stats['error_categories'])}, "
+               f"INCONCLUSIVE {stats.get('INCONCLUSIVE', 0)}{_detail(stats['inconclusive_reasons'])}, "
+               f"SKIPPED {stats.get('SKIPPED', 0)}, warnings {stats['warnings']}")
+
+
+def _share(value):
+    return "n/a" if value is None else f"{value}%"
+
+
+def _detail(counts):
+    return f" ({', '.join(f'{k} {v}' for k, v in counts.items())})" if counts else ""
