@@ -1,0 +1,94 @@
+# Tools, plugins and agentic retrieval
+
+## Registry (`app/tools/registry.py`)
+
+Every capability is a `ToolSpec`. Each spec has:
+- a name, a description for the model and typed Pydantic arguments;
+- a function, a short description of what it returns, a cost class (`local`, `catalog`, `external`, `model`);
+- a group and title for the settings page;
+- `for_model`: whether a model may call the tool, or only the graph.
+
+`ToolRegistry`:
+- `register(spec)` rejects duplicate names.
+- `enabled(user_switches, runtime)` gives the tools on for this customer: switched off by the customer, unavailable
+  (e.g. image analysis), or removed by local-only mode.
+- `check(name, context)` is the permission check. It runs **again on every call**, so a tool switched off during
+  a run is refused at its next call.
+- `call(name, args, context)` validates the arguments, checks permission, charges `tool_calls` to the turn budget
+  and returns an observation `{ok, result}` or `{ok: false, refused}`.
+- `as_langchain(names, context)` gives the LangChain tools for `bind_tools` / `create_agent`, built per run.
+
+Plugins (`app/plugins/`) add tools at start-up. `TOOL_PLUGINS=calendar_years` loads
+`app.plugins.calendar_years`. Only modules in that package can be loaded. The example plugin is
+`convert_calendar_year` (Islamic, Japanese era, Thai Buddhist, Minguo and Iranian solar years to ours).
+
+## Built-in tools (`app/tools/builtin.py`)
+
+| Tool | Cost | Model | Does |
+|---|---|---|---|
+| `resolve_country` | local | yes | the country finder: aliases, scripts, historical issuers for the years |
+| `resolve_period` | local | yes | reads years, eras and "about 1920" |
+| `search_issuer_knowledge` | local | yes | agentic RAG over our reference notes, with sources |
+| `resolve_currency` | local | yes | currency names and the countries using them |
+| `search_catalog` | catalog | yes | runs ONE of our search options (country, description) |
+| `search_by_catalog_number` | catalog | yes | a catalog-number search (P-, KM#, N#) |
+| `browse_currency` | catalog | graph only | a currency overview page |
+| `get_identification` | local | yes (QA) | our own identification of a listed item |
+| `compare_identifications` | local | yes (QA) | differences between listed items, our data only |
+| `analyze_photo` | model | unavailable | see [images.md](images.md) |
+| `find_pictures` | external | graph only | Wikimedia Commons pictures |
+| `convert_calendar_year` | local | yes | plugin |
+
+The tool groups are `SEARCH_AGENT_TOOLS` and `QA_TOOLS`. The settings page (`/settings/search`) lists the tools
+by group with on/off switches. The choices are stored per user (`user_tool_settings`).
+
+## Tool-calling search step (`app/tools/search_agent.py`)
+
+When a turn has more than one way to search, the search model gets our options and the local and catalog tools
+through `bind_tools`, and chooses. `SearchJob` makes sure at most **one** catalog lookup runs per turn, whatever
+the model asks. The metered transport enforces the same limit for Numista. Catalog records go to the graph, never
+to the model: the model learns counts and which of **our** hypotheses were confirmed. The loop has at most 4
+rounds and ends right after the catalog lookup. If the model searches nothing, the graph runs the best plan (fast
+path).
+
+Example sequences:
+
+1. "German note from 1923, 1000 marks"
+   - `resolve_period("1923")`
+   - `resolve_country("German", 1923)`: de, plus related issuers (weimar_republic)
+   - `search_catalog(option=1)`: country search, one request
+   - observation: 12 hits, our hypothesis 1 confirmed
+2. "P-222"
+   - `search_by_catalog_number("P-222", country=…)`
+   - observation: confirmed or not
+3. "a 5 rial coin, year 1350"
+   - `convert_calendar_year(1350, "iranian_solar")`: 1971–1972
+   - `resolve_country("Iran", 1971)`
+   - `search_catalog(option=1)`
+4. A second catalog call in the same turn is refused (`budget_search`). The model gets that observation and
+   stops.
+
+The question agent (`app/agent/qa_agent.py`, LangChain `create_agent`) gets `QA_TOOLS` built per invoke from the
+registry, with middleware (`app/agent/middleware.py`): chat-scoped item numbers, error handling, call limits.
+
+## Retrieval
+
+`app/knowledge/` is our own reference data. It is validated JSON, so it is safe to show and to send to a model:
+- `countries.json`: 282 countries and issuers, 983 aliases in several languages and scripts, periods, relations;
+- `issuers.json`: notes on ambiguous issuers and historical changes, each with sources.
+
+`retriever.py` combines several ways to find a note, all local:
+- exact alias match;
+- fuzzy match;
+- BM25;
+- character n-gram vectors (multilingual and typo-tolerant), or multilingual-e5-small embeddings when
+  `KNOWLEDGE_EMBEDDINGS=e5` and the model is installed;
+- a filter by period.
+
+The ranked lists are fused with reciprocal rank fusion. The retrieval is *agentic*: the search model decides when
+to call `search_issuer_knowledge`, and the graph uses the same index on its own:
+- the informative "Banco Nacional" question;
+- typo fallback;
+- historical issuers.
+
+`make knowledge` rebuilds and validates the data (`app/knowledge/build.py`, `validate.py`).
