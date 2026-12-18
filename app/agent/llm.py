@@ -12,13 +12,18 @@ from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableLambda
+from langchain_core.utils.function_calling import convert_to_openai_function
+from pydantic import BaseModel
 
 from app.agent import countries, prompts
-from app.agent.schemas import CurrencyOverview, Identification, Identifications, InputAnalysis, SearchCriteria
+from app.agent.schemas import (CurrencyOverview, FirstDescription, Identification, Identifications, InputAnalysis,
+                               SearchCriteria)
 
 log = logging.getLogger(__name__)
 
 HISTORY_FOR_ANALYSIS = 4  # last messages the analyzer sees (it also gets what we know so far, as data)
+HISTORY_CHARS = 200  # each earlier message is cut to this (our long replies say little the analyzer needs)
 DESCRIPTION_CHARS = 1500  # the customer's own words given to the identification (latest kept)
 
 
@@ -48,6 +53,37 @@ def describe_criteria(criteria: SearchCriteria) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+def compact_schema(schema: type[BaseModel]) -> dict:
+    """The JSON schema the model is sent, without what costs tokens and says nothing: no defaults, no titles, no
+    class docstrings (written for developers), and an optional field is simply not required, not "anyOf null".
+    Field descriptions stay: they are written for the model."""
+    def walk(node, top=False):
+        if isinstance(node, dict):
+            if "properties" in node:  # its keys are field names (a field may be called "title"): all kept
+                node = {**node, "properties": {name: walk(field) for name, field in node["properties"].items()}}
+            node = {k: v if k == "properties" else walk(v) for k, v in node.items() if k not in ("default", "title")
+                    and not (k == "description" and "properties" in node and not top)}
+            options = node.get("anyOf")
+            if options and {"type": "null"} in options and len(options) == 2:
+                [kept] = [o for o in options if o != {"type": "null"}]
+                node = {**{k: v for k, v in node.items() if k != "anyOf"}, **kept}
+            return node
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    function = convert_to_openai_function(schema)
+    return {"name": function["name"], "description": "", "parameters": walk(function["parameters"], top=True)}
+
+
+def is_first_description(phase: str, items: str, objective: dict) -> bool:
+    """Deterministic: the message is a first description when nothing is listed, no question is open and nothing is
+    known yet but the buttons' era. Then the compact extraction suffices; every later message gets the full one."""
+    details = set((objective.get("details") or {}).keys()) - {"era"}
+    return (phase in ("choose_era", "describe") and not items and not objective.get("asked")
+            and not objective.get("themes") and not details)
+
+
 class LlmBrain:
     """`model`: one chat model, or a ModelPool (app/services/models.py) that gives each role the model chosen for
     this run (the customer's allowed choice, else the role default)."""
@@ -57,7 +93,11 @@ class LlmBrain:
 
     def _for(self, role: str, schema=None):
         model = self._source.for_role(role) if hasattr(self._source, "for_role") else self._source
-        return model.with_structured_output(schema) if schema else model
+        if schema is None:
+            return model
+        # The model gets the compact schema; the answer is validated by the full Pydantic model here.
+        return model.with_structured_output(compact_schema(schema)) | RunnableLambda(
+            lambda answer: schema.model_validate(answer) if answer is not None else None)
 
     @property
     def _model(self):
@@ -66,6 +106,10 @@ class LlmBrain:
     @property
     def _analyzer(self):
         return self._for("analysis", InputAnalysis)
+
+    @property
+    def _first_reader(self):
+        return self._for("analysis", FirstDescription)
 
     @property
     def _identifier(self):
@@ -78,11 +122,18 @@ class LlmBrain:
     def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
                 objective: dict | None = None) -> InputAnalysis:
         objective = objective or {}
+        if is_first_description(phase, items, objective) and messages:
+            # Nothing to relate the message to yet: a compact extraction of the last message only.
+            system = SystemMessage(prompts.FIRST_DESCRIPTION_SYSTEM.format(kind=kind or "banknote or coin"))
+            return self._first_reader.invoke([system, HumanMessage(str(messages[-1].content))]).to_analysis()
         system = SystemMessage(prompts.ANALYZE_SYSTEM.format(
             phase=phase, kind=kind or "not chosen yet", items=items or "none",
             objective=json.dumps({k: v for k, v in objective.items() if k != "asked"}, ensure_ascii=False),
             asked=", ".join(objective.get("asked") or []) or "nothing"))
-        return self._analyzer.invoke([system, *messages[-HISTORY_FOR_ANALYSIS:]])
+        history = [m if len(str(m.content)) <= HISTORY_CHARS or m is messages[-1]
+                   else m.model_copy(update={"content": str(m.content)[:HISTORY_CHARS] + " ..."})
+                   for m in messages[-HISTORY_FOR_ANALYSIS:]]
+        return self._analyzer.invoke([system, *history])
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str:
         system = SystemMessage(prompts.CLARIFY_SYSTEM.format(
@@ -109,7 +160,7 @@ class LlmBrain:
         except Exception as error:  # the search still works without it, only the ranking is weaker
             log.warning("identification failed: %s", type(error).__name__)
             return []
-        return [i.model_copy(update={"source": "model"}) for i in result.items[:6]]
+        return [i.model_copy(update={"source": "model"}) for i in result.items[:5]]
 
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
@@ -125,15 +176,17 @@ class LlmBrain:
 
 
 def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int = 2,
-                      callbacks: list | None = None) -> BaseChatModel:
+                      callbacks: list | None = None, reasoning_effort: str = "low") -> BaseChatModel:
     """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (here: Gemini).
-    Live tests pass max_retries=0 and their request budget as a callback."""
+    reasoning_effort: OpenRouter's hidden reasoning budget (measured: most output tokens of the structured calls
+    were reasoning); empty = the provider's default. Live tests pass max_retries=0 and their request budget."""
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
         model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=max_retries, callbacks=callbacks,
         # OpenRouter usage accounting: the call's cost comes back with its token counts (app/services/usage.py).
-        extra_body={"usage": {"include": True}},
+        extra_body={"usage": {"include": True}}
+        | ({"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}),
         # Optional OpenRouter attribution headers: the app's public name and address.
         default_headers={"HTTP-Referer": "https://banknote.lozhkin.dev", "X-Title": "BanknoteAI"},
     )

@@ -407,7 +407,9 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     otherwise memory."""
     llm = model_settings or {}
     choices = models.parse_choices(llm.get("LLM_MODEL_CHOICES"), model)
-    chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url), choices, model,
+    effort = llm.get("LLM_REASONING_EFFORT", "low")
+    chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url,
+                                                                     reasoning_effort=effort), choices, model,
                                   {"analysis": llm.get("LLM_MODEL_ANALYSIS", ""), "identification":
                                    llm.get("LLM_MODEL_ANALYSIS", ""), "search": llm.get("LLM_MODEL_SEARCH", ""),
                                    "qa": llm.get("LLM_MODEL_QA", "")})

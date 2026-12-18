@@ -115,3 +115,20 @@ When a search ends with a single strong match, its full record is fetched once i
 (the turn budget allows one details request). Other details are fetched only on "More details". A failure keeps
 the summary.
 *Why:* the customer is likely to open that card; no other card is paid for in advance.
+
+**D22. Lean model calls, measured.**
+A first description (nothing listed, no open question, nothing known but the era button) gets a compact extraction:
+the last message only, a short prompt and a small schema (`FirstDescription`), without the dialogue intents,
+selection or comparison. Every later message gets the full analyzer, with a shorter prompt and earlier messages cut
+to 200 characters. The schemas are sent in a compact form (`compact_schema`: no defaults, titles or docstrings, no
+"anyOf null"); the answer is still validated by the full Pydantic model. Output: hypotheses at most 5, one short
+sentence each; currency naming one entry per face value (at most 12); hidden reasoning effort "low"
+(`LLM_REASONING_EFFORT`). Live measurements showed most output tokens of the structured calls were reasoning.
+*Why:* the extraction averaged 3,577 input tokens, mostly a fixed prompt and schema; currency naming produced
+3,602 output tokens, mostly reasoning and a 30-entry list nobody saw.
+
+**D23. Relevance, not face value, orders discovery lists.**
+Identification and thematic lists are ranked by evidence (the model's order breaks ties). In a thematic list the
+hypothesis model's order (relevance, notability, variety) decides which of the shown items come first, before the
+cap of 5; items no hypothesis named come last. Only a currency overview presents its examples by ascending value.
+No popularity figures are used or invented.

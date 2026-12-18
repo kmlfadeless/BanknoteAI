@@ -36,7 +36,7 @@ def test_a_zero_euro_souvenir_note_is_a_known_issuer(fx):
 def test_a_coin_with_an_unknown_country_is_still_identified(fx):
     fx.start("coin", era="modern")
     fx.say("a golden one dollar coin with a loon on a lake", intent="describe",
-           criteria_update={"denomination": "1 dollar", "colors": ["golden"], "sides": [{"features": ["loon", "lake"]}]})
+           criteria_update={"denomination": "1 dollar", "sides": [{"features": ["loon", "lake"], "colors": ["golden"]}]})
     for _ in range(2):  # at most one useful question; "I don't know" never blocks
         if fx.brain.identify_calls:
             break
@@ -81,3 +81,50 @@ def test_a_preload_failure_keeps_the_summary():
     deps.memory.put("chat-1", [summary])
     search_flow.preload(deps, "chat-1", ResultRef(id="fx-in-5", number=1, kind="banknote", numista_id="N#fx-in-5"), {"criteria": {}})
     assert deps.memory.get("chat-1", "fx-in-5").record == "summary"
+
+
+# --- Token-lean model calls and ranking (no model, no network) ------------------------------------------------------
+def test_the_compact_first_extraction_runs_only_when_nothing_is_known_yet():
+    from app.agent.llm import is_first_description
+    assert is_first_description("choose_era", "", {"details": {"era": "old"}, "asked": [], "themes": []})
+    assert is_first_description("describe", "", {})
+    assert not is_first_description("describe", "", {"asked": ["country"]})  # an answer to our question
+    assert not is_first_description("results", "1: 1 Ruble 1961", {})  # a follow-up about a list
+    assert not is_first_description("describe", "", {"details": {"denomination": "100"}})  # an added detail
+
+
+def test_the_first_extraction_becomes_the_usual_analysis():
+    from app.agent.schemas import FirstDescription, SideDescription
+    analysis = FirstDescription(search_mode="identification", place="probably Russian", year_from=1961, year_to=1961,
+                                sides=[SideDescription(features=["squirrel"])]).to_analysis()
+    assert analysis.intent == "describe" and analysis.search_mode == "identification"
+    assert analysis.criteria_update.place == "probably Russian" and analysis.criteria_update.sides[0].features
+
+
+def test_the_schema_sent_to_the_model_is_compact_but_complete():
+    import json
+
+    from app.agent.llm import compact_schema
+    from app.agent.schemas import CriteriaUpdate, Identifications, InputAnalysis
+    sent = compact_schema(InputAnalysis)
+    text = json.dumps(sent)
+    assert '"default"' not in text and '"type": "null"' not in text
+    assert set(sent["parameters"]["properties"]["criteria_update"]["properties"]) == set(CriteriaUpdate.model_fields)
+    item = compact_schema(Identifications)["parameters"]["properties"]["items"]["items"]
+    assert {"title", "description", "country"} <= set(item["properties"])  # field names are never dropped
+
+
+def test_a_thematic_list_keeps_the_models_relevance_order_not_the_face_value():
+    from app.domain.objective import SearchMode
+    from app.domain.ranking import Code, Ranked
+    from app.services import presentation
+
+    def ranked(item_id, total):
+        return Ranked(item_id=item_id, customer_score=total, hypothesis_score=0.0, prior=0.0,
+                      evidence=[Code.THEME_VERIFIED], conflicts=0, hypothesis=None, theme_status="verified")
+
+    # Evidence order: the 1000 first. The model named the 5 note as the most relevant (hypothesis 0).
+    order = [ranked("note-1000", 3.0), ranked("note-50", 2.5), ranked("note-5", 2.0), ranked("no-hypothesis", 2.8)]
+    links = {"note-1000": 2, "note-50": 1, "note-5": 0, "no-hypothesis": None}
+    selection = presentation.select(order, links, SearchMode.THEMATIC_SEARCH)
+    assert [r.item_id for r in selection.presented] == ["note-5", "note-50", "note-1000", "no-hypothesis"]

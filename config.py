@@ -33,6 +33,8 @@ class Config:
     LLM_MODEL_ANALYSIS = os.environ.get("LLM_MODEL_ANALYSIS", "")
     LLM_MODEL_SEARCH = os.environ.get("LLM_MODEL_SEARCH", "")
     LLM_MODEL_QA = os.environ.get("LLM_MODEL_QA", "")
+    # Hidden reasoning per call (OpenRouter "reasoning.effort": minimal, low, medium, high; empty: the model default).
+    LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "low")
     # Cost when the provider reports none: "model=input/output USD per million tokens;..." and its version (date).
     LLM_PRICES = os.environ.get("LLM_PRICES", "")
     LLM_PRICE_TABLE_VERSION = os.environ.get("LLM_PRICE_TABLE_VERSION", "")
