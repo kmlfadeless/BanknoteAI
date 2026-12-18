@@ -310,6 +310,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             result["phase"] = "describe"
         if state["phase"] in AFTER_RESULTS and decision.action != "acknowledge":  # a fresh list follows
             result |= {"selected_item_ids": [], "pending_question": None}
+        if any(turn.changes.get(k) for k in ("added", "removed", "relaxed", "unknown", "themes_added",
+                                             "themes_removed", "themes_excluded")):
+            result["identifications"] = []  # hypotheses from the facts before a change never outlive them
         return result
 
     def reject_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -693,7 +696,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return "mark_mine" if analysis.intent == "select" else "answer_question"
 
     def route_after_reject(state: SearchState) -> str:
-        return "merge_criteria" if _analysis(state).criteria_update else "ask_more_details"
+        update = _analysis(state).criteria_update
+        return "merge_criteria" if update and update.states_something() else "ask_more_details"
 
     def route_on_decision(state: SearchState) -> str:
         decision = decision_of(state)
