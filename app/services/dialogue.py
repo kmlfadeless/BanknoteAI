@@ -46,7 +46,8 @@ SHORT_REPLY_WORDS = 4  # "any", "I don't know", "no preference": an answer, neve
 # analyzer misreads them (e.g. "any" as an overview request). Everything else is the analyzer's reading.
 BARE_REPLIES = {"any": "unrestricted", "all": "unrestricted", "anything": "unrestricted", "either": "unrestricted",
                 "no preference": "unrestricted", "doesn't matter": "unrestricted", "any is fine": "unrestricted",
-                "i don't know": "unknown", "don't know": "unknown", "no idea": "unknown", "not sure": "unknown"}
+                "i don't know": "unknown", "don't know": "unknown", "no idea": "unknown", "not sure": "unknown",
+                "no clue": "unknown", "i can't remember": "unknown", "can't remember": "unknown"}
 
 
 def bare_reply(text: str) -> str | None:
