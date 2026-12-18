@@ -61,6 +61,28 @@ Check the model ids in `.env.example` against the provider before production.
 Runs are traced in LangSmith when `LANGSMITH_TRACING` is on: one thread per chat, our data only. Developers
 (`DEVELOPER_EMAILS`) can download a chat's log (**Load logs**).
 
+### Redaction and privacy of diagnostics (`app/services/redaction.py`)
+
+- **Removed everywhere** (application logs, exception tracebacks, gunicorn logs, developer exports, LangSmith
+  traces, the tool calls recorded for diagnostics):
+  - API keys, OAuth tokens, codes and state;
+  - Authorization headers and cookies, session ids;
+  - database URLs and passwords, the values of secret environment variables;
+  - e-mail addresses.
+  A credential a customer pastes into the chat is redacted there too.
+- **Kept**: token counts, model names, costs, durations and request counts. They are diagnostics, not credentials.
+- **Developer export** (`app/agent/devlog.py`, format 2): explicit allowlists only (`STATE_FIELDS`, `REF_FIELDS`,
+  `RESULT_FIELDS`), never the whole graph state. There is no account id, e-mail or profile: the customer is
+  "customer". The export also has the chat's usage totals and sanitized failure records (route and exception type
+  only; `app/services/failures.py`, in memory). Transient catalog-derived values (`score`, `side_mismatch`) are left
+  out, because a stored 0.0 was misleading.
+- **gunicorn**: the access log has no query string and no referrer (OAuth callbacks carry `code` and `state`).
+  Every handler of the root, gunicorn and Flask loggers formats through `RedactingFormatter`.
+- **LangSmith**: the shared client is created at app start with redacting `hide_inputs`, `hide_outputs` and
+  `hide_metadata` hooks.
+- **nginx**: needs a change in the infrastructure repository, see [nginx-logging.md](nginx-logging.md).
+- **Tests**: `tests/test_redaction.py` checks all of this with synthetic sentinel secrets (never real credentials).
+
 ## Tests
 
 - `sh scripts/test-offline.sh`:

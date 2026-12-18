@@ -12,8 +12,9 @@ buttons and are reused.
 *Why:* the Numista quota is small (2000 a month). A double click or a retry must not spend it.
 
 **D3. Evidence, not the model's order, ranks results.**
-`app/domain/ranking.py` scores evidence codes: value, years, place, catalog number, description. Results get an
-outcome (strong, tentative, ambiguous, weak, empty).
+`app/domain/ranking.py` scores evidence codes: value, years, place, catalog number, description, theme. Results get
+an outcome (strong, tentative, ambiguous, weak, empty), and separate statuses for verification and theme. Country
+and years alone are never strong while the defining visual feature is unverified.
 *Why:* the order is explainable and testable. A number the customer typed is not evidence; the record must carry
 it.
 
@@ -43,3 +44,31 @@ Customers choose from configured models only. Roles fall back when a capability 
 
 **D10. The test suite runs offline by default.**
 *Why:* no keys, no paid calls and no live catalog requests during development.
+
+**D11. The search objective is separate from the turn intent.**
+A persistent objective (mode, per-field statuses, themes, questions asked) is updated by deterministic rules
+(`app/services/dialogue.py`). The model proposes a mode; short replies are read locally.
+*Why:* in a real chat, a bare "any" was taken as "show the whole currency". The list flooded Found and lost the
+customer's theme (the cow). Short answers belong to the question asked.
+
+**D12. Questions come from a policy, not a questionnaire.**
+One question per turn, chosen by information gain, never repeated, never about what the customer called unknown or
+"any". There is no mandatory period or denomination. The round limit is only a safety limit.
+*Why:* the fixed sequence asked for details the customer had already declined to give.
+
+**D13. Asking and stopping are legitimate search-step outcomes.**
+The search model can `ask_customer` or `finish_without_catalog`. A missing or failed decision is reported as such
+and searches only in documented safe cases.
+*Why:* "the model returned no tool call" is not a decision. Running option zero then spent requests on pages that
+could not answer the question.
+
+**D14. The presentation policy decides what is shown; nothing is dropped.**
+The comparator ranks every record. Unlinked records are "considered", not presented. Several records for one
+hypothesis are grouped under neutral labels. A thematic list is bounded and saves nothing until the customer
+saves an item.
+*Why:* two records once got the same identity, and a country page was presented as "matches".
+
+**D15. Diagnostics are allowlisted and redacted.**
+Developer exports list fields explicitly and use a pseudonym. Logs, tracebacks and traces pass one redaction
+module.
+*Why:* exports and traces are shared for debugging. They must not carry credentials or account identities.
