@@ -21,7 +21,8 @@ def theme_alternatives(terms: list[str]) -> list[list[frozenset[str]]]:
 
 
 def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
-                  excluded_themes: list[str] | None = None, soft: list[str] | None = None) -> Customer:
+                  excluded_themes: list[str] | None = None, soft: list[str] | None = None,
+                  preferred_themes: list[str] | None = None) -> Customer:
     """themes: the objective's required themes. Theme words are compared as themes (with their equivalent terms),
     not again as side words (one signal, not two). soft: fields the customer is not sure of or only prefers
     (SearchObjective.soft_fields): their values count when they match, never as a contradiction."""
@@ -45,6 +46,8 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
         side_words=[w for w in side_words if w[1]], themes=theme_alternatives(themes or []),
         excluded_themes=theme_alternatives(excluded_themes or []), soft=frozenset(soft or ()),
+        detail_words=words(" ".join(v for v in (criteria.category, criteria.material, *criteria.other) if v)),
+        preferred_themes=theme_alternatives(preferred_themes or []),
     )
 
 
@@ -81,13 +84,33 @@ def record_from(item: ItemDetails) -> Record:
 
 def evaluate(items: list[tuple[ItemDetails, int | None, int]], criteria: SearchCriteria,
              identifications: list[Identification], kind: ItemKind, themes: list[str] | None = None,
-             excluded_themes: list[str] | None = None, soft: list[str] | None = None) -> tuple[list[Ranked], str]:
+             excluded_themes: list[str] | None = None, soft: list[str] | None = None,
+             preferred_themes: list[str] | None = None) -> tuple[list[Ranked], str]:
     """items: (record, linked hypothesis index or None, prior index). Returns the ranking and its outcome."""
-    customer = customer_from(criteria, themes, excluded_themes, soft)
+    customer = customer_from(criteria, themes, excluded_themes, soft, preferred_themes)
     hypotheses = [hypothesis_from(i, kind) for i in identifications]
     scored = [ranking.score(record_from(item), customer, hypotheses, linked, prior)
               for item, linked, prior in items]
     return ranking.rank(scored)
+
+
+# What a catalog record confirms or contradicts, in our own coarse words (a catalog match never verifies a claim the
+# record does not show: a summary has no design, so a theme stays unchecked).
+CONFIRMS = {Code.COUNTRY_MATCH: "country", Code.COUNTRY_RELATED: "country (related issuer)", Code.VALUE_MATCH:
+            "face value", Code.YEARS_MATCH: "years", Code.NUMBER_VERIFIED: "catalogue number", Code.THEME_VERIFIED:
+            "what is shown", Code.HYPOTHESIS_VALUE: "face value", Code.HYPOTHESIS_YEARS: "years",
+            Code.HYPOTHESIS_COUNTRY: "country", Code.SIDE_FEATURE_MATCH: "a described feature"}
+CONTRADICTS = {Code.COUNTRY_CONFLICT: "country", Code.COUNTRY_EXCLUDED: "a country you ruled out",
+               Code.VALUE_CONFLICT: "face value", Code.YEARS_CONFLICT: "years", Code.NUMBER_CONFLICT:
+               "catalogue number", Code.HYPOTHESIS_VALUE_CONFLICT: "face value", Code.THEME_EXCLUDED:
+               "a design you ruled out", Code.THEME_NOT_FOUND: "what is shown"}
+
+
+def claim_check(ranked: Ranked) -> tuple[list[str], list[str]]:
+    """(confirmed, contradicted) attributes of a ranked record, as coarse names for the card."""
+    conflicts = list(dict.fromkeys(CONTRADICTS[c] for c in ranked.evidence if c in CONTRADICTS))
+    checked = [n for n in dict.fromkeys(CONFIRMS[c] for c in ranked.evidence if c in CONFIRMS) if n not in conflicts]
+    return checked, conflicts
 
 
 def match_info(ranked: Ranked) -> MatchInfo:

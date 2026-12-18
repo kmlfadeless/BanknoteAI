@@ -143,11 +143,51 @@ At most one catalog lookup per turn. Outcomes:
   number, or one page of the country the customer named, covering our hypotheses. Otherwise nothing is requested.
 - **Deterministic fast paths, without a model call**: the customer's catalogue number, or a single plan for the
   customer's country (identification).
-- **Thematic search without any hypothesis**: no request (a catalog page cannot show what is depicted).
+- **Thematic search without any hypothesis**: no request (a catalog page cannot show what is depicted). If the
+  place is still open, the scope question is asked here (code `thematic_scope`). With hypotheses, a broad discovery
+  search shows examples first; narrowing to a country or region is offered after the list (optional).
+- **The customer's issuer**: when the customer named an issuer (for example a historical state) and our model
+  names its predecessor or successor, the plan looks up the customer's issuer first and the model's with it
+  (`lookup.plan_searches`). A model assumption never replaces a stated fact.
+- **A lookup that finds nothing does not discard our hypotheses**: with hypotheses the graph still goes to
+  `compare_results`, which shows them as AI suggestions (below).
 
 An equivalent request already made in the chat (same plan, and for a text search the same words) is not sent again.
 Its page is ranked again from short-term memory while it is there. `search_decision` records who decided (`model`
 or `deterministic`), the outcome, the code and whether a fallback rule was used.
+
+### AI suggestions and catalog matches: one result list (`search_flow.ai_suggestions`, `verify_candidate`)
+
+Our model's hypotheses are results in their own right. A `ResultRef` has a `source`:
+
+| | catalog result | AI suggestion |
+|---|---|---|
+| id | `numista-…` (catalog key) | `ai-…`: a hash of the claim (country, value, years, title), stable across lists |
+| N#, link | yes | none until the customer's check matches a record (`catalog_item`); never invented |
+| status | the ranking's coarse verification and theme status | "AI suggestion · not verified in the catalog" |
+| `checked` / `conflicts` | what the record confirms / contradicts of the linked claim | after a check only |
+| More details | the catalog record (one request the first time), printing figures | our model's own text, marked "(our AI)"; no request, no figures |
+
+- **Discovery** (thematic search): the list is filled up to five cards with hypotheses no presented record covers,
+  in the model's order of relevance. A suggestion must claim the theme asked for.
+- **Identification**: suggestions are shown only when no catalog record is presented. A list of suggestions only
+  confirms nothing, so the dialogue keeps collecting facts as before a list (`graph.catalog_listed`).
+- **Excluded**: a suggestion the customer's own facts contradict (a ruled-out country or design, another country
+  or region, another face value, outside the period; `search_flow.candidate_conflicts`; fields the customer is
+  unsure of, only prefers or does not mind never contradict), one rejected earlier, and duplicates (same id or
+  title).
+- **A catalog match does not verify every claim**: `checked` lists only what the record shows (a summary has no
+  design, so a theme stays unchecked); `conflicts` is shown on the card ("does not fit: years").
+- **Check in catalog** (a button on an unchecked suggestion, `ChatService.verify`, node `verify_candidate`): ONE
+  targeted lookup for that suggestion, its own catalogue number if the model gave one, else its country's page for
+  its years; never a text search, never the other suggestions. An equivalent request made earlier in the chat
+  costs nothing while its page is in short-term memory. The card is updated in place: same id, same number, the
+  matched record's N# and link, `checked` and `conflicts`, or "not found in the catalog". A record already listed
+  is not added twice. The saved row is updated, not duplicated. One check per suggestion.
+- **Saving**: an AI suggestion can be saved like any result. Its row keeps its status (`search_results.status`) and
+  an empty N#. Found shows "Source: our AI's suggestion, not verified in the catalog", and removes it by its id.
+- **Pictures**: Commons files whose names fit the suggestion's claim (value, years, currency or country), with
+  author and licence. With no catalog picture to compare, they stay "unverified" and verify nothing.
 
 ### Ranking and presentation (`app/domain/ranking.py`, `app/services/presentation.py`)
 
@@ -506,12 +546,14 @@ lookup per turn. Catalog records never reach a model.
 ## Question-answering agent and its middleware
 
 `answer_question` runs a LangChain `create_agent` (`app/agent/qa_agent.py`) with the middleware in
-`app/agent/middleware.py`. Its context holds only our own data: list numbers, N#, our identification, the items
+`app/agent/middleware.py`. A general numismatic question while describing ("what does uncirculated mean?") is
+routed here too, with the conversation as it is (the question is not turned into a catalog search); details it
+states are kept first (`note_details`). Its context holds only our own data: list numbers, N#, our identification, the items
 the question is about, and a kept question.
 
 | Hook | What it does |
 |---|---|
-| `before_model` | no items in the chat → answers "nothing found" and ends without calling the model (`jump_to: end`) |
+| `before_model` | no items in the chat → answers "nothing found" and ends without calling the model (`jump_to: end`); not for a general question asked before any list (`QAContext.general`) |
 | `wrap_model_call` | system prompt with our facts of this chat's items, the chosen ones, the item(s) asked about and a kept question; only the last 20 messages; logs the time |
 | `after_model` | an empty answer is replaced by a fallback message |
 | `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool becomes an error message the model can handle; logs the time |
@@ -559,6 +601,20 @@ For accounts listed in `DEVELOPER_EMAILS`, the chat page has a **Load logs** but
   passes the central redaction (see [operations.md](operations.md))
 
 From the command line: `docker compose exec web python -m app.agent.devlog <chat id> > chat-log.json`.
+
+## Limitations of AI suggestions
+
+- A suggestion is our model's knowledge, not a fact: it may name an item that does not exist. Only the
+  customer's check compares it with the catalog, and only by summary data (country, value, years, catalogue
+  number). Designs are confirmed only by a full record's side descriptions.
+- One automatic lookup covers one country. Suggestions from other countries stay unchecked until the customer
+  checks them, one at a time.
+- "Not found in the catalog" after a check means that one page or number lookup had no agreeing record. The item
+  may still exist under another country name, period or number.
+- Contradictions are checked against the customer's stated facts only (country, value, period, excluded designs).
+  Material and category are a small positive signal when a record's title names them, never a reason to exclude.
+- The stable id follows the claim's wording: the model naming the same item differently gives a second card.
+- Commons pictures of a suggestion are matched by file name only.
 
 ## Decisions
 

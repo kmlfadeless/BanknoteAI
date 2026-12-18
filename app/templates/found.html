@@ -17,7 +17,7 @@ to find a banknote or coin.</p>
         </div>
         <ul>
         {% for item in entry.items %}
-            <li data-numista="{{ item.numista_id }}">
+            <li data-numista="{{ item.numista_id }}" data-item="{{ item.item_id }}">
                 <button type="button" class="remove-x" data-remove aria-label="Remove from Found"
                         title="Remove from Found">×</button>
                 <div class="found-pictures">
@@ -30,7 +30,8 @@ to find a banknote or coin.</p>
                 <div class="found-text">
                 {% if item.title %}<strong>{{ item.title }}</strong>{% if item.years %}, {{ item.years }}{% endif %}
                 {% if item.description %}<br>{{ item.description }}{% endif %}{% else %}<strong>Catalog item</strong>{% endif %}
-                <br><span class="source">Source: {% if item.url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Numista · {{ item.numista_id }}</a>{% else %}Numista · {{ item.numista_id }}{% endif %}</span>
+                {% if item.status %}<br><small class="result-status">{{ item.status }}</small>{% endif %}
+                <br><span class="source">Source: {% if item.url %}<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Numista · {{ item.numista_id }}</a>{% elif item.numista_id %}Numista · {{ item.numista_id }}{% else %}our AI's suggestion, not verified in the catalog{% endif %}</span>
                 {% if item.pictures %}<br><small class="picture-credit">Picture{{ 's' if item.pictures | length > 1 }}: {% for picture in item.pictures %}<a href="{{ picture.page }}" target="_blank" rel="noopener noreferrer">Wikimedia Commons</a>{% if picture.author or picture.licence %} ({{ [picture.author, picture.licence] | select | join(', ') }}){% endif %}{{ '; ' if not loop.last }}{% endfor %}</small>{% endif %}
                 </div>
             </li>

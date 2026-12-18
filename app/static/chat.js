@@ -132,7 +132,9 @@
       const about = document.createElement("div");
       about.className = "result-about";
       const facts = [item.country, item.years, item.ids].filter(Boolean).join(" · ");
+      // The server's source line: "Source: Numista · N#…" for a catalog record, or our AI's unverified suggestion.
       const link = item.url ? `[Numista · ${item.numista_id}](${item.url})` : `Numista · ${item.numista_id}`;
+      const source = item.source || `Source: ${link}`;
       const saving = (picker.mine_label || "This is mine") !== "This is mine"; // a thematic list: "Save to Found"
       about.innerHTML = `<span class="mine-badge" hidden>${saving ? "Saved" : "Yours"}</span>` +
         render(`${item.number}. **${item.title}**`) +
@@ -140,7 +142,7 @@
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
         (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
-        `<br><span class="source">${render(`Source: ${link}`)}</span>`;
+        `<br><span class="source">${render(source)}</span>`;
       if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
       if (active && picker.mine_buttons) {
         const actions = document.createElement("div");
@@ -156,6 +158,23 @@
         actions.appendChild(mine);
         buttons.push(mine);
         about.appendChild(actions);
+      }
+      if (active && item.checkable && script.dataset.verifyUrl) { // one targeted catalog lookup, only on this click
+        let actions = about.querySelector(".card-actions");
+        if (!actions) {
+          actions = document.createElement("div");
+          actions.className = "card-actions";
+          about.appendChild(actions);
+        }
+        const check = document.createElement("button");
+        check.type = "button";
+        check.className = "button small";
+        check.textContent = "Check in catalog";
+        check.addEventListener("click", () =>
+          post(script.dataset.verifyUrl, { number: item.number, revision: picker.revision },
+            `Check number ${item.number} in the catalog`, buttons));
+        actions.appendChild(check);
+        buttons.push(check);
       }
       article.append(pictures, about);
       items.appendChild(article);

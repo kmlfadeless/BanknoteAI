@@ -46,6 +46,7 @@ class QAContext:
     facts: dict[int, dict[str, Any]] = field(default_factory=dict)  # number -> N# and our identification
     focus_numbers: tuple[int, ...] = ()  # the item(s) the current question is about (empty: not narrowed down)
     question: str | None = None  # the question, when it was asked earlier ("which one do you mean?")
+    general: bool = False  # a general numismatic question before any list: answered without items
     # From the server (never from the model): who asks, in which chat and phase, with which tools switched on.
     user_id: str = ""
     chat_id: str = ""
@@ -62,7 +63,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
     # --- before_model: guard before every model call.
     @hook_config(can_jump_to=["end"])
     def before_model(self, state: AgentState, runtime: Runtime[QAContext]) -> dict[str, Any] | None:
-        if not runtime.context.numbers:
+        if not runtime.context.numbers and not runtime.context.general:
             # Nothing found yet: there is nothing to answer about. End without calling the model.
             return {"messages": [AIMessage(prompts.NO_RESULTS.format(kind=runtime.context.kind))], "jump_to": "end"}
         return None

@@ -121,10 +121,11 @@ class ChatService:
             self.usage.forget(chat_id)
         self._chat_locks.pop(chat_id, None)
 
-    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> None:
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
+                          item_id: str | None = None) -> None:
         """Removes an item (or the whole entry) from Found. The chat keeps it; the stub of a deleted chat goes
         once nothing of it is left in Found."""
-        left = self._store.remove_from_found(user_id, chat_id, numista_id)
+        left = self._store.remove_from_found(user_id, chat_id, numista_id, item_id)
         chat = self._chats.titles(user_id).get(chat_id)
         if chat and chat["deleted"] and left == 0:
             self._store.delete_chat(chat_id, keep_found=False)
@@ -225,7 +226,7 @@ class ChatService:
                 self._store.set_pictures(chat_id, {r.id: r.pictures for r in refs if r.pictures})
         items = {}
         for ref in shown(state).values():
-            item = self._memory.get(chat_id, ref.id)
+            item = render.catalog_item(self._memory, chat_id, ref)
             commons = render.commons_pictures(ref, has_catalog_pictures=bool(item and item.image_urls))
             if commons:
                 items[ref.number] = commons
@@ -254,6 +255,23 @@ class ChatService:
                          lambda phase: phase in AFTER_RESULTS or phase == "describe",
                          "There is no search to continue right now.")
 
+    def verify(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """"Check in catalog" under an AI suggestion: ONE targeted catalog lookup for that suggestion (never for the
+        others), within the ordinary one-search budget; the suggestion's card is updated in place."""
+        if not self._catalog_allowed(user_id):
+            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+        number = _number(number)
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, number)
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        if not ref.ai_only or ref.catalog_check:
+            raise ChatStateError("That item was already looked up in the catalog.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Check number {number} in the catalog")],
+                                            "verify_number": number},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list to check right now.")
+
     @staticmethod
     def _check_revision(state: dict, revision: object) -> None:
         """A button of an older list (another tab, a stale page) must not act on the current one."""
@@ -271,11 +289,13 @@ class ChatService:
         ref = self._listed(state, _number(number))
         if ref is None:
             raise ChatStateError("That item is not in the list any more.")
-        item = self._memory.get(chat_id, ref.id)
+        if ref.ai_only:  # an AI suggestion: what our model says about it (no catalog request)
+            return render.details(ref, None)
+        item = self._memory.get(chat_id, ref.catalog_key)
         if (item is None or item.record != "full") and self._catalog is not None and self._catalog_allowed(user_id):
             try:
                 with budget.opened(budget.TurnBudget(budget.BudgetLimits().for_details(), user_id=user_id)):
-                    fetched = self._catalog.get(ref.id)
+                    fetched = self._catalog.get(ref.catalog_key)
             except CatalogError:
                 fetched = None  # our own data and the N# link
             if fetched is not None:
@@ -298,13 +318,15 @@ class ChatService:
         ref = self._listed(state, _number(number))
         if ref is None:
             raise ChatStateError("That item is not in the list any more.")
-        item = self._memory.get(chat_id, ref.id)
+        if ref.ai_only:
+            raise ChatStateError("This AI suggestion has no catalog record yet. Check it in the catalog first.")
+        item = self._memory.get(chat_id, ref.catalog_key)
         if item is None:
             raise ChatStateError("The catalog details are no longer here: they are kept for an hour.")
         if item.mintage is None and self._catalog is not None:
             try:
                 with budget.opened(budget.TurnBudget(budget.BudgetLimits().for_figures(), user_id=user_id)):
-                    figures = self._catalog.figures(ref.id)
+                    figures = self._catalog.figures(ref.catalog_key)
             except CatalogError:
                 raise ChatStateError("The catalog is not reachable right now. Please try again later.") from None
             item = item.model_copy(update={"mintage": figures or ""})  # "": asked, none known

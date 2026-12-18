@@ -55,6 +55,12 @@ from app.tools.registry import ToolRegistry
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, ChatContext, SearchState
 
 AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
+
+
+def catalog_listed(state: dict) -> bool:
+    """A list with at least one catalog record is on screen. A list of AI suggestions only confirms nothing: the
+    dialogue still collects facts as before a list (fixed questions, the same policy)."""
+    return state.get("phase") in AFTER_RESULTS and any(not ResultRef(**r).ai_only for r in state.get("results", []))
 # Intents after a list whose own step does not apply details: details the message also states are kept first.
 # ("new_search" details belong to another item, a new chat; "finish" ends the search.)
 KEEPS_DETAILS = ("select", "question", "compare", "request_more_results")
@@ -128,7 +134,7 @@ BUTTON_TEXTS = {"Banknote", "Coin", "By description", "Modern", "Historical", "O
 def _customer_words(state: SearchState) -> str:
     """The customer's own typed messages (not the button labels), oldest first: the hypotheses see corrections."""
     words = [str(m.content) for m in state["messages"] if isinstance(m, HumanMessage)
-             and str(m.content) not in BUTTON_TEXTS and not str(m.content).startswith("Number ")]
+             and str(m.content) not in BUTTON_TEXTS and not str(m.content).startswith(("Number ", "Check number "))]
     return "\n".join(words[-6:])
 
 
@@ -178,7 +184,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def next_step(state: SearchState, objective: SearchObjective, criteria: SearchCriteria,
                   material: bool = True) -> dialogue.Decision:
         return dialogue.decide(objective, criteria, state.get("clarification_rounds", 0), MAX_CLARIFICATION_ROUNDS,
-                               after_results=state.get("phase") in AFTER_RESULTS, material=material)
+                               after_results=catalog_listed(state), material=material)
 
     # --- Nodes: start of a chat, buttons (program logic, no LLM) ----------------------------------------------
     def ask_item_kind(state: SearchState) -> dict:
@@ -379,7 +385,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                                           tools_on(runtime)):  # sourced note
             objective = dialogue.ask_record(objective, dialogue.Decision("ask", ["country"], "ambiguous_issuer"))
             return {**_say(question), "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
-        if decision.action == "ask" and decision.fields and state.get("phase") not in AFTER_RESULTS \
+        if decision.action == "ask" and decision.fields and not catalog_listed(state) \
                 and not len(state.get("catalog_hits") or []) > MAX_RESULTS_SHOWN:
             objective = dialogue.ask_record(objective, decision)
             return {**_say(prompts.question_for(decision.fields[0], objective.mode, state["item_kind"])),
@@ -677,12 +683,37 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                    for n, r in screen.items()},
             focus_numbers=focus,
             question=state.get("pending_question"),
+            general=not screen and state.get("phase") not in AFTER_RESULTS,  # asked before any list
             user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
             phase=state.get("phase") or "results", enabled_tools=tools_on(runtime),
         )
         conversation = [m for m in state["messages"] if isinstance(m, (HumanMessage, AIMessage))]
         result = deps.qa_agent.invoke({"messages": conversation}, context=context)
         return {**_say(str(result["messages"][-1].content)), "pending_question": None}
+
+    def verify_candidate(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """"Check in catalog" under an AI suggestion: ONE targeted lookup for that suggestion only (none when the
+        same request's page is still in short-term memory). The suggestion keeps its id and number; it gets the
+        catalog record it matches (N#, link, what is confirmed or contradicted) or "not found". The list is
+        published again with that one card updated; no other result changes."""
+        update = search_flow.verify_candidate(deps, state, runtime.context.chat_id, state["verify_number"],
+                                              tools_on(runtime))
+        refs = [ResultRef(**r) for r in update.get("results", state.get("results", []))]
+        if update.get("results"):
+            checked = next(r for r in refs if r.number == state["verify_number"])
+            deps.store.update(runtime.context.chat_id, checked)
+            published = {**state, **update}
+            objective = objective_of(state)
+            text = prompts.results_texts(refs, published, objective, countries.name_of,
+                                         search_flow.unchecked_hypotheses(published), plans_left(published))
+            thematic = objective.mode == SearchMode.THEMATIC_SEARCH
+            message = render.results_message(refs, state["item_kind"], intro=update["verify"]["text"],
+                                             footer=text["footer"], revision=update["result_revision"],
+                                             mine_label=prompts.SAVE_LABEL if thematic else None)
+            return {**update, "messages": [message], "published_revision": update["result_revision"],
+                    "pictures_revision": update["result_revision"], "verify_number": None}
+        return {**_say(update["verify"]["text"]), **{k: v for k, v in update.items() if k != "verify"},
+                "verify_number": None}
 
     def suggest_new_chat(state: SearchState) -> dict:
         return _say(prompts.NEW_CHAT.format(kind=state["item_kind"]))
@@ -711,6 +742,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "set_period"
         if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
             return "mark_mine"  # the "This is mine" button
+        if state.get("phase") in AFTER_RESULTS and state.get("verify_number"):
+            return "verify_candidate"  # the "Check in catalog" button: one targeted lookup
         if state.get("more_search"):
             return "search_more"  # the "one more search" button: exactly one more lookup
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
@@ -725,6 +758,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if analysis.intent == "off_topic":
             return "reply_off_topic"
         if phase in ("describe", "choose_period", "choose_era"):  # the period or description typed, no click
+            if analysis.intent == "question" and not analysis.search_mode:
+                # A general numismatic question (nothing to find yet): our QA agent and its knowledge tools answer
+                # the question as asked; details it states are kept first.
+                update = analysis.criteria_update
+                return "note_details" if update is not None and update.states_something() else "answer_question"
             return "merge_criteria"
         update = analysis.criteria_update
         if analysis.intent in KEEPS_DETAILS and update is not None and update.states_something():
@@ -769,18 +807,25 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return route_on_decision(state)
 
     def route_after_search(state: SearchState) -> str:
+        """A lookup that found nothing (or was not worth making) never discards our plausible hypotheses: they are
+        ranked and shown as unverified AI suggestions (compare_results), with what the catalog did not confirm."""
         decision = state.get("search_decision") or {}
         if state.get("search_failed"):
             return "report_search_error"
         if decision.get("outcome") == "clarify" and state.get("agent_question"):
             return "ask_clarification"
+        if state.get("catalog_hits") or state.get("identifications"):
+            return "compare_results"
         if decision.get("outcome") == "finished":
             return "report_without_catalog"
-        return "compare_results" if state.get("catalog_hits") else "report_no_results"
+        return "report_no_results"
 
     def route_after_compare(state: SearchState) -> str:
         """Nothing linked: say so (not a list of the country). Too many to show: more details first."""
         if state.get("search_outcome") in ("unconfirmed", "empty"):
+            if not state.get("catalog_hits"):  # no record and no suggestion to show
+                decision = state.get("search_decision") or {}
+                return "report_without_catalog" if decision.get("outcome") == "finished" else "report_no_results"
             return "report_unconfirmed"
         count = len(state["results"])
         identification = objective_of(state).mode != SearchMode.THEMATIC_SEARCH
@@ -805,7 +850,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     replies = (ask_item_kind, ask_description, ask_period, ask_years, reply_not_english,
                reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
-               present_results, mark_mine, show_considered,
+               present_results, mark_mine, show_considered, verify_candidate,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
     steps = (set_item_kind, set_era, set_method, set_period, analyze_input, defect_notice, merge_criteria, note_details,
              reject_results,
@@ -820,7 +865,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges(
         START, route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "set_period", "mark_mine", "search_more",
-         "analyze_input", "reply_not_english"])
+         "verify_candidate", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", END)
     graph.add_edge("set_era", "ask_description")
     graph.add_edge("set_method", "ask_description")
@@ -840,7 +885,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                     ["report_search_error", "report_no_results", "compare_results",
                                      "ask_clarification", "report_without_catalog"])
     graph.add_conditional_edges("compare_results", route_after_compare,
-                                ["ask_clarification", "name_items", "report_unconfirmed"])
+                                ["ask_clarification", "name_items", "report_unconfirmed", "report_no_results",
+                                 "report_without_catalog"])
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
     graph.add_conditional_edges(
         "name_items", lambda state: route_after_pictures(state) if deps.lazy_pictures else "find_pictures",
