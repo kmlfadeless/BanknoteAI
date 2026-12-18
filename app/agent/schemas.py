@@ -419,6 +419,7 @@ class Identifications(BaseModel):
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------
 # Where an open-licence picture comes from: its name on the page ("" = Wikimedia Commons, also in older rows).
+# "openverse": only pictures saved before that source was removed (19 Dec 2026), so those rows still load.
 PICTURE_SOURCES = {"": "Wikimedia Commons", "smithsonian": "Smithsonian Open Access", "europeana": "Europeana",
                    "openverse": "Openverse"}
 
@@ -434,7 +435,7 @@ class Picture(BaseModel):
     author: str = ""
     licence: str = ""
     side: Literal["obverse", "reverse", ""] = ""
-    source: Literal["", "smithsonian", "europeana", "openverse"] = ""  # "": Wikimedia Commons
+    source: Literal["", "smithsonian", "europeana", "openverse"] = ""  # "": Wikimedia Commons; "openverse": legacy
     # Compared with the catalog's own picture (in memory only): verified (looks alike), unverified (could not be
     # compared). Rejected ones (look different) are never shown or saved.
     check: Literal["verified", "unverified", ""] = ""

@@ -2,14 +2,13 @@
 `find_pictures` tool), used by the graph's `find_pictures` node or after the list is published
 (`ChatService.enrich_pictures`).
 
-The sources, in priority order: Wikimedia Commons, then the fallback sources whose credentials are set
-(Smithsonian Open Access, Europeana, Openverse: app/integrations/open_sources.py).
+The sources, in priority order: Wikimedia Commons, then the museum sources whose credentials are set
+(Smithsonian Open Access, Europeana: app/integrations/open_sources.py).
 * Pictures: an item keeps the pictures of the first source whose pictures fit it and pass the check (Commons,
-  Smithsonian, Europeana, Openverse; Numista's in memory otherwise): a later source never replaces them.
+  Smithsonian, Europeana; Numista's in memory otherwise): a later source never replaces them.
 * Museum records: Smithsonian and Europeana are always asked (when configured), also for items that already have a
   picture or every fact, so the item gets the link to its page there. Smithsonian's record keeps all its facts;
   Europeana's adds its link and only the facts still missing.
-* Openverse has pictures only: it is asked only while a shown item still has none.
 One switch (`find_pictures`, off in local-only mode) turns them all off.
 """
 
@@ -84,16 +83,12 @@ def _match(deps, chat_id: str, ref: ResultRef, found: list[Picture]) -> tuple[li
 
 
 def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], turn) -> dict:
-    """The fallback sources in their order: a museum source for every shown item (its record links), Openverse only
-    while a shown item still has no picture. At most OPEN_SOURCE_QUERIES searches each, within the turn's
+    """The museum sources in their order, for every shown item (its record links; pictures where none yet). At most
+    OPEN_SOURCE_QUERIES searches each, within the turn's
     `open_source_queries`. Per source, for the developer log: its searches, raw hits, usable records, the items
     matched (pictures given, records linked, pictures rejected) and the errors' kinds (never a key or a URL)."""
     report: dict[str, dict] = {}
     for source in deps.open_sources:
-        targets = shown if source.has_facts else [r for r in shown if not r.pictures]
-        if not targets:
-            report[source.name] = {"skipped": "every item has a picture"}
-            continue
         asked = queries[:OPEN_SOURCE_QUERIES]
         if turn is not None:
             asked = asked[:max(0, turn.remaining("open_source_queries"))]
@@ -109,7 +104,7 @@ def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], tur
         by_image = {f.picture.image: f for f in finds}
         found = [f.picture for f in finds]
         given, linked, rejected, matched = 0, 0, 0, 0
-        for ref in targets:
+        for ref in shown:
             kept, _, gone = _match(deps, chat_id, ref, found)
             rejected += gone
             if not kept:

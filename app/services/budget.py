@@ -47,9 +47,8 @@ class BudgetLimits:
     tool_calls: int = 12
     picture_queries: int = 3  # Wikimedia Commons API searches
     image_downloads: int = 16  # picture bytes fetched for the picture check (Commons and catalog image hosts)
-    # Searches of the fallback picture sources (Smithsonian, Europeana, Openverse), at most 2 each, only for items
-    # Commons found nothing for (app/services/enrichment.py).
-    open_source_queries: int = 6
+    # Searches of the museum sources (Smithsonian, Europeana), at most 2 each (app/services/enrichment.py).
+    open_source_queries: int = 4
     seconds: float = 90.0
 
     def for_details(self) -> BudgetLimits:

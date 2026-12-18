@@ -60,12 +60,10 @@ class Config:
     # e.g. "BanknoteAI/1.0 (https://example.org; admin@example.org)"; empty = a generic one (throttled sooner).
     COMMONS_USER_AGENT = os.environ.get("COMMONS_USER_AGENT", "")
 
-    # Fallback open-licence pictures and museum records after Commons (app/integrations/open_sources.py). Each source
+    # Museum pictures and records after Commons (app/integrations/open_sources.py). Each source
     # is used only when its credentials are set; the "Pictures" switch in the search settings turns them all off.
     SMITHSONIAN_API_KEY = os.environ.get("SMITHSONIAN_API_KEY", "")  # Smithsonian Open Access (api.data.gov key)
     EUROPEANA_API_KEY = os.environ.get("EUROPEANA_API_KEY", "")
-    OPENVERSE_CLIENT_ID = os.environ.get("OPENVERSE_CLIENT_ID", "")
-    OPENVERSE_CLIENT_SECRET = os.environ.get("OPENVERSE_CLIENT_SECRET", "")
 
     # Accounts that may download a chat's developer log (comma separated emails).
     DEVELOPER_EMAILS = {e.strip().lower() for e in os.environ.get("DEVELOPER_EMAILS", "").split(",") if e.strip()}

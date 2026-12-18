@@ -63,7 +63,7 @@ NESTED: dict[str, dict] = {
     "picture_search": dict.fromkeys(("skipped", "queries", "files", "checked", "rejected", "active"))
     | {"sources": {name: dict.fromkeys(("skipped", "queries", "hits", "records", "matched", "pictures_for", "linked",
                                         "rejected", "errors", "cached"))
-                   for name in ("smithsonian", "europeana", "openverse")}},
+                   for name in ("smithsonian", "europeana")}},
     "naming": dict.fromkeys(("unnamed", "named", "asked_llm", "llm_notes")),
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
