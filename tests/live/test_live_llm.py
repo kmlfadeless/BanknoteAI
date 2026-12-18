@@ -1,0 +1,169 @@
+"""Live evaluation of the two semantic stages (extraction, hypotheses) and the tool-calling search step with the
+real model through OpenRouter. Run only with `make test-llm` (BANKNOTEAI_LIVE_LLM=1); skipped everywhere else.
+
+Everything else is mocked: a synthetic catalog (no Numista adapter at all: zero Numista requests), fake Commons
+pictures, a fake QA agent, no tracing. A hard cumulative budget (tests/live/budget.py) stops before the 51st real
+request, retries are off. Assertions are about structured results (criteria, objective, hypotheses, requests),
+never about the model's wording.
+"""
+
+import os
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent import countries
+from app.agent.chat_store import InMemoryChatStore
+from app.agent.compare import LocalComparator
+from app.agent.graph import Dependencies, build_graph
+from app.agent.llm import LlmBrain, create_chat_model
+from app.agent.memory import ShortTermMemory
+from app.agent.results import InMemoryResultsStore
+from app.agent.schemas import Identification
+from app.agent.service import ChatService
+from app.agent.tools import make_tools
+from app.domain.denomination import face_value
+from app.services.usage import UsageStore
+from tests.conftest import FakePictures, FakeQAAgent
+from tests.live.budget import LiveBudget
+from tests.test_scenarios import FIXTURE, FixtureCatalog
+
+BUDGET = LiveBudget()
+MODEL = os.environ.get("LLM_MODEL") or "google/gemini-3.8-flash"
+
+
+class TurnLog(UsageStore):
+    """Keeps every message's usage summary (tokens per stage), besides the chat totals."""
+
+    turns: list[dict] = []
+
+    def record(self, user_id, chat_id, turn):
+        TurnLog.turns.append(turn)
+        return super().record(user_id, chat_id, turn)
+
+
+@pytest.fixture
+def live(request):
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not key:
+        pytest.skip("no OpenRouter key")
+    model = create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+                              max_retries=0, callbacks=[BUDGET])
+    catalog = FixtureCatalog(FIXTURE)  # synthetic: no Numista adapter exists in these tests
+    memory, store = ShortTermMemory(ttl_seconds=3600), InMemoryResultsStore()
+    agent = getattr(request, "param", False)
+    deps = Dependencies(brain=LlmBrain(model), tools=make_tools(FakePictures()), store=store, qa_agent=FakeQAAgent(),
+                        catalog=catalog, memory=memory, comparator=LocalComparator(),
+                        search_model=model if agent else None)
+    service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
+                          catalog)
+    service.usage = TurnLog()
+    chat_id = service.new_chat("user-1")
+
+    class Live:
+        id, fixture = chat_id, catalog
+
+        def start(self, kind="banknote", era=None):
+            service.choose_kind("user-1", chat_id, kind)  # buttons: no model call
+            if era:
+                service.choose_period("user-1", chat_id, era)
+
+        def say(self, text):
+            before = sum(catalog.calls.values())
+            reply = service.send("user-1", chat_id, text)
+            assert sum(catalog.calls.values()) - before <= 1  # zero or one catalog request per message
+            return reply
+
+        def state(self):
+            return service._graph.get_state({"configurable": {"thread_id": chat_id}}).values
+
+        def hypotheses(self):
+            return [Identification(**i) for i in self.state().get("identifications", [])]
+
+    return Live()
+
+
+def countries_of(hypotheses):
+    return {c for h in hypotheses for c in countries.find_places(h.country).countries}
+
+
+def test_buttons_make_no_model_call(live):
+    before = TurnLog.turns[:]
+    live.start("coin", "modern")
+    assert all(t["model_calls"] == 0 for t in TurnLog.turns[len(before):])
+
+
+@pytest.mark.parametrize("live", [True], indirect=True)  # with the tool-calling search step
+def test_specific_identification(live):
+    live.start("banknote", "modern")
+    live.say("A Ukrainian 100 hryvnia note from 2014 with Taras Shevchenko")
+    state = live.state()
+    assert state["criteria"]["countries"] == ["ua"] and face_value(state["criteria"]["denomination"]) == 100
+    assert "ua" in countries_of(live.hypotheses())
+    assert any(face_value(h.denomination) == 100 for h in live.hypotheses())
+    assert all(h.source in ("model", "reference") for h in live.hypotheses())  # hypotheses, not facts
+
+
+def test_coin_visual_description_without_a_country(live):
+    live.start("coin", "modern")
+    live.say("A golden coloured one dollar coin with a loon swimming on a lake")
+    state = live.state()
+    assert state["item_kind"] == "coin" and state["objective"]["mode"] == "identification"
+    assert not state["criteria"]["countries"]  # the customer gave no country: none invented as a fact
+    assert "ca" in countries_of(live.hypotheses())  # the hypotheses infer it
+
+
+def test_zero_euro_souvenir_note(live):
+    live.start("banknote", "modern")
+    live.say("A 0 euro souvenir banknote with the Eiffel Tower on it")
+    state = live.state()
+    assert "zero_euro" in state["criteria"]["countries"] or "zero_euro" in countries_of(live.hypotheses())
+    assert face_value(state["criteria"]["denomination"] or "") == 0
+
+
+def test_country_overview_shows_a_few_examples(live):
+    live.start("banknote", "unknown")
+    live.say("Show me all Indian rupee banknotes")
+    state = live.state()
+    assert state["objective"]["mode"] == "currency_overview" and state["criteria"]["countries"] == ["in"]
+    assert live.fixture.calls["browse"] == 1 and 3 <= len(state.get("results", [])) <= 5
+
+
+@pytest.mark.parametrize("live", [True], indirect=True)
+def test_historical_issuer(live):
+    live.start("banknote", "historical")
+    live.say("German inflation money from 1923, one million Mark")
+    state = live.state()
+    places = {*state["criteria"]["countries"], *state["criteria"]["related_countries"]}
+    assert places & {"de", "weimar_republic", "german_empire"}
+    assert state["criteria"]["year_from"] == 1923 and face_value(state["criteria"]["denomination"]) == 1e6
+
+
+def test_thematic_search_and_a_short_reply(live):
+    live.start("banknote", "unknown")
+    live.say("Which banknotes show elephants?")
+    state = live.state()
+    assert state["objective"]["mode"] == "thematic_search"
+    assert any("elephant" in t["term"] for t in state["objective"]["themes"] if t["status"] == "required")
+    if state["objective"]["asked"]:  # the scope question: a short answer keeps the theme and the mode
+        live.say("any")
+        state = live.state()
+        assert state["objective"]["mode"] == "thematic_search"
+        assert any("elephant" in t["term"] for t in state["objective"]["themes"])
+
+
+def test_an_ambiguous_issuer_does_not_block(live):
+    live.start("banknote", "unknown")
+    live.say("A 10 pesos note, it says Banco Nacional on it")
+    state = live.state()
+    assert live.hypotheses() or state["objective"]["asked"]  # hypotheses, or one useful question
+
+
+def test_a_correction_in_a_follow_up(live):
+    live.start("banknote", "historical")
+    live.say("A Russian 1 ruble note from 1961")
+    live.say("Actually it is Belarusian, from 1992, and it shows a squirrel")
+    state = live.state()
+    assert state["criteria"]["countries"] == ["by"] and state["criteria"]["year_from"] == 1992
+    assert "by" in countries_of(live.hypotheses())
+    assert any("squirrel" in t["term"] for t in state["objective"]["themes"])
