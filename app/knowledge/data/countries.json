@@ -308,6 +308,6 @@
   {"code": "sealand", "name": "Sealand", "status": "fantasy", "regions": ["europe"], "periods": [[1967, null]], "aliases": ["sealand", "principality of sealand"], "related": []},
   {"code": "antarctica", "name": "Antarctica (fantasy)", "status": "fantasy", "regions": [], "periods": [[1996, null]], "aliases": ["antarctica", "antarctic", "antarctica overseas exchange office"], "related": []},
   {"code": "hutt_river", "name": "Hutt River", "status": "fantasy", "regions": ["oceania"], "periods": [[1970, 2020]], "aliases": ["hutt river", "hutt river province"], "related": []},
-  {"code": "zero_euro", "name": "Zero euro souvenir notes", "status": "fantasy", "regions": ["europe"], "periods": [[2015, null]], "aliases": ["zero euro", "0 euro", "0 euro souvenir", "euro souvenir", "souvenir euro"], "related": []}
+  {"code": "zero_euro", "name": "Zero euro souvenir notes", "status": "fantasy", "regions": ["europe"], "periods": [[2015, null]], "aliases": ["zero euro", "0 euro", "0 euro souvenir", "euro souvenir", "souvenir euro", "0 euro banknote", "0 euro note", "zero euro banknote", "zero euro note"], "related": []}
  ]
 }

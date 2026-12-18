@@ -114,12 +114,19 @@ place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) vali
   "silver coins" or "round-shaped notes"; never when negated), and a request for examples of it ("show me",
   "which banknotes ...", "from different countries"; no face value, catalogue number or item in hand) is a
   thematic search even when the reading proposed identification (code `trait_discovery`). The first-message schema
-  always asks for `material` and `other`;
+  always asks for `material` and `other`. A material or category of one currency ("Transnistria, plastic tokens
+  which served as coins") is a thematic search too, never the currency's overview, with the material and the
+  category as required themes (code `material_narrows_overview`);
 - a design clue about the customer's own note after a currency overview ("Mine has Mount Fuji on it"), not a
   hedged or preferred one, switches to identification;
 - "Only Germany" about zero euro souvenir notes keeps their issuer first (`zero_euro`, then the country): the
   catalog lists all of them under one issuer, so the overview keeps the notes whose title or design names the
-  country.
+  country. A face value of 0 euro always makes `zero_euro` the issuer, never the Eurozone (`eu`), so the model's
+  zero euro suggestions are no country conflict; Numista has no issuer of that name, so its browse is the same one
+  request as a text search ("0 euro").
+- an overview searches an uncertain single year ("approximately 2015") with five years either side; when none of
+  the catalog page's titles names the currency in our model's words and the customer named no currency, the page
+  of their country and years is kept (sorted by face value) instead of being thrown away.
 There is no other reading of the customer's words: the former regex readers of short replies, place context and
 periods were removed, because they competed with the analyzer and needed special cases.
 

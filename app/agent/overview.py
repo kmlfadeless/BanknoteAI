@@ -26,8 +26,8 @@ def _words(text: str) -> set[str]:
 
 def of_currency(items: list[ItemDetails], names: list[str]) -> list[ItemDetails]:
     """The items whose title names the currency, in any spelling or grammatical form (denomination.same_name: our
-    LLM's catalog words and the customer's name, compared without diacritics). None if no name fits: never the whole
-    page instead (that would show an unrelated collection); the caller reports "unresolved" and asks."""
+    LLM's catalog words and the customer's name, compared without diacritics). None if no name fits (the caller
+    keeps the country's page only when the customer named no currency: graph.browse_currency)."""
     wanted = {w for name in names for w in _words(name)}
     if not wanted:
         return []

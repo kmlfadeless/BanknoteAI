@@ -50,6 +50,7 @@ MAX_ISSUERS_PER_SEARCH = 3  # issuers considered (ranked); one is searched per r
 LISTS_TTL_SECONDS = 60 * 60  # issuer and object type lists: short-term memory only
 # Top-level object types of Numista; resolved by name from /object_types (147 = Coins per the API documentation).
 OBJECT_TYPE_NAMES = {"coin": "coins", "banknote": "banknotes"}
+ZERO_EURO_CODE = "zero_euro"  # our code of the zero euro souvenir notes (app/agent/graph.py): no Numista issuer
 
 
 class NumistaCatalog:
@@ -78,6 +79,10 @@ class NumistaCatalog:
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
                year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
         issuer = next(iter(self._issuer_codes(codes, country_name, year_from, year_to)), None)
+        if issuer is None and ZERO_EURO_CODE in codes:
+            # The zero euro souvenir notes have no issuer of that name: the same ONE request, by their face value.
+            params = self._base_params(kind) | {"q": "0 euro", "order": "relevance"} | self._date(year_from, year_to)
+            return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
         if issuer is None:
             trace.append({"skipped": "browse", "reason": "no catalog issuer for the place"})
             return []  # all countries of a period: too broad for one page

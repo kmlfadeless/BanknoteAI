@@ -85,7 +85,7 @@ registry, with middleware (`app/agent/middleware.py`): chat-scoped item numbers,
 ## Retrieval
 
 `app/knowledge/` is our own reference data. It is validated JSON, so it is safe to show and to send to a model:
-- `countries.json`: 284 countries and issuers, 987 aliases in several languages and scripts, periods, relations;
+- `countries.json`: 284 countries and issuers, 991 aliases in several languages and scripts, periods, relations;
 - `issuers.json`: notes on ambiguous issuers and historical changes, each with sources;
 - `themes.json`: 27 themes (animals, vehicles, buildings, landscapes, portrait, polymer) with the same, related and
   distinct terms. Expansion is conservative: "steam locomotive" is not every train, "trains" is not "electric

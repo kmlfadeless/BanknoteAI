@@ -233,6 +233,14 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
         # (the reading's default mode when it left the trait out).
         proposed_mode = SearchMode.THEMATIC_SEARCH
         changes["codes"].append("trait_discovery")
+    narrows = update.material or update.category
+    if (narrows and not short and (proposed_mode == SearchMode.CURRENCY_OVERVIEW or (
+            proposed_mode is None and obj.mode == SearchMode.CURRENCY_OVERVIEW))
+            and (has_value(criteria, obj, "country") or criteria.currency) and not criteria.denomination):
+        # "Transnistria, plastic tokens which served as coins": a currency's items of one material or category, not
+        # the whole currency (an overview would ignore the material and list its ordinary coins).
+        proposed_mode = SearchMode.THEMATIC_SEARCH
+        changes["codes"].append("material_narrows_overview")
     old, new = values_of(before), values_of(criteria)
     given = [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
     stated = stated_fields(update)
@@ -344,8 +352,10 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     # the material or the trait IS what the items must show (a required theme, never silently dropped).
     discovery = proposed_mode == SearchMode.THEMATIC_SEARCH or (proposed_mode is None
                                                                and obj.mode == SearchMode.THEMATIC_SEARCH)
+    # A category ("tokens", "commemorative") is a theme only when it narrows a currency's overview.
+    category = [update.category] if update.category and "material_narrows_overview" in changes["codes"] else []
     if discovery and not short and not obj.required_themes():
-        for trait in [*([criteria.material] if criteria.material else []), *update.other]:
+        for trait in [*([criteria.material] if criteria.material else []), *category, *update.other]:
             if trait.strip() and not any(_same_theme(trait, t.term) for t in obj.themes):
                 obj.themes.append(ThemeTerm(term=" ".join(trait.lower().split())))
                 changes["themes_added"].append(trait)

@@ -127,6 +127,7 @@ def _last_customer_text(state: SearchState) -> str:
     return next((str(m.content) for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
 
 
+UNCERTAIN_YEAR_SPAN = 5  # "approximately 2015": an overview searches this many years either side
 BROAD_EXAMPLES = 5  # a broad answer (overview) shows this many ranked examples, the rest on request
 ZERO_EURO = "zero_euro"  # our code of the zero euro souvenir notes: one catalog issuer for the notes of all countries
 
@@ -325,6 +326,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         elif criteria.countries:  # no new place: the related countries may change with new years
             related = countries.related_for(criteria.countries, criteria.year_from, criteria.year_to)
             criteria = criteria.model_copy(update={"related_countries": related})
+        if zero_euro_scope(criteria) and (ZERO_EURO not in criteria.countries or "eu" in criteria.countries):
+            # A face value of 0 euro: the souvenir notes are the issuer, never the Eurozone ("euro banknote" names
+            # it); a country the customer named narrows them (browse_currency keeps the notes that name it).
+            kept = [c for c in criteria.countries if c not in (ZERO_EURO, "eu")]
+            criteria = criteria.model_copy(update={"countries": [ZERO_EURO, *kept], "related_countries": [
+                c for c in criteria.related_countries if c != "eu"]})
         proposed = SearchMode(analysis.search_mode) if analysis.search_mode else (
             SearchMode.CURRENCY_OVERVIEW if analysis.intent == "overview" else None)
         turn = dialogue.apply_turn(objective_of(state), before, criteria, update, text, proposed, place_codes,
@@ -517,7 +524,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         criteria = _criteria(state)
         info = deps.brain.overview(state["item_kind"], criteria)
         this_year = date.today().year
-        if criteria.year_from or criteria.year_to or criteria.era in ("current", "old"):
+        if criteria.year_from and criteria.year_from == criteria.year_to \
+                and "period" in objective_of(state).soft_fields():
+            # "Approximately 2015": one uncertain year is never the only year searched.
+            year_from = criteria.year_from - UNCERTAIN_YEAR_SPAN
+            year_to = min(criteria.year_to + UNCERTAIN_YEAR_SPAN, this_year)
+        elif criteria.year_from or criteria.year_to or criteria.era in ("current", "old"):
             year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
         elif info is not None and (info.year_from or info.year_to):
             year_from, year_to = info.year_from or info.year_to, info.year_to or this_year
@@ -567,6 +579,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                  *([criteria.currency] if criteria.currency else [])]
         rejected = search_flow.still_rejected(state, criteria, {i.id: i for i in items}.get)
         kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
+        if items and not kept and not criteria.currency and not overview.of_currency(items, names):
+            # Our model's currency words name none of the country's items (a spelling it did not know): the page of
+            # the customer's own country and years is kept rather than thrown away. A currency the customer named
+            # still filters.
+            kept = overview.by_face_value([i for i in items if i.id not in rejected])
+            last_search["currency_filter"] = "no currency word matched: the country's page kept"
         if ZERO_EURO in plan["codes"] and len(plan["codes"]) > 1:
             # Zero euro notes of one country: the catalog's issuer is the souvenir notes; the country is in each
             # note's title or design.
