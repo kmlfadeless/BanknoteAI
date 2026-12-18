@@ -47,6 +47,24 @@ REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verifica
 RESULT_FIELDS = ("search_no", "number", "numista_id", "url", "kind", "title", "years", "visible", "chosen",
                  "created_at")
 DROPPED_KEYS = {"score", "side_mismatch", "matched_sides"}  # transient catalog-derived values: misleading here
+# The diagnostics dicts our code builds are allowlisted key by key too (nested), so a field added to one later is
+# not exported until it is listed here. Lists of dicts are allowlisted per item.
+_QUERY = frozenset({"query", "hits", "coverage", "total", "plan", "source", "countries", "country", "years", "number",
+                    "skipped", "catalog", "description search",
+                    "reason", "deferred", "deferred_issuers", "region_filter", "hits_left"})
+_AGENT = {"outcome": None, "model_calls": None, "tools_offered": None, "steps": None, "retrieval": None,
+          "selected_by": None, "tool_calls": frozenset({"tool", "outcome", "ms"})}
+NESTED: dict[str, dict] = {
+    "last_search": {k: None for k in ("mode", "candidates", "candidate_sources", "place_from", "countries",
+                                      "related_countries", "regions", "place_text", "era", "requests", "plans",
+                                      "plan", "found_by", "left_out", "page_coverage", "error", "skipped",
+                                      "overview", "years")} | {"queries": _QUERY, "agent": _AGENT},
+    "search_decision": dict.fromkeys(("by", "outcome", "code", "reason", "fallback", "fallback_rule")),
+    "picture_search": dict.fromkeys(("skipped", "queries", "files", "checked", "rejected")),
+    "naming": dict.fromkeys(("unnamed", "named", "asked_llm", "llm_notes")),
+    "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
+    "agent_question": dict.fromkeys(("action", "field", "question")),
+}
 
 
 def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = None,
@@ -84,7 +102,6 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
             "max_clarification_rounds": graph_state.MAX_CLARIFICATION_ROUNDS,
             "max_results_shown": graph_state.MAX_RESULTS_SHOWN,
             "agreement_threshold": compare.AGREEMENT_THRESHOLD,
-            "agreement_weight": compare.AGREEMENT_WEIGHT,
             "numista_catalogues": numista.CATALOGUES,
             "numista_max_issuers": numista.MAX_ISSUERS_PER_SEARCH,
             "short_term_memory_seconds": DEFAULT_TTL_SECONDS,
@@ -120,6 +137,8 @@ def _changes(old: dict, new: dict) -> dict:
 def _shape(key: str, value: Any) -> Any:
     """An allowlisted field in its export shape: ids and counts instead of lists of records."""
     value = _drop(value)
+    if key in NESTED:
+        return _allow(value, NESTED[key])
     if key == "results" and isinstance(value, list):
         return [{k: r.get(k) for k in REF_FIELDS if k in r} for r in value if isinstance(r, dict)]
     if key == "catalog_hits" and isinstance(value, list):
@@ -134,6 +153,20 @@ def _shape(key: str, value: Any) -> Any:
     if key == "searched_keys" and isinstance(value, list):
         return {"count": len(value)}
     return value
+
+
+def _allow(value: Any, allowed: dict | frozenset | None) -> Any:
+    """Only the allowlisted keys of a dict (recursively: a dict of allowed sub-keys, or a set of item keys for a
+    list of dicts); None: the value as it is (a number, a list of codes)."""
+    if allowed is None:
+        return value
+    if isinstance(value, list):
+        return [_allow(v, allowed) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if isinstance(allowed, frozenset):
+        return {k: v for k, v in value.items() if k in allowed}
+    return {k: _allow(v, allowed[k]) for k, v in value.items() if k in allowed}
 
 
 def _drop(value: Any) -> Any:
