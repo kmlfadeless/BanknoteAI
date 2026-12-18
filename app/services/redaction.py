@@ -8,7 +8,8 @@ passwords, the values of secret environment variables, e-mail addresses. Token C
 model names, costs and durations are diagnostics, not credentials, and stay.
 
 Redaction is a safety net under the main rule, which is to export explicit allowlisted fields only (see
-app/agent/devlog.py) and never whole internal objects.
+app/agent/devlog.py) and never whole internal objects. It recognises known formats and named fields; it cannot
+promise to find an arbitrary unknown secret in free text.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bya29\.[A-Za-z0-9._-]{10,}"), MASK),                  # Google OAuth access tokens
     (re.compile(r"\b1//[A-Za-z0-9._-]{10,}"), MASK),                     # Google OAuth refresh tokens
     (re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{10,}"), MASK),                  # Google OAuth client secrets
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), MASK),                      # Google API keys
     (re.compile(r"\b4/0[A-Za-z0-9._-]{10,}"), MASK),                     # Google OAuth authorization codes
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), MASK),  # JWT (ID tokens)
     (re.compile(r"\b(postgres(?:ql)?|mysql|redis|rediss|amqp|mongodb(?:\+srv)?)(\+\w+)?://[^\s'\"<>]+"),
@@ -36,20 +38,38 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # Query parameters (OAuth callbacks: ?code=...&state=...).
     (re.compile(r"(?i)([?&;](?:code|state|token|access_token|refresh_token|id_token|key|api_key|apikey|"
                 r"client_secret|password|session|sid|auth)=)[^&\s\"'#]+"), r"\1" + MASK),
-    # name=value / "name": "value" / name: value
-    (re.compile(r"(?i)\b((?:x-)?api[_-]?key|secret|client_secret|password|passwd|pwd|access_token|refresh_token|"
-                r"id_token|session(?:_?id)?|cookie|set-cookie|authorization)(\"?\s*[:=]\s*\"?)[^\s\"',;&]{4,}"),
-     r"\1\2" + MASK),
+    # Cookie headers: every cookie of the line, not only the first.
+    (re.compile(r"(?im)\b((?:set-)?cookie\"?\s*:\s*)[^\r\n]+"), r"\1" + MASK),
+    # name=value / "name": "value" / name: 'two words' / OPENROUTER_API_KEY=value (any prefix of a secret's name).
+    (re.compile(r"(?i)\b([\w-]*?(?:api[_-]?key|secret|password|passwd|pwd|token|credentials?|session(?:_?id)?|"
+                r"authorization|private[_-]?key|access[_-]?key))(\"?\s*[:=]\s*)(\"[^\"\n]*\"|'[^'\n]*'|"
+                r"[^\s\"',;&]{4,})"), r"\1\2" + MASK),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), EMAIL_MASK),
 ]
 
-# Dictionary keys whose values are never exported, whatever they look like.
+# Dictionary keys whose values are never exported, whatever they look like. Names are normalised first
+# (refreshToken, Refresh-Token and REFRESH_TOKEN are one name), and a name ENDING in a credential word is masked too
+# (numista_api_key, secret_key, githubToken). Counts are not credentials: tokens_in, total_tokens, token_count stay.
 SENSITIVE_KEYS = frozenset({
-    "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api_key", "apikey", "password",
-    "passwd", "secret", "client_secret", "access_token", "refresh_token", "id_token", "session", "session_id",
-    "sessionid", "database_url", "dsn", "headers", "oauth_state", "user_id", "email", "google_id", "sub",
-    "picture", "given_name", "family_name",
+    "authorization", "proxy_authorization", "cookie", "cookies", "set_cookie", "headers", "session", "sessionid",
+    "database_url", "dsn", "oauth_state", "user_id", "email", "google_id", "sub", "picture", "given_name",
+    "family_name", "apikey",
 })
+_CREDENTIAL_ENDINGS = ("token", "secret", "password", "passwd", "pwd", "credential", "credentials", "api_key",
+                       "secret_key", "private_key", "access_key", "session_id", "cookie")
+
+
+def _key_name(key: str) -> str:
+    """"refreshToken" / "Refresh-Token" / "REFRESH_TOKEN" -> "refresh_token"."""
+    key = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key.strip())
+    return re.sub(r"[\s.-]+", "_", key).lower()
+
+
+def sensitive_key(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    name = _key_name(key)
+    return name in SENSITIVE_KEYS or any(name == e or name.endswith("_" + e) for e in _CREDENTIAL_ENDINGS)
 _SECRET_ENV = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|DATABASE_URL|DSN|CREDENTIAL)", re.I)
 
 
@@ -77,8 +97,8 @@ def redact_obj(value: Any, _depth: int = 0) -> Any:
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, dict):
-        return {k: (MASK if isinstance(k, str) and k.lower() in SENSITIVE_KEYS and v not in (None, "", [], {})
-                    else redact_obj(v, _depth + 1)) for k, v in value.items()}
+        return {k: (MASK if sensitive_key(k) and v not in (None, "", [], {}) else redact_obj(v, _depth + 1))
+                for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return type(value)(redact_obj(v, _depth + 1) for v in value)
     return value
