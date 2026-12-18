@@ -43,6 +43,7 @@ from app.agent.schemas import (
     Picture,
     ResultRef,
     SearchCriteria,
+    ai_id,
 )
 from app.domain.denomination import face_value
 from app.domain.objective import ConstraintStatus, SearchMode, SearchObjective
@@ -481,10 +482,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             if comparison.identification is not None:
                 ref.identification = notes[comparison.identification]
                 named += 1
-        titles = [r.identification.title for r in shown_refs if r.identification]
-        for ref in shown_refs:  # one name for several records: neutral labels, never the same identity twice
-            if ref.identification and titles.count(ref.identification.title) > 1:
-                ref.shared_hypothesis = max(ref.shared_hypothesis, titles.count(ref.identification.title))
+        # One claim for several catalog records: neutral labels, never the same identity twice. Compared by the whole
+        # claim (ai_id), not the title: two different items that share a title are not one hypothesis.
+        claims = [ai_id(r.identification) for r in shown_refs if r.identification and r.source == "catalog"]
+        for ref in shown_refs:
+            if ref.identification and ref.source == "catalog" and claims.count(ai_id(ref.identification)) > 1:
+                ref.shared_hypothesis = max(ref.shared_hypothesis, claims.count(ai_id(ref.identification)))
         return {"results": [r.model_dump() for r in refs],
                 "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}}
 
@@ -530,11 +533,21 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                     "search_error": search_flow.local_only_reply(deps, criteria, objective_of(state),
                                                                  tools_on(runtime)),
                     "last_search": last_search | {"skipped": "catalog switched off", "requests": 0}}
-        try:
-            items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
-        except CatalogError as error:
-            return {"search_failed": True, "search_error": unavailable_reply(error),
-                    "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
+        # The same overview request made earlier in this chat is not paid again: its page comes from short-term
+        # memory, and an empty page stays empty (search_flow.cached_page).
+        key = ("overview", kind, *sorted(plan["codes"]), plan["country"] or "", str(year_from), str(year_to))
+        items = search_flow.cached_page(deps, state, runtime.context.chat_id, key)
+        cache: dict = {}
+        if items is not None:
+            last_search["reused"] = True
+        else:
+            try:
+                items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
+            except CatalogError as error:
+                return {"search_failed": True, "search_error": unavailable_reply(error),
+                        "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
+            deps.memory.put(runtime.context.chat_id, items)
+            cache = search_flow.page_update(state, key, items, "currency overview")
         names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
                  *([criteria.currency] if criteria.currency else [])]
         rejected = search_flow.still_rejected(state, criteria)
@@ -548,7 +561,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         last_search |= {"requests": len([q for q in trace if "hits" in q]), "found": len(items), "kept": len(kept),
                         "page_coverage": coverage}
         if not kept:
-            return {"search_failed": False, "last_search": last_search, "catalog_hits": []}
+            return {"search_failed": False, "last_search": last_search, "catalog_hits": [], **cache}
         deps.memory.put(runtime.context.chat_id, kept)
         shown_items = overview.representatives(kept, BROAD_EXAMPLES)  # a few ranked examples; the rest on request
         refs = []
@@ -560,7 +573,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                   revision=revision))
         return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
                 "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True,
-                "result_revision": revision,
+                "result_revision": revision, **cache,
                 "considered": [{"id": i.id, "found_by": "currency overview"} for i in kept if i not in shown_items]}
 
     def report_no_overview(state: SearchState) -> dict:

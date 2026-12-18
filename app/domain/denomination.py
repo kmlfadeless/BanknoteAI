@@ -27,7 +27,9 @@ def _multiplier(rest: str) -> float:
 
 
 def _looks_like_year(number: str, rest: str) -> bool:
-    return len(number) == 4 and 1600 <= int(number) <= 2100 and not re.match(r"\s*[^\W\d_]", rest)
+    # Only a whole four-digit number can be a year: "0.25" or "2,50" never is (and never raises).
+    return len(number) == 4 and number.isdigit() and 1600 <= int(number) <= 2100 \
+        and not re.match(r"\s*[^\W\d_]", rest)
 
 
 def face_value(text: str | None) -> float | None:

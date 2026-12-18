@@ -41,7 +41,7 @@ transcripts are saved. Numbers are per-scenario deltas from the existing request
 reported USD subtotal with a missing-price count, or null when wholly unavailable. The retry count
 observes the application's shorter identification retry. Transport retries remain off.
 
-Each new report stores `run: "live"`, the SHA-256 of `scenarios.json`, rubric version 4, each row's scenario fingerprint and the
+Each new report stores `run: "live"`, the SHA-256 of `scenarios.json`, rubric version 5, each row's scenario fingerprint and the
 application Git HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive
 creation. Earlier reports retain their original rubric (rubric 1 reports have no version field) and
 should be compared by scenario and turn, or replayed (below).
@@ -93,6 +93,21 @@ not model input: the scenario fingerprint covers id, kind, level and messages on
 
 The summary shows PASS of all attempted rows and PASS of judged rows (PASS + FAIL) per group, the
 reasons behind INCONCLUSIVE and the categories behind ERROR, and the warning count.
+
+## Changes to expectations in rubric 5
+
+The application now shows AI suggestions (our model's unverified hypotheses) as result cards beside catalog
+records, and the customer can check one in the catalog. The rules judge both sources by the same independent
+expectations.
+
+| Cases | Change and reason |
+|---|---|
+| All workflow | A displayed card is a fixture record (its id), a suggestion the customer's check matched to a record (scored as that record), or an unverified suggestion (`ai-…`), scored by its claim: country, value, unit, years, design and description. Turns record `sources`, `claims` and `fabricated`. Before rubric 5 there were no suggestion cards, so a replayed row without claims has none. |
+| All workflow | An unverified suggestion carrying a catalog number, a link, a verified or partially verified status, or "strong" confidence fails (`fabricated`). |
+| A, B, C, D workflow | A displayed suggestion must fit the scenario's stated facts: amount and unit, year (±2), the expected issuer (`origin`) and the stated place (with its `not_place`). Missing evidence is no contradiction. |
+| A05, A07, D03, D06, F | Relevance of a suggestion: the scenario's `theme` pattern when it has one (the words a description of such an item uses; fixture tags are private and never claimed), else `relevant` read with the claimed issuer first. F03 also fails a suggestion that shows a bird. |
+| F08, F05, F06, F10, G | Currencies, issuers and designs of suggestions come from their claims (karbovanets or kupon and hryvnia are recognized), so suggestions count for diversity, coverage and the dialogue rules (G02 Austria, G03 Fuji, G04 steam, G05 1000 yen, G06 Hungary, G08 Germany and Gate). |
+| All | Useful results no longer require catalog records: relevant suggestions that fit the request count as examples. A suggestion that cannot be judged in a replay (no recorded claim) is `replay`, never relevant by default. |
 
 ## Changes to expectations in rubric 4
 
@@ -157,10 +172,10 @@ informational answer needs separate review.
   extraction has no dedicated issuing-bank or preference field. G03's graph policy can keep a previously
   rejected list available. A repeated card is accepted only with new Fuji evidence. These are risks from
   code inspection, not observed live results.
-* Offline control E07 exposed a production defect in `app/domain/denomination.py`. The year check calls
-  `int("0.25")` and raises ValueError for `0.25 dinar`. The equivalent `1/4 dinar` parses correctly.
-  The scorer reports the former as an application error. Its plain-decimal reading only judges the model's
-  extraction and is never passed to the application.
+* Offline control E07 exposed a production defect in `app/domain/denomination.py`: the year check called
+  `int("0.25")` and raised ValueError for `0.25 dinar`. It is fixed (only a whole four-digit number is read as
+  a year). The scorer still reports such a raise as an application error, should it return. Its plain-decimal
+  reading only judges the model's extraction and is never passed to the application.
 
 ## Replaying saved reports
 
@@ -183,7 +198,8 @@ have only usage counters, so their failed-call counts cannot exclude manual inte
 
 In the test image, with the project mounted at /app, networking disabled and no credentials, run
 `python -m tests.live.extended.validate`. This checks the dataset, its `expect` patterns against the
-fixture, negative controls for every rubric 4 rule (wrong observations that must not pass), scoring controls,
+fixture, negative controls for every rubric 4 and 5 rule (wrong observations that must not pass), AI suggestion
+and mixed-source controls, scoring controls,
 real ranking and filtering with fixed Fuji, Gate, steam and bird-exclusion evidence,
 error categories, the call log, warning capture, replay of an incomplete report,
 temporary JSON round trip, default discovery and all group selectors. All pytest subprocesses use

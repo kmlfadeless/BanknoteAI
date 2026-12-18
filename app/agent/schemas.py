@@ -423,11 +423,13 @@ class Picture(BaseModel):
 
 
 def ai_id(identification: Identification) -> str:
-    """The stable internal identity of an AI suggestion: from what it claims (country, value, years, title), never
-    from a catalog. The same suggestion in a later list keeps the same id."""
+    """The stable internal identity of an AI suggestion: from everything it claims (country, value, unit, years,
+    catalogue numbers, title), never from a catalog. The same claim in a later list keeps the same id; two items
+    that share a title but differ in any of these are two suggestions, never merged."""
     claim = "|".join(" ".join(str(v or "").casefold().split()) for v in (
         identification.country, identification.denomination, identification.year_from, identification.year_to,
-        identification.title))
+        identification.title, identification.unit or identification.currency, identification.pick,
+        identification.km))
     return "ai-" + hashlib.sha256(claim.encode()).hexdigest()[:12]
 
 

@@ -552,18 +552,18 @@ def test_candidates_with_and_without_a_working_number_share_one_country_lookup(c
 
 # --- Era and the result picker -------------------------------------------------------------------------------------
 def test_modern_leaves_out_series_no_longer_issued_and_old_the_recent_ones():
-    from app.agent.lookup import _fits_period
+    from app.agent.lookup import fits_period
     from app.agent.schemas import SearchCriteria
 
     still_issued = OUR_50.model_copy(update={"year_from": 1963, "year_to": None})
     ended_1957 = OUR_50.model_copy(update={"year_from": 1935, "year_to": 1957})
     from_2015 = OUR_50.model_copy(update={"year_from": 2015, "year_to": None})
     current, old = SearchCriteria(era="current"), SearchCriteria(era="old")
-    assert _fits_period(still_issued, current, 2026) and _fits_period(from_2015, current, 2026)
-    assert not _fits_period(ended_1957, current, 2026)  # still legal tender, but not "still issued"
-    assert _fits_period(ended_1957, old, 2026) and _fits_period(still_issued, old, 2026)
-    assert not _fits_period(from_2015, old, 2026)
-    assert _fits_period(ended_1957, SearchCriteria(era="unknown"), 2026)
+    assert fits_period(still_issued, current, 2026) and fits_period(from_2015, current, 2026)
+    assert not fits_period(ended_1957, current, 2026)  # still legal tender, but not "still issued"
+    assert fits_period(ended_1957, old, 2026) and fits_period(still_issued, old, 2026)
+    assert not fits_period(from_2015, old, 2026)
+    assert fits_period(ended_1957, SearchCriteria(era="unknown"), 2026)
 
 
 def test_the_list_has_mine_buttons_and_marking_needs_no_llm(chat):
@@ -641,14 +641,14 @@ def test_every_reply_carries_the_chat_title(chat):
 
 def test_until_1996_browses_the_candidates_years_not_only_1996():
     # The chat of 17 Dec: "Ukrainian Karbovanets, in use until 1996" searched only notes issued in 1996.
-    from app.agent.lookup import _fits_period, _years
+    from app.agent.lookup import _years, fits_period
     from app.agent.schemas import SearchCriteria
 
     until = SearchCriteria(year_to=1996)
     million = OUR_50.model_copy(update={"year_from": 1995, "year_to": 1996})
     half = OUR_50.model_copy(update={"year_from": 1994, "year_to": 1996})
-    assert _fits_period(million, until, 2026) and _fits_period(half, until, 2026)
-    assert not _fits_period(OUR_50.model_copy(update={"year_from": 2004, "year_to": 2010}), until, 2026)
+    assert fits_period(million, until, 2026) and fits_period(half, until, 2026)
+    assert not fits_period(OUR_50.model_copy(update={"year_from": 2004, "year_to": 2010}), until, 2026)
     assert _years(until, [million, half], 2026) == (1989, 1996)  # within the customer's period
     assert _years(SearchCriteria(), [million, half], 2026) == (1989, 2001)  # no period: the candidates' years
     assert _years(SearchCriteria(year_from=1961, year_to=1961), [OUR_50], 2026) == (1961, 1961)  # outside: theirs
