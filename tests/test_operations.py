@@ -102,3 +102,17 @@ def test_short_term_memory_is_bounded_and_expires_on_schedule(monkeypatch):
 
 
 from tests.test_chats import client  # noqa: E402,F401  (the logged-in page client)
+
+
+def test_the_usage_recorder_survives_langchain_config_merging():
+    """LangChain merges callback managers with sets (a bound runnable inside a run): the recorder must be hashable."""
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+    from langchain_core.prompts import ChatPromptTemplate
+
+    from app.services.usage import UsageRecorder
+
+    recorder = UsageRecorder()
+    chain = ChatPromptTemplate.from_messages([("human", "{q}")]) | FakeListChatModel(responses=["ok"]).with_config(
+        {"tags": ["analysis"]})
+    assert chain.invoke({"q": "a cow"}, config={"callbacks": [recorder]}).content == "ok"
+    assert hash(recorder) and len(recorder.calls) == 1

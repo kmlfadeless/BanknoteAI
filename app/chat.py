@@ -257,6 +257,9 @@ def _run(action):
         return jsonify(action())
     except ChatStateError as error:
         return jsonify(error=str(error)), 409
+    except Exception:  # the page always gets JSON it can show; the details go to the server log
+        current_app.logger.exception("Chat request failed: %s", request.path)
+        return jsonify(error="The assistant ran into a problem. Please try again in a moment."), 500
 
 
 @bp.route("/found")

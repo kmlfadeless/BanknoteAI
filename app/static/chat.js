@@ -294,8 +294,8 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const answer = await response.json();
-    if (!response.ok) throw new Error(answer.error || response.statusText);
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(answer.error || response.statusText || "server error");
     return answer;
   }
 
@@ -487,10 +487,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       waiting = false;
       pending.remove();
-      if (!response.ok) throw new Error(data.error || response.statusText);
+      if (!response.ok) throw new Error(data.error || response.statusText || "server error");
       if (data.messages.some((m) => m.picker)) lockPickers();
       kind = data.kind || kind;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
@@ -576,7 +576,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ keep_found: dialog.returnValue === "keep" }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || response.statusText);
       if (current) window.location.assign(data.redirect);
       else item.remove();
