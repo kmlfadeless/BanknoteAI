@@ -9,7 +9,7 @@ Related countries: people often name a predecessor or successor ("a Russian note
 Empire). An existing country lists its predecessors, an old one its successors; they are searched too, but only
 when their years fit the customer's years.
 
-The data (282 entries) lives in app/knowledge/data/countries.json, validated by app/knowledge/validate.py.
+The data (284 entries) lives in app/knowledge/data/countries.json, validated by app/knowledge/validate.py.
 `find_places(text)` is the tool. Only when it finds nothing is the LLM's reading of the place used.
 """
 

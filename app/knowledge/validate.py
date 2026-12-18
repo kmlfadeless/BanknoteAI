@@ -82,7 +82,7 @@ class ThemeEntry(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_]+$")
     name: str
     kind: Literal["animal", "vehicle", "person", "building", "monument", "landscape", "plant", "object",
-                  "inscription", "material"]
+                  "inscription", "material", "shape"]
     terms: list[str] = Field(min_length=1)
     related: list[ThemeRelation] = Field(default_factory=list)
     distinct_from: list[str] = Field(default_factory=list)

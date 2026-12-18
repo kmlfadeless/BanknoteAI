@@ -28,6 +28,7 @@
   {"id": "mountain", "name": "mountain", "kind": "landscape", "terms": ["mountain", "mountains", "peak"], "related": [{"term": "landscape", "relation": "broader"}], "distinct_from": []},
   {"id": "waterfall", "name": "waterfall", "kind": "landscape", "terms": ["waterfall", "waterfalls", "falls"], "related": [{"term": "landscape", "relation": "broader"}], "distinct_from": []},
   {"id": "portrait", "name": "portrait", "kind": "person", "terms": ["portrait", "head", "bust"], "related": [{"term": "person", "relation": "broader"}], "distinct_from": []},
+  {"id": "unusual_shape", "name": "unusual shape", "kind": "shape", "terms": ["unusual shape", "nonstandard shape", "non-standard shape", "odd shape", "non-rectangular", "nonrectangular", "shape", "shaped"], "related": [{"term": "round", "relation": "narrower"}, {"term": "triangular", "relation": "narrower"}], "distinct_from": ["paper", "polymer"]},
   {"id": "polymer", "name": "polymer note", "kind": "material", "terms": ["polymer", "plastic"], "related": [], "distinct_from": ["paper"]}
  ]
 }

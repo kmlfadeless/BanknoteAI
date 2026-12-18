@@ -1,6 +1,6 @@
 """Hybrid local retrieval over our reference knowledge (agentic RAG: the agent calls it as a tool).
 
-Documents: the knowledge records (app/knowledge/data/issuers.json) and the 282 countries (countries.json). All of it
+Documents: the knowledge records (app/knowledge/data/issuers.json) and the 284 countries (countries.json). All of it
 is our own data, so results may go to the model. Nothing here sends a request.
 
 Channels, merged by reciprocal rank fusion (RRF):

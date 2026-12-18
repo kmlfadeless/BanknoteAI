@@ -51,7 +51,8 @@ class CallLog(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kwargs):
         call = {"turn": self.turn, "step": (metadata or {}).get("langgraph_node") or self.step}
-        if messages and messages[0] and str(messages[0][0].content).endswith(prompts.IDENTIFY_SHORTER):
+        if messages and messages[0] and str(messages[0][0].content).endswith(
+                (prompts.IDENTIFY_SHORTER, prompts.OVERVIEW_SHORTER)):  # the identification's or the overview's
             # The shorter retry recovers the latest unrecovered length stop of this turn, and only that call.
             self.retries += 1
             call["retry"] = True

@@ -104,7 +104,16 @@ place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) vali
   period replaces the old one, a corrected amount without a unit keeps the earlier unit;
 - safeguards: the commonest bare replies ("any", "I don't know", exact whole message) answer the last question even
   when the analyzer misreads them, and a short answer (at most four words) never removes a theme, never relaxes a
-  field we did not ask about that has a value, and never switches the mode.
+  field we did not ask about that has a value, and never switches the mode. A newly named place right after a hedge
+  ("I think this is a German banknote": "I think", "probably", "maybe", "could be", ... within a few words before
+  the place, and no "I'm sure") stays uncertain even when the reading made it certain (`dialogue.hedges_place`);
+- a discovery search by a physical trait ("polymer banknotes", "banknotes with unusual shapes") takes the material
+  or the trait as its required theme when it has no other (our vocabulary knows "polymer" and "unusual shape");
+- a design clue about the customer's own note after a currency overview ("Mine has Mount Fuji on it"), not a
+  hedged or preferred one, switches to identification;
+- "Only Germany" about zero euro souvenir notes keeps their issuer first (`zero_euro`, then the country): the
+  catalog lists all of them under one issuer, so the overview keeps the notes whose title or design names the
+  country.
 There is no other reading of the customer's words: the former regex readers of short replies, place context and
 periods were removed, because they competed with the analyzer and needed special cases.
 
@@ -114,7 +123,9 @@ value replaces an earlier status ("Actually Belarusian"); "forget the cow" remov
 excludes one (directional matching: "electric trains" is not "trains"). Uncertain and preferred values stay as hints
 (`SearchObjective.soft_fields`): the ranking counts a match but never a difference as a contradiction. "Actually I
 don't know the year" withdraws the value (unknown). Rejected items stay out of later searches; one comes back only
-when a fact it was rejected under is later corrected, and the list says so. The questions asked are recorded, so the
+when a fact it was rejected under is later corrected, and the list says so. A whole currency overview rejected at
+once ("none of these") was rejected without its designs (summaries have none): a record whose own title or sides
+show a design clue named later comes back, the others stay out. The questions asked are recorded, so the
 same field is never asked twice in one mode. Older chats get an objective built from their criteria
 (`objective_from_legacy`).
 
@@ -203,8 +214,10 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 The comparator links records to hypotheses but drops nothing: every record of the page is ranked. Separate statuses:
 - `confidence`: strong / tentative / weak.
 - `verification`: verified / partially_verified / unverified / contradicted.
-- `theme_status`: verified (the catalog's own side description shows it), hypothesis (our model's assumption),
-  reference (our sourced note), unverified, not_found.
+- `theme_status`: verified (the catalog's own side description, title or material shows it: "1000 Yen - Mount
+  Fuji", a polymer note), hypothesis (our model's assumption), reference (our sourced note), unverified, not_found
+  (only a full record whose sides and title do not show it; a summary's silent title is unverified). Preferred
+  themes are matched the same way (they only order the list).
 - Coverage of the page: complete / partial.
 
 Country + period alone never make a result strong while the defining visual feature is unverified.
@@ -425,7 +438,8 @@ one", stays `describe`). No period question:
 1. `name_currency`: our LLM names the currency (`Brain.overview`): country, name as catalog titles write it
    (singular and plural), years of issue, and its notes (our own names); the customer's own years win;
 2. `browse_currency`: **one** Numista request: the country's items of those years (one page of up to 50); program
-   logic keeps the items whose title names the currency and sorts them by face value;
+   logic keeps the items whose title names the currency and sorts them by face value; the examples shown first are
+   the ones showing a preferred theme ("preferably Berlin"), then examples spread over the face values;
 3. `name_items`, `find_pictures`, `present_overview`: names, Commons pictures, the list;
 4. the whole list is shown (not limited to 8), with the tick boxes; it is saved but not in Found: only the items
    the customer chooses go there. A full page (50) says that there are more and asks for the years.
@@ -577,6 +591,7 @@ the question is about, and a kept question.
 | search | +1 (identification), +1 to 4 (search step, only when there are several ways to search), +1 (notes list) only if a shown item has no name; Numista: at most 1 search request per turn, details and figures on their own buttons |
 | **More details** | none (the record is re-ranked by local code) |
 | clarifying question / "what else do you remember?" | +1 |
+| an identification or overview answer cut off at the output limit (2,000 tokens) | +1 shorter retry, never more |
 | question about the item(s) | +1 to 5 (agent) |
 
 ## Running it

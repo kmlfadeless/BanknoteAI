@@ -79,6 +79,7 @@ def record_from(item: ItemDetails) -> Record:
         years=ranking.years_of(item.years), currency_words=words(f"{item.currency} {item.title}"), sides=sides,
         verified_number=ranking.normalize_number(number) if full else None,
         unit=unit_of_record(item.denomination, item.title),
+        title_words=frozenset(stems(f"{item.title} {item.material or ''}")),
     )
 
 

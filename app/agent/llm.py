@@ -199,20 +199,27 @@ class LlmBrain:
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
         """The currency the customer asks about (country, name in catalog titles, years): our LLM's own knowledge."""
-        try:
-            return self._overview.invoke([
-                SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind)),
-                HumanMessage(f"What the customer said: {describe_criteria(criteria)}"),
-            ])
-        except Exception as error:
-            log.warning("currency overview failed: %s", type(error).__name__)
-            return None
+        said = HumanMessage(f"What the customer said: {describe_criteria(criteria)}")
+        # One bounded recovery, as for the identification: an answer cut off at the output limit (a model looping in
+        # JSON mode) is asked for once more, shorter. Never more.
+        for attempt, extra in enumerate(("", prompts.OVERVIEW_SHORTER)):
+            try:
+                return self._overview.invoke([SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind) + extra), said])
+            except LengthFinishReasonError as error:
+                log.warning("currency overview cut off at the output limit (attempt %d): %s", attempt + 1,
+                            finish_details(error.completion))
+                continue
+            except Exception as error:
+                log.warning("currency overview failed: %s", type(error).__name__)
+                return None
+        return None
 
 
 # The most output tokens one call may produce (hidden reasoning included). Without a limit a runaway answer ran to the
-# provider's own maximum (65,521 tokens, $0.25 for one call, live run of 2026-12-18); the longest normal answer measured
-# was about 3,200 tokens.
-MAX_OUTPUT_TOKENS = 8000
+# provider's own maximum (65,521 tokens, $0.25 for one call, live run of 2026-12-18). In the extended live reports of
+# 2026-12-18 the longest normal answer was 961 tokens (50-950 typical); every answer near the former 8,000 limit was a
+# model looping in JSON mode, which a lower limit only cuts off sooner (then one shorter retry, LlmBrain).
+MAX_OUTPUT_TOKENS = 2000
 
 
 def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int = 2,

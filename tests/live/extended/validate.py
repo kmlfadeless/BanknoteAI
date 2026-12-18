@@ -248,9 +248,9 @@ def diagnostic_controls():
     assert category(connection) == "provider" and category(KeyboardInterrupt()) == "interrupted"
     assert category(budget.LiveBudgetExhausted("x")) == "budget"
 
-    def call(log, error=None, retry=False, finish="stop"):
+    def call(log, error=None, retry=False, finish="stop", shorter=prompts.IDENTIFY_SHORTER):
         run = uuid.uuid4()
-        log.on_chat_model_start({}, [[AIMessage("x" + (prompts.IDENTIFY_SHORTER if retry else ""))]], run_id=run)
+        log.on_chat_model_start({}, [[AIMessage("x" + (shorter if retry else ""))]], run_id=run)
         if error:
             log.on_llm_error(error, run_id=run)
         else:
@@ -272,6 +272,11 @@ def diagnostic_controls():
     call(log, retry=True, finish="length")  # a retry in another turn recovers nothing
     call(log, KeyboardInterrupt())  # an interrupt is not a provider error
     assert [c["error"] for c in log.unrecovered()] == ["LengthFinishReasonError"] and log.truncations == 2
+    log = CallLog()
+    log.turn = 1
+    call(log, cut)
+    call(log, retry=True, shorter=prompts.OVERVIEW_SHORTER)  # the currency overview's own shorter retry
+    assert log.unrecovered() == [] and log.retries == 1
 
     handler, logger = Warnings(), logging.getLogger("app.agent.llm")
     logger.addHandler(handler)

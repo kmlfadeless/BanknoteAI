@@ -11,8 +11,11 @@ from __future__ import annotations
 import math
 import re
 
+from app.agent import countries
 from app.domain.denomination import face_value, fold, item_value, names_meet, same_unit, unit_of, unit_of_record
+from app.domain.ranking import shows
 from app.agent.schemas import ItemDetails
+from app.knowledge.themes import stems
 
 PAGE_SIZE = 50  # Numista's largest page: one request
 
@@ -39,6 +42,31 @@ def of_value(items: list[ItemDetails], denomination: str) -> list[ItemDetails]:
             and same_unit(unit, unit_of_record(item.denomination, item.title)) is not False]
 
 
+def _shown(item: ItemDetails) -> str:
+    return f"{item.title} {item.obverse or ''} {item.reverse or ''}"
+
+
+def naming_places(items: list[ItemDetails], codes: list[str]) -> list[ItemDetails]:
+    """The items whose title or design names one of these countries (any of its names in our country list): for an
+    issuer that is not a country (zero euro souvenir notes of Germany)."""
+    def letters(text: str) -> set[str]:
+        return set(re.findall(r"[^\W\d_]+", fold(text)))
+
+    names = [letters(alias) for code in codes if (entry := countries.country(code))
+             for alias in [entry.name, *entry.aliases]]
+    return [item for item in items if any(name and name <= letters(_shown(item)) for name in names)]
+
+
+def preferred_first(items: list[ItemDetails], preferred: list[list[frozenset[str]]]) -> tuple[list, list]:
+    """(items showing a preferred theme, most preferences first; the others), each in their earlier order. A
+    preference only orders the list: nothing is left out for it."""
+    if not preferred:
+        return [], list(items)
+    count = {item.id: sum(shows(t, stems(_shown(item))) for t in preferred) for item in items}
+    liked = sorted((i for i in items if count[i.id]), key=lambda i: -count[i.id])
+    return liked, [i for i in items if not count[i.id]]
+
+
 def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:
     """Lowest value first; items without a readable value last; then by years."""
     def key(item: ItemDetails) -> tuple[float, str]:
@@ -49,8 +77,12 @@ def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:
 
 def representatives(items: list[ItemDetails], count: int) -> list[ItemDetails]:
     """count examples spread over a list ordered by face value (lowest, highest and between), in that order."""
+    if count <= 0:
+        return []
     if len(items) <= count:
         return list(items)
+    if count == 1:
+        return [items[0]]
     step = (len(items) - 1) / (count - 1)
     return [items[round(i * step)] for i in range(count)]
 

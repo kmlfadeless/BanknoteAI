@@ -179,24 +179,50 @@ def rejection_basis(criteria: SearchCriteria) -> dict[str, list[str]]:
     return {name: found for name, value in dialogue.values_of(criteria).items() if (found := atoms(value))}
 
 
-def reconsidered(state: dict, criteria: SearchCriteria) -> dict[str, list[str]]:
+# Kept with a rejection of a whole currency overview ("none of these"): the design words known then. Its summaries
+# showed no design, so the customer could not have rejected a design they had not seen yet.
+OVERVIEW_DESIGN = "design"
+
+
+def design_terms(criteria: SearchCriteria) -> list[str]:
+    """What the customer said is shown or printed on the item (our own data, for the rejection basis)."""
+    return sorted({" ".join(t.casefold().split()) for s in criteria.sides for t in (*s.features, *s.inscriptions)
+                   if t.strip()})
+
+
+def _shows_any(item: ItemDetails, terms: list[str]) -> bool:
+    """Does the record itself (title, sides) show one of these terms? Read here, in memory only."""
+    words = theme_data.stems(f"{item.title} {item.obverse or ''} {item.reverse or ''}")
+    return any(shows(t, words) for t in evaluation.theme_alternatives(terms))
+
+
+def reconsidered(state: dict, criteria: SearchCriteria, item_of=None) -> dict[str, list[str]]:
     """Rejected items that may be shown again: a fact the rejection was made under has since been corrected, i.e.
     replaced by another value (meaningful new evidence). Item id -> the corrected fields. More details alone never
-    undo a rejection ("not this one" stays true), and neither does a relaxed or withdrawn value."""
+    undo a rejection ("not this one" stays true), and neither does a relaxed or withdrawn value. One exception: an
+    item of a whole overview the customer rejected before naming any design comes back when its own record shows a
+    design clue named since ("Mine has Mount Fuji"). item_of: item id -> the record in memory, or None."""
     now = rejection_basis(criteria)
+    design = design_terms(criteria)
     basis = state.get("rejected_under") or {}
     out = {}
     for item_id in state.get("rejected_item_ids") or []:
-        changed = [f for f, values in (basis.get(item_id) or {}).items()
-                   if f in now and not set(values) <= set(now[f])]
+        made_under = basis.get(item_id) or {}
+        changed = [f for f, values in made_under.items()
+                   if f != OVERVIEW_DESIGN and f in now and not set(values) <= set(now[f])]
+        new = [t for t in design if t not in made_under.get(OVERVIEW_DESIGN, [])]
+        if OVERVIEW_DESIGN in made_under and new and item_of is not None:
+            item = item_of(item_id)
+            if item is not None and _shows_any(item, new):
+                changed.append(OVERVIEW_DESIGN)
         if changed:
             out[item_id] = changed
     return out
 
 
-def still_rejected(state: dict, criteria: SearchCriteria) -> set[str]:
+def still_rejected(state: dict, criteria: SearchCriteria, item_of=None) -> set[str]:
     """The rejected items left out of this search (all of them, except those `reconsidered`)."""
-    return set(state.get("rejected_item_ids") or []) - set(reconsidered(state, criteria))
+    return set(state.get("rejected_item_ids") or []) - set(reconsidered(state, criteria, item_of))
 
 
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
@@ -334,7 +360,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     keys = [*searched_keys, *(_key(plans_all[i], planning) for i in executed)]
     base = {"search_plans": [p.to_dict() for p in plans_all], "plans_done": done,
             "searched_keys": [list(k) for k in keys], "search_decision": decision}
-    rejected = still_rejected(state, criteria)
+    rejected = still_rejected(state, criteria, {h.item.id: h.item for h in job.hits}.get)
     excluded = set(criteria.excluded_countries)
     kept = [h for h in job.hits if h.item.id not in rejected
             and countries.identify_issuer(h.item.country) not in excluded]
@@ -388,7 +414,7 @@ def cached_page(deps, state: dict, chat_id: str, key: tuple) -> list[ItemDetails
 def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, keys: list[tuple]) -> list[dict]:
     """The hits of an equivalent earlier request, while short-term memory still has them (no new request)."""
     pages = state.get("searched_pages") or {}
-    rejected = still_rejected(state, criteria)
+    rejected = still_rejected(state, criteria, lambda item_id: deps.memory.get(chat_id, item_id))
     excluded = set(criteria.excluded_countries)
     out, seen = [], set()
     for key in keys:
@@ -452,7 +478,7 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
         ranked, outcome, selection, links = rank(entries)
     items = {item.id: item for item, _, _ in entries}
     revision = state.get("result_revision", 0) + 1
-    again = reconsidered(state, criteria)
+    again = reconsidered(state, criteria, items.get)
     refs = []
     for number, r in enumerate(selection.presented, 1):
         item = items[r.item_id]
