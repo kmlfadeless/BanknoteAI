@@ -69,6 +69,59 @@ def hedges_place(text: str, place: str | None) -> bool:
     return bool(re.search(pattern, text.replace("’", "'"), re.IGNORECASE))
 
 
+# Safeguard for a physical trait the reading left out ("Show me polymer banknotes", "notes with unusual shapes"): our
+# own vocabulary, matched in the customer's words. A word that is also a colour or a part of the design ("a silver
+# strip", "a round seal") counts only next to the item ("silver coins", "made of paper", "round-shaped notes").
+ITEM = r"(?:bank\s?notes?|notes?|bills?|coins?|money|currency|issues?)"
+SURE_MATERIALS = {"polymer": "polymer", "plastic": "polymer", "bimetallic": "bimetallic", "bi-metallic": "bimetallic"}
+MATERIALS = {**SURE_MATERIALS, "paper": "paper", "silver": "silver", "gold": "gold", "copper": "copper",
+             "nickel": "nickel"}
+SURE_SHAPES = r"(?:unusual|non-?standard|odd|strange|irregular|non-?rectangular)(?:[\s-]+shaped?s?)?"
+SHAPES = r"round|circular|triangular|triangle|square|oval|hexagonal|polygonal"
+NEGATION = r"(?:not|no|non|without|never|isn'?t|aren'?t|except)[\s-]+(?:\w+\s+){0,2}?"
+
+
+def _found(pattern: str, text: str) -> re.Match | None:
+    """The first match that is not negated ("not polymer", "non-polymer", "without an odd shape")."""
+    for match in re.finditer(pattern, text, re.IGNORECASE):
+        if not re.search(rf"\b{NEGATION}$", text[:match.start()], re.IGNORECASE):
+            return match
+    return None
+
+
+def local_traits(text: str) -> tuple[str | None, list[str]]:
+    """(material, shapes) the customer's words name, from our own vocabulary."""
+    text = text.replace("’", "'")
+    material = None
+    for word, name in MATERIALS.items():
+        loose = word in SURE_MATERIALS
+        pattern = (rf"\b{re.escape(word)}\b" if loose else
+                   rf"\b(?:made of|printed on)\s+{re.escape(word)}\b|\b{re.escape(word)}[\s-]+{ITEM}\b")
+        if _found(pattern, text):
+            material = name
+            break
+    shapes = []
+    if match := _found(rf"\b{SURE_SHAPES}\b|\bnon-?rectangular\b", text):
+        shapes.append("unusual shape" if "rectangular" not in match.group(0).lower() else "non-rectangular")
+    elif match := _found(rf"\b({SHAPES})(?:[\s-]+(?:shaped?|{ITEM}))\b|\bin the shape of an?\s+({SHAPES})\b", text):
+        shapes.append(f"{(match.group(1) or match.group(2)).lower()} shape")
+    return material, shapes
+
+
+# A request for examples, not one item: "show me ...", "examples of", "from different countries"; or a question about
+# items in the plural ("which banknotes ...", "banknotes with ..."). An item in hand ("my note", "this one") is not.
+ASKS_EXAMPLES = re.compile(r"\b(?:show me|list|examples? of|from (?:different|various|many|other|all) countries|"
+                           r"around the world)\b", re.IGNORECASE)
+PLURAL_ITEMS = re.compile(r"\b(?:which|what|are there|any)\b.*\b(?:bank\s?notes|notes|bills|coins)\b|"
+                          r"\b(?:bank\s?notes|notes|bills|coins)\s+(?:with|made of|in)\b", re.IGNORECASE)
+IN_HAND = re.compile(r"\b(?:my|mine|this|i have|i've got|i got|i found)\b", re.IGNORECASE)
+
+
+def asks_for_examples(text: str) -> bool:
+    text = text.replace("’", "'")
+    return bool((ASKS_EXAMPLES.search(text) or PLURAL_ITEMS.search(text)) and not IN_HAND.search(text))
+
+
 def has_value(criteria: SearchCriteria, objective: SearchObjective, name: str) -> bool:
     if name == "country":
         return bool(criteria.countries or criteria.regions or criteria.place_text)
@@ -161,6 +214,25 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     changes: dict = {"added": [], "removed": [], "relaxed": [], "relaxed_values": [], "unknown": [],
                      "withdrawn": [], "softened": [], "confirmed": [],
                      "themes_added": [], "themes_removed": [], "themes_excluded": [], "mode": None, "codes": []}
+    material, shapes = local_traits(text) if not short else (None, [])
+    if material and not update.material and not criteria.material:  # the reading left out the material it names
+        criteria = criteria.model_copy(update={"material": material})
+        update = update.model_copy(update={"material": material})
+        changes["codes"].append("local_material")
+    known = [*update.other, *criteria.other]
+    shapes = [s for s in shapes if not any("shape" in o.lower() or s.split()[0] in o.lower() for o in known)]
+    if shapes:
+        criteria = criteria.model_copy(update={"other": list(dict.fromkeys([*criteria.other, *shapes]))})
+        update = update.model_copy(update={"other": [*update.other, *shapes]})
+        changes["codes"].append("local_shape")
+    trait = update.material or any("shape" in o.lower() or "rectangular" in o.lower() for o in update.other)
+    if (trait and not short and obj.mode == SearchMode.IDENTIFICATION
+            and proposed_mode in (None, SearchMode.IDENTIFICATION) and asks_for_examples(text)
+            and not (criteria.denomination or criteria.catalog_number)):
+        # "Show me polymer banknotes from different countries": examples of a trait, never one item to identify
+        # (the reading's default mode when it left the trait out).
+        proposed_mode = SearchMode.THEMATIC_SEARCH
+        changes["codes"].append("trait_discovery")
     old, new = values_of(before), values_of(criteria)
     given = [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
     stated = stated_fields(update)

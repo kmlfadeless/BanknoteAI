@@ -317,11 +317,13 @@ class FirstDescription(_YearRange):
     year_from: Year = None
     year_to: Year = None
     era: Era | None = None
-    material: str | None = None
+    # Always answered ("" / [] when absent): a fast first reading otherwise skips the physical trait a discovery
+    # search is about ("polymer notes", "unusual shapes").
+    material: str | None = Field(None, description="paper, polymer, silver, ...", json_schema_extra=ALWAYS)
     category: str | None = None
     catalog_number: str | None = None
     sides: list[SideDescription] = Field(default_factory=list, json_schema_extra=ALWAYS)
-    other: list[str] = Field(default_factory=list)
+    other: list[str] = Field(default_factory=list, description="shape, size, ...", json_schema_extra=ALWAYS)
     excluded_features: list[str] = Field(default_factory=list)
     # Plain strings here (the names are in the prompt; an enum would be sent twice): checked in to_analysis.
     unknown_fields: list[str] = Field(default_factory=list)
