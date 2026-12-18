@@ -11,6 +11,7 @@ Two kinds of data, kept apart because of Numista's terms of use (docs/agent-grap
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from datetime import UTC, date, datetime
@@ -421,17 +422,37 @@ class Picture(BaseModel):
     check: Literal["verified", "unverified", ""] = ""
 
 
+def ai_id(identification: Identification) -> str:
+    """The stable internal identity of an AI suggestion: from what it claims (country, value, years, title), never
+    from a catalog. The same suggestion in a later list keeps the same id."""
+    claim = "|".join(" ".join(str(v or "").casefold().split()) for v in (
+        identification.country, identification.denomination, identification.year_from, identification.year_to,
+        identification.title))
+    return "ai-" + hashlib.sha256(claim.encode()).hexdigest()[:12]
+
+
 class ResultRef(BaseModel):
     """One search result as the graph state keeps it: no Numista data, only its ID and our own data.
 
+    Two sources share this one reference (and one card layout):
+    * source "catalog": a catalog record (id "numista-12345"), possibly linked to one of our hypotheses;
+    * source "ai": one of our model's hypotheses, shown as a result in its own right (id `ai_id`, stable). It has
+      no N# and no link until the customer checks it in the catalog (`catalog_check`): then `catalog_item` names
+      the record it was matched to; its id and list number stay the same.
     Catalog-derived evidence and scores are NOT here (they stay with the record in short-term memory); older saved
     references that still carry them load fine (unknown fields are ignored)."""
 
-    id: str  # internal item id, e.g. "numista-12345"
+    id: str  # internal identity: "numista-12345", or "ai-…" for an AI suggestion
     number: int  # position in the list shown to the customer
     kind: ItemKind
-    numista_id: str  # "N#12345": Numista's terms require showing it with every result
-    url: str | None = None  # built from the ID
+    numista_id: str = ""  # "N#12345": shown with every catalog result; "" for an AI suggestion not matched yet
+    url: str | None = None  # built from the ID; never for an AI suggestion without a catalog match
+    source: Literal["catalog", "ai"] = "catalog"
+    catalog_item: str = ""  # the matched catalog record (short-term memory key) of a checked AI suggestion
+    catalog_check: Literal["", "matched", "not_found"] = ""  # the customer's explicit check of an AI suggestion
+    # What the catalog record confirms / contradicts of the linked claim (our coarse field names, no catalog text).
+    checked: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
     # Our model's hypothesis this result agrees with: a HYPOTHESIS, never a verified identification.
     identification: Identification | None = None
     found_by: str = ""  # "catalogue number", "country and years", "description", "currency overview"
@@ -445,12 +466,24 @@ class ResultRef(BaseModel):
     # Rejected earlier in this chat, shown again because the customer since corrected these fields (said so).
     reconsidered: list[str] = Field(default_factory=list)
 
+    @property
+    def catalog_key(self) -> str:
+        """The catalog record behind this result ("" for an AI suggestion without a match)."""
+        return self.catalog_item or (self.id if self.source == "catalog" else "")
+
+    @property
+    def ai_only(self) -> bool:
+        """An AI suggestion with no catalog record behind it."""
+        return not self.catalog_key
+
 
 class FoundItem(BaseModel):
     """One item of the customer's Found list (saved): the Numista ID and link, and only LLM-generated texts."""
 
-    numista_id: str
+    numista_id: str  # "" for an AI suggestion that has no catalog match
     url: str | None = None
+    item_id: str = ""  # our stable identity of the result (also for AI suggestions)
+    status: str = ""  # "AI suggestion, not verified in the catalog", ...: saved with it, never upgraded by saving
     # From our model's hypothesis (provenance below); None: only the N# is shown. Never verified by saving,
     # reloading or selecting it.
     title: str | None = None

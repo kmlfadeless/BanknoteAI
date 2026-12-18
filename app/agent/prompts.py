@@ -96,7 +96,8 @@ intent:
   change_search_mode (set search_mode); new_search: a DIFFERENT item (other country, coin instead of banknote).
 - request_more_results; compare (listed items); finish (thanks).
 - select: a listed item is THEIRS ("number 3 is mine"); reject: not their item (+ new details); question: about
-  listed items, not claiming one; refers_to_all if about all (also "none of these": the whole list rejected).
+  listed items, not claiming one, or a general question about money (history, terms, how something works:
+  then no search_mode); refers_to_all if about all (also "none of these": the whole list rejected).
   selected_numbers: the items meant (by number, value, year).
 A message can do several things: the intent is the main one; criteria_update still carries every detail it states
 ("number 2 is close, but mine is 50"). A value it only asks about ("is number 3 from 1961?") is not stated.
@@ -219,6 +220,8 @@ resolve_currency, with sources) and convert_calendar_year. Otherwise use your ge
 them: for exact figures, refer to its **More details** and the Numista link instead of guessing. If it is unclear
 which listed item the question is about, ask which number they mean. Say clearly when something is
 your general knowledge. We only cover items as officially issued, never misprints or printing defects.
+If nothing is listed yet, the customer is asking a general question about banknotes or coins: answer that question
+as asked (use the reference tools when they help), and offer to search for specific items if they want.
 If the customer wants to look for a different item, tell them to start a new chat. Answer briefly, in English."""
 
 # --- Tool-calling search step (app/tools/search_agent.py) -------------------------------------------------------
@@ -352,7 +355,8 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         if state.get("criteria", {}).get("countries"):
             place = " from " + ", ".join(name_of(c) for c in state["criteria"]["countries"])
         intro = (f"Possible {kind}s showing {' and '.join(themes)}{place} ({len(refs)}). "
-                 f"Open **More details** on any of them to read the catalog's own description:")
+                 + ("Open **More details** on any of them to read more:" if any(r.ai_only for r in refs) else
+                    "Open **More details** on any of them to read the catalog's own description:"))
         lines.append(theme_line([r.theme_status for r in refs], themes))
         last = state.get("last_search", {})
         considered = len(state.get("considered") or [])
@@ -365,6 +369,9 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
             lines.append(note)
         if not state.get("criteria", {}).get("countries"):
             lines.append("This is not a complete worldwide list: one catalog lookup covers one country.")
+            if not state.get("criteria", {}).get("regions") and \
+                    objective.statuses.get("country") not in ("unrestricted", "unknown"):
+                lines.append(PLACE_OFFER)
         if unchecked:
             titles = "; ".join(f"{u.title}" + (" (from our sourced notes)" if u.source == "reference" else "")
                                for u in unchecked[:5])
@@ -375,6 +382,8 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         verified = outcome == "strong" and all(r.verification == "verified" for r in refs)
         if verified:
             intro = (RESULTS_INTRO_ONE if len(refs) == 1 else RESULTS_INTRO).format(count=len(refs), kind=kind)
+        elif all(r.ai_only for r in refs):
+            intro = AI_ONLY_INTRO.format(count=len(refs), kind=kind, s="" if len(refs) == 1 else "s")
         else:
             intro = (f"I found one possible {kind}. Open **More details** to compare it with yours:" if len(refs) == 1
                      else f"I found {len(refs)} possible {kind}s. Open **More details** to compare them with yours:")
@@ -394,6 +403,11 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         if outcome == "weak":
             lines.append(RESULTS_WEAK)
         lines.append(RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
+    suggested = [r for r in refs if r.ai_only]
+    if suggested:
+        numbers = ", ".join(str(r.number) for r in suggested)
+        lines.insert(0, AI_SUGGESTIONS.format(numbers=numbers, s="s" if len(suggested) > 1 else "",
+                                              are="are" if len(suggested) > 1 else "is"))
     again = [r for r in refs if r.reconsidered]
     if again:
         fields = sorted({FIELD_NAMES.get(f, f) for r in again for f in r.reconsidered})
@@ -406,6 +420,21 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         lines.append(MORE_SEARCH_OFFER)
     return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
 
+
+PLACE_OFFER = "Interested in one country or region? Tell me which, and I'll look there (optional)."
+AI_ONLY_INTRO = ("The catalog did not confirm a match, but our AI suggests {count} possible {kind}{s} (not verified). "
+                 "Open **More details** to read about them:")
+AI_SUGGESTIONS = ("Number{s} {numbers} {are} our AI's suggestion{s}, **not verified** in the catalog (no catalog "
+                  "number or link yet). Press **Check in catalog** on one to look it up there (one catalog request).")
+VERIFY_NOT_AI = "That item is not an unchecked AI suggestion; open its **More details** instead."
+VERIFY_NOTHING = ("I can't look up number {number} in the catalog: our AI gave no country or catalogue number for it "
+                  "that fits your description. It stays an unverified suggestion.")
+VERIFY_NOT_FOUND = ("I looked up number {number} in the catalog (one request) and found no record that agrees with it. "
+                    "It stays an unverified suggestion: it may still exist, or our AI may be wrong.")
+VERIFY_ALREADY_LISTED = ("Number {number} matches the catalog record already listed as number {other}, so I haven't "
+                         "added it twice. See number {other} for its catalog details.")
+VERIFY_MATCHED = ("I looked up number {number} in the catalog: it agrees with **Numista · {numista_id}**. A catalog "
+                  "match does not confirm everything our AI said about it.")
 
 FIELD_NAMES = {"country": "the country", "denomination": "the face value", "period": "the years",
                "currency": "the currency", "catalog_number": "the catalogue number", "material": "the material",

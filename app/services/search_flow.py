@@ -17,9 +17,11 @@ import json
 from app.agent import countries, lookup, prompts
 from app.agent.catalog import CatalogError, numista_url
 from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
+from app.agent.schemas import ai_id as schemas_ai_id
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
-from app.domain.ranking import Code
+from app.domain.denomination import face_value, same_unit, unit_of
+from app.domain.ranking import Code, shows
 from app.knowledge import themes as theme_data
 from app.services import budget, dialogue, evaluation, presentation
 from app.tools import search_agent
@@ -242,6 +244,13 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         plans = lookup.plan_searches(state["item_kind"], candidates, planning, resolve, trace)
         if objective.mode == SearchMode.THEMATIC_SEARCH:
             plans = [p for p in plans if p.method != lookup.BY_DESCRIPTION]  # a title search cannot see a design
+            if not candidates and dialogue.scope_open(objective, criteria) and may_ask(state, objective, "country"):
+                # No example to show: narrowing the place is now the useful question (no request).
+                question = {"field": "country", "question": prompts.question_for("country", objective.mode,
+                                                                                 state["item_kind"])}
+                return {"search_plans": [], "plans_done": [], "search_failed": False, "catalog_hits": [],
+                        "agent_question": question, "last_search": last_search | {"requests": 0},
+                        "search_decision": {"by": "deterministic", "outcome": "clarify", "code": "thematic_scope"}}
             if not candidates:  # nothing we could check a page against: a request would list unrelated items
                 return {"search_plans": [], "plans_done": [], "search_failed": False, "catalog_hits": [],
                         "search_decision": {"by": "deterministic", "outcome": "finished", "code": "thematic_ready",
@@ -402,7 +411,7 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
         chosen = dict(found_links)  # select() records each presented item's hypothesis here
         ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"],
                                               objective.required_themes(), objective.excluded_themes(),
-                                              objective.soft_fields())
+                                              objective.soft_fields(), objective.preferred_themes())
         return ranked, outcome, presentation.select(ranked, chosen, objective.mode, keep_all, SEARCH_LIMIT,
                                                     own_query), chosen
 
@@ -425,21 +434,109 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
         if theme_status == "hypothesis" and linked is not None and linked < len(candidates) \
                 and candidates[linked].source == "reference":
             theme_status = "reference"
+        checked, conflicts = evaluation.claim_check(r)
         refs.append(ResultRef(
             id=item.id, number=number, kind=item.kind, numista_id=numista_id, url=numista_url(numista_id, item.kind),
             identification=candidates[linked] if linked is not None and linked < len(candidates) else None,
             found_by=found[item.id], confidence=r.confidence, verification=r.verification, theme_status=theme_status,
             shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision,
-            reconsidered=again.get(item.id, [])))
+            reconsidered=again.get(item.id, []), checked=checked, conflicts=conflicts))
     considered = [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered]
+    # Our hypotheses no presented record covers are results in their own right: in a discovery search they fill the
+    # list up to its size; when identifying one item they are shown only when the catalog confirmed nothing.
+    thematic = objective.mode == SearchMode.THEMATIC_SEARCH
+    room = max(0, presentation.THEMATIC_MAX - len(refs)) if thematic else (0 if refs else MAX_RESULTS_SHOWN)
+    used = {ref.identification.title for ref in refs if ref.identification}
+    covered = {i for i in (links.get(r.item_id) for r in selection.presented) if i is not None}
+    suggestions = ai_suggestions(candidates, covered | {i for i, c in enumerate(candidates) if c.title in used},
+                                 criteria, objective, state, room, revision)
+    if suggestions:
+        order = {ref.id: links.get(ref.id) for ref in refs} | {ref.id: index for index, ref in suggestions}
+        refs = refs + [ref for _, ref in suggestions]
+        if thematic:  # the model's order of relevance; catalog records no hypothesis named come after
+            refs.sort(key=lambda ref: order[ref.id] if order.get(ref.id) is not None else float("inf"))
+        for number, ref in enumerate(refs, 1):
+            ref.number = number
     if not refs:  # nothing to present: the list on screen (if any) stays the current one, with its numbers
         return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered,
                 "presentation": selection.to_dict()}
+    if all(ref.ai_only for ref in refs):
+        outcome = "ai_only"  # nothing in the catalog confirmed: our suggestions, clearly unverified
     if outcome == "strong" and len({r.identification.title if r.identification else r.id for r in refs}) < len(refs):
         outcome = "ambiguous"  # several records for one hypothesis: not one clear answer
     return {"results": [r.model_dump() for r in refs], "results_saved": False,
             "overview": False, "search_outcome": outcome, "result_revision": revision,
-            "considered": considered, "presentation": selection.to_dict()}
+            "considered": considered, "presentation": selection.to_dict() | {"ai_suggestions": len(suggestions)}}
+
+
+# --- AI suggestions: our hypotheses as results ----------------------------------------------------------------------
+AI_FOUND_BY = "AI suggestion"
+
+
+def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, objective: SearchObjective) -> list[str]:
+    """What an AI suggestion claims against the customer's own facts (a field they are unsure of, only prefer, or do
+    not mind is never a contradiction). Coarse names; empty: nothing contradicts it."""
+    relaxed = set(objective.soft_fields()) | {f for f, s in objective.statuses.items() if s in SETTLED}
+    out = []
+    found = countries.find_places(candidate.country, candidate.year_from, candidate.year_to)
+    own = set(found.countries)
+    if own and own <= set(criteria.excluded_countries):
+        out.append("a country you ruled out")
+    elif own and "country" not in relaxed:
+        customer = {*criteria.countries, *criteria.related_countries}
+        related = {r for c in own if (entry := countries.country(c)) for r in entry.related}
+        if criteria.countries and not own & customer and not related & set(criteria.countries):
+            out.append("country")
+        elif criteria.regions and not criteria.countries and not any(
+                countries.in_regions(c, criteria.regions) for c in own):
+            out.append("region")
+    if "denomination" not in relaxed and criteria.denomination:
+        ours, theirs = face_value(criteria.denomination), face_value(candidate.denomination)
+        unit = same_unit(unit_of(criteria.denomination),
+                                    candidate.unit or unit_of(candidate.denomination),
+                                    candidate.unit_aliases)
+        if ours is not None and theirs is not None and (ours != theirs or unit is False):
+            out.append("face value")
+    if "period" not in relaxed and not lookup.fits_period(candidate, criteria):
+        out.append("years")
+    depicts = evaluation.hypothesis_from(candidate, "banknote").depicts
+    if any(shows(t, depicts) for t in evaluation.theme_alternatives(objective.excluded_themes())):
+        out.append("a design you ruled out")
+    return out
+
+
+def ai_suggestions(candidates: list[Identification], covered: set[int], criteria: SearchCriteria,
+                   objective: SearchObjective, state: dict, room: int, revision: int) -> list[tuple[int, ResultRef]]:
+    """(hypothesis index, reference) for up to `room` hypotheses no presented catalog record covers: not rejected,
+    not contradicted by the customer's facts, each once (stable id), in the model's order. In a discovery search a
+    suggestion must claim the theme asked for. Nothing here is verified: no N#, no link, status "unverified"."""
+    if room <= 0:
+        return []
+    rejected = still_rejected(state, criteria)
+    themes = evaluation.theme_alternatives(objective.required_themes())
+    seen: set[str] = set()
+    out = []
+    for index, candidate in enumerate(candidates):
+        identity = schemas_ai_id(candidate)
+        key = " ".join(candidate.title.casefold().split())
+        if index in covered or identity in rejected or identity in seen or key in seen:
+            continue
+        if candidate_conflicts(candidate, criteria, objective):
+            continue  # contradicted by what the customer said: not offered
+        depicts = evaluation.hypothesis_from(candidate, "banknote").depicts
+        claims_theme = all(shows(t, depicts) for t in themes)
+        if themes and objective.mode == SearchMode.THEMATIC_SEARCH and not claims_theme:
+            continue  # not relevant to what was asked for
+        seen |= {identity, key}
+        theme_status = ("reference" if candidate.source == "reference" else "hypothesis") if themes and claims_theme \
+            else ("unverified" if themes else "")
+        out.append((index, ResultRef(
+            id=identity, number=0, kind=state["item_kind"], source="ai", identification=candidate,
+            found_by="our sourced notes" if candidate.source == "reference" else AI_FOUND_BY,
+            confidence="weak", verification="unverified", theme_status=theme_status, revision=revision)))
+        if len(out) >= room:
+            break
+    return out
 
 
 _DISAGREES = {Code.VALUE_CONFLICT: "the face value", Code.YEARS_CONFLICT: "the years",
@@ -506,4 +603,97 @@ def unchecked_hypotheses(state: dict) -> list[Identification]:
     done = state.get("plans_done") or []
     covered = {m for i in done if i < len(plans) for m in plans[i].get("members", [])}
     linked = {r["identification"] for r in state.get("catalog_hits", []) if r.get("identification") is not None}
-    return [c for i, c in enumerate(candidates) if i not in covered and i not in linked]
+    listed = {r["id"] for r in state.get("results", []) if r.get("source") == "ai"}  # already a card
+    return [c for i, c in enumerate(candidates) if i not in covered and i not in linked
+            and schemas_ai_id(c) not in listed]
+
+
+# --- The customer's explicit check of one AI suggestion -------------------------------------------------------------
+def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: frozenset[str]) -> dict:
+    """ONE targeted lookup for the AI suggestion listed as `number`: its catalogue number if our model gave one,
+    else its country's page for its years (never a text search: it cannot check this suggestion). An equivalent
+    request made earlier in the chat is not paid again while its page is in short-term memory. The suggestion keeps
+    its id and number: it gets the catalog record it agrees with (N#, link, confirmed and contradicted attributes)
+    or "not found in the catalog". Every other result stays as it was. Returns a state update with `verify`: the
+    reply text and the outcome code (developer log)."""
+    refs = [ResultRef(**r) for r in state.get("results", [])]
+    ref = next((r for r in refs if r.number == number), None)
+    if ref is None or ref.identification is None or not ref.ai_only:
+        return {"verify": {"code": "not_an_ai_suggestion", "text": prompts.VERIFY_NOT_AI}}
+    if "search_catalog" not in enabled:
+        return {"verify": {"code": "catalog_off", "text": prompts.LOCAL_ONLY}}
+    candidate, kind = ref.identification, state["item_kind"]
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    trace: list[dict] = []
+
+    def resolve(text, year_from, year_to):
+        found = deps.tools["find_country"].invoke({"text": text, "year_from": year_from, "year_to": year_to})
+        return found["countries"]
+
+    plans = [p for p in lookup.plan_searches(kind, [candidate], criteria, resolve, trace)
+             if p.method != lookup.BY_DESCRIPTION and p.source == "hypothesis"]
+    plans.sort(key=lambda p: p.method != lookup.BY_NUMBER)  # the suggestion's own number is the most precise
+    if not plans:
+        ref.catalog_check = "not_found"
+        return _verified(refs, state, ref, None, {"code": "nothing_to_look_up", "requests": 0},
+                         prompts.VERIFY_NOTHING.format(number=number))
+    plan = plans[0]
+    key = _key(plan, criteria)
+    searched = [tuple(k) for k in state.get("searched_keys") or []]
+    items = [deps.memory.get(chat_id, h["id"]) for h in (state.get("searched_pages") or {}).get("|".join(key), [])]
+    reused = key in searched and items and all(items)
+    log = {"plan": plan.to_dict(), "reused": bool(reused), "queries": trace}
+    update: dict = {}
+    if not reused:
+        try:
+            hits = lookup.execute(plan, deps.catalog, deps.comparator, kind, [candidate], criteria, trace)
+        except (CatalogError, budget.BudgetExhausted, budget.NoActiveBudget) as error:
+            return {"verify": {"code": "catalog_unavailable", "text": unavailable_reply(error)
+                               if isinstance(error, CatalogError) else prompts.CATALOG_BUDGET},
+                    "last_verify": log | {"error": type(error).__name__}}
+        items = [h.item for h in hits]
+        deps.memory.put(chat_id, items)
+        pages = dict(state.get("searched_pages") or {})
+        pages["|".join(key)] = [{"id": i.id, "found_by": plan.method} for i in items]
+        update = {"searched_keys": [list(k) for k in [*searched, key]],
+                  "searched_pages": dict(list(pages.items())[-6:])}
+    log["requests"] = 0 if reused else len([q for q in trace if "hits" in q])
+    agreeing = [item for item in items if deps.comparator.compare([candidate], [item])[0].identification is not None]
+    if not agreeing:
+        ref.catalog_check = "not_found"
+        return update | _verified(refs, state, ref, None, log | {"code": "not_found"},
+                                  prompts.VERIFY_NOT_FOUND.format(number=number))
+    objective = dialogue.objective_of(state)
+    ranked, _ = evaluation.evaluate([(item, 0, i) for i, item in enumerate(agreeing)], criteria, [candidate], kind,
+                                    objective.required_themes(), objective.excluded_themes(),
+                                    objective.soft_fields(), objective.preferred_themes())
+    best = ranked[0]
+    item = next(i for i in agreeing if i.id == best.item_id)
+    listed = next((r for r in refs if r.catalog_key == item.id), None)
+    if listed is not None:  # the record is already in the list: no second card for it
+        return update | _verified(refs, state, ref, None, log | {"code": "already_listed"},
+                                  prompts.VERIFY_ALREADY_LISTED.format(number=number, other=listed.number))
+    deps.memory.put(chat_id, [item.model_copy(update={"match": evaluation.match_info(best)})])
+    numista_id = item.catalog_ids.numista or item.id
+    checked, conflicts = evaluation.claim_check(best)
+    ref = ref.model_copy(update={
+        "catalog_item": item.id, "numista_id": numista_id, "url": numista_url(numista_id, item.kind),
+        "catalog_check": "matched", "verification": best.verification, "confidence": best.confidence,
+        "theme_status": best.theme_status if ref.theme_status else "", "checked": checked, "conflicts": conflicts})
+    text = prompts.VERIFY_MATCHED.format(number=number, numista_id=numista_id)
+    if checked:
+        text += f" The catalog record confirms: {', '.join(checked)}."
+    if conflicts:
+        text += f" It does **not** fit: {', '.join(conflicts)}, so it may not be your item."
+    elif not checked:
+        text += " It agrees with the suggestion's name, but nothing more could be confirmed from the summary."
+    return update | _verified(refs, state, ref, item, log | {"code": "matched"}, text)
+
+
+def _verified(refs: list[ResultRef], state: dict, checked: ResultRef, item: ItemDetails | None, log: dict,
+              text: str) -> dict:
+    """The list again, the checked suggestion replaced in place (same id, same number), a new revision."""
+    revision = state.get("result_revision", 0) + 1
+    updated = [(checked if r.id == checked.id else r).model_copy(update={"revision": revision}) for r in refs]
+    return {"results": [r.model_dump() for r in updated], "result_revision": revision, "results_saved": True,
+            "verify": {"code": log.get("code"), "text": text}, "last_verify": log}

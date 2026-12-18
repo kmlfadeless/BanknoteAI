@@ -54,6 +54,8 @@ class Code(StrEnum):
     THEME_UNVERIFIED = "theme_unverified"  # no side descriptions (a summary): not checked
     THEME_NOT_FOUND = "theme_not_found"  # the full record's descriptions do not mention it
     THEME_EXCLUDED = "theme_excluded"  # the record shows a theme the customer ruled out
+    DETAIL_MATCH = "detail_match"  # a category, material or other detail the customer gave is in the record's title
+    PREFERENCE_MATCH = "preference_match"  # the record shows a theme the customer would like (not required)
 
 
 GENERIC = (Code.COUNTRY_MATCH, Code.YEARS_MATCH)  # fit many records at once
@@ -102,6 +104,8 @@ class Customer:
     # Fields the customer is not sure of or only prefers ("country", "denomination", "period"): a match counts, a
     # difference is no contradiction.
     soft: frozenset[str] = frozenset()
+    detail_words: set[str] = field(default_factory=set)  # category, material, other details: a small positive signal
+    preferred_themes: list[list[frozenset[str]]] = field(default_factory=list)  # wanted, never required
 
 
 @dataclass
@@ -223,6 +227,14 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
     if customer.currency_words and names_meet(customer.currency_words, record.currency_words):
         evidence.append(Code.CURRENCY_MATCH)
         points += weights.currency
+    # Category, material, other details: only a match counts (titles rarely say them; absence is no conflict).
+    if customer.detail_words and names_meet(customer.detail_words, record.currency_words):
+        evidence.append(Code.DETAIL_MATCH)
+        points += weights.currency
+    if customer.preferred_themes and record.sides is not None:
+        if any(shows(t, set().union(*record.sides.values())) for t in customer.preferred_themes):
+            evidence.append(Code.PREFERENCE_MATCH)
+            points += weights.currency
     # Sides: only with real side descriptions.
     if customer.side_words:
         if record.sides is None:

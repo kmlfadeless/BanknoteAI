@@ -19,8 +19,14 @@ from app.agent.schemas import ItemDetails, ItemKind, ResultRef
 VIEW_KEY = "catalog_view"
 
 
+AI_SOURCE = "Source: our AI's suggestion, not verified in the catalog"
+
+
 def source(ref: ResultRef) -> str:
-    """Attribution line: required for every Numista result."""
+    """Attribution line: required for every Numista result. An AI suggestion without a catalog match has no N# and
+    no link: it says where it comes from instead (never an invented catalog reference)."""
+    if not ref.numista_id:
+        return AI_SOURCE
     label = f"Numista · {ref.numista_id}"
     return f"Source: [{label}]({ref.url})" if ref.url else f"Source: {label}"
 
@@ -39,6 +45,14 @@ def own_label(ref: ResultRef) -> str:
 def status_label(ref: ResultRef) -> str:
     """What was checked, in a few words (our own coarse statuses; no catalog text)."""
     parts = []
+    if ref.source == "ai":
+        parts.append({"": "AI suggestion · not verified in the catalog",
+                      "not_found": "AI suggestion · not found in the catalog (one lookup)",
+                      "matched": "AI suggestion · matched in the catalog by your check"}[ref.catalog_check])
+        if ref.ai_only:
+            if ref.pictures:
+                parts.append("picture found by its file name, not compared with a catalog picture")
+            return " · ".join(parts + _claims(ref))
     if ref.verification == "verified":
         parts.append("matches what you described")
     elif ref.verification == "partially_verified":
@@ -53,7 +67,13 @@ def status_label(ref: ResultRef) -> str:
              "unverified": "theme not verified", "not_found": "theme not mentioned in the catalog description"}
     if ref.theme_status in theme:
         parts.append(theme[ref.theme_status])
-    return " · ".join(parts)
+    return " · ".join(parts + _claims(ref))
+
+
+def _claims(ref: ResultRef) -> list[str]:
+    """Which attributes the catalog record confirms or contradicts (a match never confirms everything)."""
+    return ([f"catalog confirms: {', '.join(ref.checked)}"] if ref.checked else []) + \
+        ([f"does not fit: {', '.join(ref.conflicts)}"] if ref.conflicts else [])
 
 
 def own_line(ref: ResultRef, numbered: bool = True) -> str:
@@ -64,7 +84,8 @@ def own_line(ref: ResultRef, numbered: bool = True) -> str:
 def own_name(ref: ResultRef) -> str:
     """"number 3, **100 Karbovantsiv 1992**": our LLM's name, or the N# if we have none."""
     known = ref.identification
-    return f"number {ref.number}, **{known.title}**" if known else f"number {ref.number} (Numista · {ref.numista_id})"
+    name = f"number {ref.number}, **{known.title}**" if known else f"number {ref.number} (Numista · {ref.numista_id})"
+    return name + (" (AI suggestion, not verified)" if ref.ai_only else "")
 
 
 def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = None,
@@ -92,16 +113,21 @@ def for_customer(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
     if not view:
         return str(message.content)
     refs = [ResultRef(**r) for r in view["refs"]]
-    items = {ref.id: memory.get(chat_id, ref.id) for ref in refs}
+    items = {ref.id: catalog_item(memory, chat_id, ref) for ref in refs}
     if view["type"] == "results":
         lines = [view["intro"], *(_result_line(r, items[r.id]) for r in refs), "", view["footer"]]
         text = "\n".join(lines)
     else:
         numbered = len(refs) > 1
         text = "\n\n".join([*(_card(r, items[r.id], numbered) for r in refs), view["footer"]])
-    if any(item is None for item in items.values()):
+    if any(items[r.id] is None for r in refs if r.catalog_key):
         text += f"\n\n{prompts.EXPIRED}"
     return text
+
+
+def catalog_item(memory: ShortTermMemory, chat_id: str, ref: ResultRef) -> ItemDetails | None:
+    """The catalog record behind a result while short-term memory has it (None for an AI suggestion)."""
+    return memory.get(chat_id, ref.catalog_key) if ref.catalog_key else None
 
 
 def _result_line(ref: ResultRef, item: ItemDetails | None) -> str:
@@ -146,10 +172,12 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         return None
     items = []
     for ref in (ResultRef(**r) for r in view["refs"]):
-        item = memory.get(chat_id, ref.id)
+        item = catalog_item(memory, chat_id, ref)
         entry = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "ids": "",
                  "note": "A feature you described is on the other side."
-                 if item is not None and item.match.side_mismatch else "", "status": status_label(ref)}
+                 if item is not None and item.match.side_mismatch else "", "status": status_label(ref),
+                 "source": source(ref), "ai": ref.source == "ai",
+                 "checkable": ref.ai_only and ref.catalog_check == ""}  # "Check in catalog"
         if item is not None:
             entry |= {"title": item.title, "country": item.country, "years": item.years,
                       "images": item.image_urls[:2],  # Numista's, while the memory has them (replaced below)
@@ -169,7 +197,14 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
 
 def details(ref: ResultRef, item: ItemDetails | None) -> dict:
     """An item's "More details": all of Numista's data we have (shown only), the printing figures only on a click
-    (None: not asked yet; "": asked, none known); our LLM's description once the catalog data has expired."""
+    (None: not asked yet; "": asked, none known); our LLM's description once the catalog data has expired. An AI
+    suggestion without a catalog record: what our model says about it, marked as such (no catalog numbers)."""
+    if item is None and ref.ai_only and ref.identification is not None:
+        known = ref.identification
+        rows = [("Face value (our AI)", known.denomination), ("Currency (our AI)", known.currency),
+                ("Obverse (our AI)", known.obverse), ("Reverse (our AI)", known.reverse)]
+        return {"more": [[label, value] for label, value in rows if value], "about": known.description or "",
+                "expired": False, "ai": True}
     if item is None:
         known = ref.identification
         return {"more": [], "about": known.description if known and known.description else "", "expired": True}
@@ -190,7 +225,7 @@ def card_view(message: BaseMessage, memory: ShortTermMemory, chat_id: str) -> di
         return None
     cards = []
     for ref in (ResultRef(**r) for r in view["refs"]):
-        item = memory.get(chat_id, ref.id)
+        item = catalog_item(memory, chat_id, ref)
         card = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "rows": [],
                 "about": "", "note": "A feature you described is on the other side."
                 if item is not None and item.match.side_mismatch else ""}
@@ -240,5 +275,6 @@ commons_pictures = _commons  # for the lazy enrichment (app/agent/service.py)
 
 
 def _expired_note(view: dict, memory: ShortTermMemory, chat_id: str) -> str:
-    expired = any(memory.get(chat_id, ref["id"]) is None for ref in view["refs"])
+    expired = any(catalog_item(memory, chat_id, ref) is None for ref in (ResultRef(**r) for r in view["refs"])
+                  if ref.catalog_key)
     return f"\n\n{prompts.EXPIRED}" if expired else ""

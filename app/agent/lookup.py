@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
+from app.agent import countries
 from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
 from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
@@ -69,11 +70,17 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
     plans: list[Plan] = []
     open_candidates: list[tuple[int, list[str]]] = []
     for index, candidate in enumerate(candidates[:MAX_CANDIDATES]):
-        if not _fits_period(candidate, criteria):
+        if not fits_period(candidate, criteria):
             trace.append({"skipped": candidate.title, "reason": "outside the customer's period"})
             continue
         codes = resolve(candidate.country, candidate.year_from, candidate.year_to) or criteria.countries
         codes = [c for c in codes if c not in criteria.excluded_countries]
+        if codes and criteria.countries and not set(codes) & set(criteria.countries) \
+                and _related(codes, criteria.countries):
+            # The customer named an issuer (e.g. a historical state) and our model named its predecessor or
+            # successor: the customer's issuer is looked up first, the model's with it; never only the model's.
+            trace.append({"issuer": candidate.title, "customer": criteria.countries, "model": codes})
+            codes = list(dict.fromkeys([*criteria.countries, *codes]))
         if not codes and criteria.excluded_countries and resolve(candidate.country, None, None):
             trace.append({"skipped": candidate.title, "reason": "a country the customer ruled out"})
             continue
@@ -147,11 +154,17 @@ def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members
     return hits
 
 
+def _related(codes: list[str], others: list[str]) -> bool:
+    """Is one of `codes` a predecessor or successor of one of `others` (our country data)?"""
+    linked = {r for c in [*codes, *others] if (entry := countries.country(c)) for r in entry.related}
+    return bool(linked & set(codes) or linked & set(others))
+
+
 def _group(candidate: Identification, codes: list[str]) -> tuple:
     return tuple(codes[:1]) or (candidate.country.lower(),)
 
 
-def _fits_period(candidate: Identification, criteria: SearchCriteria, this_year: int | None = None) -> bool:
+def fits_period(candidate: Identification, criteria: SearchCriteria, this_year: int | None = None) -> bool:
     """The customer's years (with some tolerance), or else the era: "Modern" leaves out series that stopped being
     issued long ago (a 1935 dollar, though still legal tender), "Old" those first issued in recent decades."""
     if not (candidate.year_from or candidate.year_to):
@@ -166,6 +179,9 @@ def _fits_period(candidate: Identification, criteria: SearchCriteria, this_year:
     low, high = search_years(criteria.year_from, criteria.year_to, None, this_year)  # one end only: open
     c_low, c_high = candidate.year_from or candidate.year_to, candidate.last_year(this_year)  # no end: still issued
     return c_low <= high + PERIOD_TOLERANCE and c_high >= low - PERIOD_TOLERANCE
+
+
+_fits_period = fits_period  # the earlier name
 
 
 def _years(criteria: SearchCriteria, candidates: list[Identification],

@@ -2,11 +2,12 @@
 (() => {
   const script = document.currentScript;
 
-  async function remove(chatId, numistaId) {
+  async function remove(chatId, item) {
     const response = await fetch(script.dataset.removeUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, numista_id: numistaId || "" }),
+      body: JSON.stringify({ chat_id: chatId, numista_id: (item && item.dataset.numista) || "",
+                             item_id: (item && item.dataset.item) || "" }),
     });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
   }
@@ -28,7 +29,7 @@
     if (!window.confirm(question)) return;
     button.disabled = true;
     try {
-      await remove(entry.dataset.chat, item && item.dataset.numista);
+      await remove(entry.dataset.chat, item);
       if (item) item.remove();
       else entry.querySelectorAll("[data-numista]").forEach((i) => i.remove());
       refresh(entry);

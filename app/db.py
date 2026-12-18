@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from app.agent.results import StoredResult, found_entries
+from app.agent.results import StoredResult, found_entries, saved_status
 from app.agent.schemas import FoundEntry, ResultRef
 
 SCHEMA = """
@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS search_results (      -- every result shown in a chat
 );
 CREATE INDEX IF NOT EXISTS search_results_found ON search_results (user_id) WHERE visible;
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS pictures jsonb NOT NULL DEFAULT '[]';
+-- An AI suggestion's status ("AI suggestion, not verified in the catalog"), its numista_id is '' until matched.
+ALTER TABLE search_results ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT '';
 
 -- Catalog request allowance (app/services/quota.py): aggregate counters only, no catalog content.
 CREATE TABLE IF NOT EXISTS api_quota (
@@ -230,11 +232,12 @@ class PostgresResultsStore:
             with conn.cursor() as cursor:
                 cursor.executemany(
                     """INSERT INTO search_results (chat_id, search_no, number, user_id, kind, item_id, numista_id, url,
-                                                   score, side_mismatch, title, years, description, pictures, visible, chosen)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                                   score, side_mismatch, title, years, description, pictures, visible,
+                                                   chosen, status)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     [(r.chat_id, r.search_no, r.number, r.user_id, r.kind, r.item_id, r.numista_id, r.url, r.score,
                       r.side_mismatch, r.title, r.years, r.description, Jsonb([p.model_dump() for p in r.pictures]),
-                      r.visible, r.chosen) for r in rows],
+                      r.visible, r.chosen, r.status) for r in rows],
                 )
 
     def set_pictures(self, chat_id: str, pictures: dict) -> None:
@@ -270,6 +273,14 @@ class PostgresResultsStore:
                     (chat_id, item_ids),
                 )
 
+    def update(self, chat_id: str, ref: ResultRef) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """UPDATE search_results SET numista_id = %s, url = %s, status = %s, updated_at = now()
+                   WHERE chat_id = %s AND item_id = %s
+                     AND search_no = (SELECT max(search_no) FROM search_results WHERE chat_id = %s)""",
+                (ref.numista_id, ref.url, saved_status(ref), chat_id, ref.id, chat_id))
+
     def hide(self, chat_id: str, item_ids: list[str]) -> None:
         if item_ids:
             with self._pool.connection() as conn:
@@ -292,12 +303,14 @@ class PostgresResultsStore:
             ).fetchall()
         return found_entries([StoredResult(**_result_fields(r)) for r in rows])
 
-    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> int:
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
+                          item_id: str | None = None) -> int:
         with self._pool.connection() as conn, conn.transaction():
             conn.execute(
                 """UPDATE search_results SET visible = false, updated_at = now()
-                   WHERE user_id = %s AND chat_id = %s AND visible AND (%s::text IS NULL OR numista_id = %s)""",
-                (user_id, chat_id, numista_id, numista_id),
+                   WHERE user_id = %s AND chat_id = %s AND visible AND (%s::text IS NULL OR numista_id = %s)
+                     AND (%s::text IS NULL OR item_id = %s)""",
+                (user_id, chat_id, numista_id, numista_id, item_id, item_id),
             )
             row = conn.execute("SELECT count(*) AS n FROM search_results WHERE chat_id = %s AND visible",
                                (chat_id,)).fetchone()

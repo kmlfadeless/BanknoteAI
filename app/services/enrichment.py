@@ -4,7 +4,7 @@ used by the graph's `find_pictures` node or after the list is published (`ChatSe
 from __future__ import annotations
 
 from app.agent import pictures
-from app.agent.schemas import CurrencyOverview, Picture, ResultRef, SearchCriteria
+from app.agent.schemas import CatalogIds, CurrencyOverview, ItemDetails, Picture, ResultRef, SearchCriteria
 from app.agent.state import MAX_RESULTS_SHOWN
 from app.services import budget
 
@@ -33,7 +33,14 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
     checked: dict[str, str] = {}
     rejected = 0
     for ref in shown:
-        item = deps.memory.get(chat_id, ref.id)
+        if ref.ai_only and ref.identification is not None:
+            # An AI suggestion: files that name its value, years and currency or country (our model's claim). There
+            # is no catalog picture to compare them with: they stay "unverified", and they verify nothing.
+            claim = _claim(ref)
+            ref.pictures = [p.model_copy(update={"check": "unverified"})
+                            for p in pictures.front_and_back(pictures.fitting(claim, found))]
+            continue
+        item = deps.memory.get(chat_id, ref.catalog_key)
         if item is None:
             continue
         fitting = pictures.fitting(item, found)
@@ -45,3 +52,11 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
             checked[ref.numista_id] = verdict
     return {"results": [r.model_dump() for r in refs],
             "picture_search": {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}}
+
+
+def _claim(ref: ResultRef) -> ItemDetails:
+    """Our model's claim about an AI suggestion, in the shape the file-name matcher reads (our own data only)."""
+    known = ref.identification
+    return ItemDetails(id=ref.id, kind=ref.kind, title=known.title, country=known.country, years=known.years() or "",
+                       catalog_ids=CatalogIds(pick=known.pick, krause=known.km), denomination=known.denomination or "",
+                       currency=known.currency or "", short_description="", obverse="", reverse="")

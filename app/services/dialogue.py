@@ -346,11 +346,10 @@ def decide(objective: SearchObjective, criteria: SearchCriteria, rounds: int, ma
             if "theme" in open_fields and rounds < max_rounds:
                 return Decision("ask", ["theme"], "thematic_needs_theme")
             return Decision("insufficient", code="thematic_without_theme")
-        scope_open = status_of(objective, "country", has_value(criteria, objective, "country")) == S.UNSPECIFIED or (
-            objective.explicit("country") == S.UNKNOWN and not objective.was_asked("country", mode))
-        if scope_open and not objective.was_asked("country", mode) and rounds < max_rounds:
-            return Decision("ask", ["country"], "thematic_scope")
-        return Decision("search", code="thematic_ready")
+        # Examples first: the place is an optional narrowing offered with the results. The search step asks it only
+        # when our model has no example to offer (search_flow.run_search: "thematic_scope").
+        return Decision("search", code="thematic_ready" if not scope_open(objective, criteria)
+                        else "thematic_examples_first")
     # Identification of one item.
     if criteria.specificity() >= MIN_EVIDENCE_TO_SEARCH:
         return Decision("search", code="enough_evidence")
@@ -360,6 +359,12 @@ def decide(objective: SearchObjective, criteria: SearchCriteria, rounds: int, ma
     if searchable(criteria, objective):
         return Decision("search", code="search_with_what_is_known" if open_fields else "nothing_left_to_ask")
     return Decision("insufficient", code="no_searchable_evidence")
+
+
+def scope_open(objective: SearchObjective, criteria: SearchCriteria) -> bool:
+    """A discovery search whose place is still open (not given, not "anywhere"), and not asked about yet."""
+    status = status_of(objective, "country", has_value(criteria, objective, "country"))
+    return status in (S.UNSPECIFIED, S.UNKNOWN) and not objective.was_asked("country", objective.mode)
 
 
 def _askable(objective: SearchObjective, criteria: SearchCriteria, mode: SearchMode) -> list[str]:

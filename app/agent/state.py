@@ -30,6 +30,8 @@ class SearchState(TypedDict, total=False):
     period_asked: bool  # the Modern / Old / I don't know question was asked (once per chat)
     period_choice: PeriodChoice | None  # a click on one of those buttons (input of that run only)
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
+    verify_number: int | None  # the "Check in catalog" button under an AI suggestion (input of that run only)
+    last_verify: dict  # the last such check: plan, reused or not, requests, outcome code (developer log)
     overview: bool  # the current list is a currency overview (all values, not limited to MAX_RESULTS_SHOWN)
     clarification_rounds: int
     identifications: list[dict]  # Identification: the LLM's own idea of the item, from the last search

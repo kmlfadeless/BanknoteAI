@@ -32,8 +32,9 @@ class StoredResult(BaseModel):
     search_no: int  # 1, 2, ... per chat: every new list shown
     number: int  # its number in that list
     item_id: str
-    numista_id: str
+    numista_id: str  # "" for an AI suggestion without a catalog match
     url: str | None = None
+    status: str = ""  # an AI suggestion's status, saved with it ("" for a catalog result)
     # Kept for older rows; new rows store neutral values: catalog-derived scores stay transient.
     score: float = 0.0
     side_mismatch: bool = False
@@ -52,15 +53,28 @@ class StoredResult(BaseModel):
         shared = known is not None and ref.shared_hypothesis > 1  # one hypothesis, several records: never the same
         title = (f"Possible match for: {known.title}" if shared else known.title) if known else None  # precise name
         return cls(chat_id=chat_id, user_id=user_id, kind=kind, search_no=search_no, number=ref.number,
-                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, title=title,
+                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, title=title, status=saved_status(ref),
                    years=known.years() if known else None,
                    description=known.description if known and not shared else None,
                    pictures=ref.pictures, visible=visible)
 
     def found_item(self) -> FoundItem:
-        return FoundItem(numista_id=self.numista_id, url=self.url, title=self.title, years=self.years,
+        return FoundItem(numista_id=self.numista_id, url=self.url, item_id=self.item_id, status=self.status,
+                         title=self.title, years=self.years,
                          description=self.description, pictures=self.pictures,
                          title_source="ai_hypothesis" if self.title else "")
+
+
+def saved_status(ref: ResultRef) -> str:
+    """What is known about an AI suggestion, saved with it (Found never shows it as more than it is)."""
+    if ref.source != "ai":
+        return ""
+    if ref.catalog_check == "matched":
+        return "AI suggestion, matched in the catalog by your check" + (
+            f" (does not fit: {', '.join(ref.conflicts)})" if ref.conflicts else "")
+    if ref.catalog_check == "not_found":
+        return "AI suggestion, not found in the catalog"
+    return "AI suggestion, not verified in the catalog"
 
 
 class ResultsStore(Protocol):
@@ -75,6 +89,9 @@ class ResultsStore(Protocol):
         """The customer saved these items (thematic search): each becomes visible in its latest list; everything
         saved earlier stays."""
 
+    def update(self, chat_id: str, ref: ResultRef) -> None:
+        """A checked AI suggestion in the chat's latest list: its N#, link and status (same row, no new one)."""
+
     def hide(self, chat_id: str, item_ids: list[str]) -> None:
         """The customer rejected these items."""
 
@@ -83,8 +100,10 @@ class ResultsStore(Protocol):
     def list_for_user(self, user_id: str) -> list[FoundEntry]:
         """The Found list: the visible results, one entry per chat, newest chat first."""
 
-    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> int:
-        """The customer removed an item (or, without numista_id, the whole entry) from Found: it becomes invisible.
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
+                          item_id: str | None = None) -> int:
+        """The customer removed an item (by item_id or numista_id; without either, the whole entry) from Found: it
+        becomes invisible.
         Returns how many of the chat's items are still in Found."""
 
     def set_pictures(self, chat_id: str, pictures: dict[str, list[Picture]]) -> None:
@@ -134,6 +153,13 @@ class InMemoryResultsStore:
             self._update(chat_id, lambda r: {"visible": True, "chosen": True}
                          if latest.get(r.item_id) == r.search_no else {})
 
+    def update(self, chat_id: str, ref: ResultRef) -> None:
+        with self._lock:
+            latest = max((r.search_no for r in self.rows if r.chat_id == chat_id), default=0)
+            self._update(chat_id, lambda r: {"numista_id": ref.numista_id, "url": ref.url,
+                                             "status": saved_status(ref)}
+                         if r.search_no == latest and r.item_id == ref.id else {})
+
     def hide(self, chat_id: str, item_ids: list[str]) -> None:
         with self._lock:
             self._update(chat_id, lambda r: {"visible": False, "chosen": False} if r.item_id in item_ids else {})
@@ -151,10 +177,12 @@ class InMemoryResultsStore:
         rows.sort(key=lambda r: (first_seen[r.chat_id], -r.search_no, -r.number), reverse=True)
         return found_entries(rows)
 
-    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None) -> int:
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
+                          item_id: str | None = None) -> int:
         with self._lock:
             self.rows = [r.model_copy(update={"visible": False})
-                         if r.chat_id == chat_id and r.user_id == user_id and numista_id in (None, r.numista_id) else r
+                         if r.chat_id == chat_id and r.user_id == user_id and numista_id in (None, r.numista_id)
+                         and item_id in (None, r.item_id) else r
                          for r in self.rows]
             return sum(1 for r in self.rows if r.chat_id == chat_id and r.visible)
 

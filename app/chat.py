@@ -78,14 +78,15 @@ def delete_chat(chat_id):
 @bp.route("/api/found/remove", methods=["POST"])
 @login_required
 def remove_from_found():
-    """Removes an item ({"chat_id", "numista_id"}) or a whole entry ({"chat_id"}) from Found."""
+    """Removes an item ({"chat_id", "item_id"} or {"chat_id", "numista_id"}) or a whole entry ({"chat_id"})."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     chat_id, numista_id = _json_field("chat_id"), _json_field("numista_id") or None
+    item_id = _json_field("item_id") or None  # also for an AI suggestion, which has no N#
     if not chat_id:
         return jsonify(error="No entry given."), 400
-    service.remove_from_found(session["user"]["id"], chat_id, numista_id)
+    service.remove_from_found(session["user"]["id"], chat_id, None if item_id else numista_id, item_id)
     return jsonify(ok=True)
 
 
@@ -169,6 +170,19 @@ def mark_mine(chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
     return _run(lambda: service.mark_mine(session["user"]["id"], chat_id, body.get("number"), body.get("revision")))
+
+
+@bp.route("/api/chat/<chat_id>/verify", methods=["POST"])
+@login_required
+def verify_candidate(chat_id):
+    """"Check in catalog" under an AI suggestion ({"number": 2, "revision": 3}): one targeted catalog lookup."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.verify(session["user"]["id"], chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/more", methods=["POST"])
