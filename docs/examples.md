@@ -2,7 +2,7 @@
 
 | The customer writes | What happens |
 |---|---|
-| "Ukrainian 100 hryvnias 2014" | Ukraine, value 100 and year 2014 are read locally. The search step chooses a country search, which is **one** catalog request. Results are ranked by evidence (value, years, place) and the 100 comes first. |
+| "Ukrainian 100 hryvnias 2014" | The analyzer reads Ukraine, value 100 and year 2014; local code resolves the country and checks the year. The search step chooses a country search, which is **one** catalog request. Results are ranked by evidence (value, years, place) and the 100 comes first. |
 | "Zimbabwe trillion dollars 2008" | The model proposes several notes. They share one page of Zimbabwe's notes (one request), and each is confirmed or not by evidence. |
 | "P-222" or "KM# 123" | A catalog-number search. The number the customer typed is never counted as evidence on its own. The record must carry it. |
 | "I bought it in Germany, but it is Austrian" | Austria is the issuer. Germany is kept as "bought in" and is not searched. |

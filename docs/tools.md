@@ -27,7 +27,6 @@ Plugins (`app/plugins/`) add tools at start-up. `TOOL_PLUGINS=calendar_years` lo
 | Tool | Cost | Model | Does |
 |---|---|---|---|
 | `resolve_country` | local | yes | the country finder: aliases, scripts, historical issuers for the years |
-| `resolve_period` | local | yes | reads years, eras and "about 1920" |
 | `search_issuer_knowledge` | local | yes | agentic RAG over our reference notes, with sources |
 | `resolve_currency` | local | yes | currency names and the countries using them |
 | `search_theme_knowledge` | local | yes | what a theme means (same / related / distinct terms) and our sourced motif notes |
@@ -45,6 +44,12 @@ Plugins (`app/plugins/`) add tools at start-up. `TOOL_PLUGINS=calendar_years` lo
 The tool groups are `SEARCH_AGENT_TOOLS` and `QA_TOOLS`. The settings page (`/settings/search`) lists the tools
 by group with on/off switches. The choices are stored per user (`user_tool_settings`).
 
+A switch also applies where the graph uses the same knowledge directly, without a tool call: with
+`search_theme_knowledge` off there are no reference hypotheses and no motif notes in replies; with
+`search_issuer_knowledge` off there are no issuer notes and no "which issuer?" question from our notes
+(`app/services/search_flow.py`). Fundamental internal operations (country finder, ranking, unit comparison,
+redaction, quota) are code, not tools, and cannot be switched off.
+
 ## Tool-calling search step (`app/tools/search_agent.py`)
 
 When a turn has more than one way to search, the search model gets our options and the local and catalog tools
@@ -61,7 +66,6 @@ search step").
 Example sequences:
 
 1. "German note from 1923, 1000 marks"
-   - `resolve_period("1923")`
    - `resolve_country("German", 1923)`: de, plus related issuers (weimar_republic)
    - `search_catalog(option=1)`: country search, one request
    - observation: 12 hits, our hypothesis 1 confirmed
