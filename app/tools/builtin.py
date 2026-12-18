@@ -73,6 +73,20 @@ class CurrencyOverviewArgs(BaseModel):
     pass
 
 
+class PhotoArgs(BaseModel):
+    refs: list[str] = Field(min_length=1, max_length=2, description="opaque photo references of this message")
+
+
+def analyze_photo(context: ToolContext, args: PhotoArgs) -> dict:
+    """Registered for the future; unavailable (and so never offered) while ENABLE_IMAGE_RECOGNITION is false."""
+    from app.domain.images import ImageUnavailable
+
+    analyzer = context.services.get("image_analyzer")
+    if analyzer is None or not analyzer.available():
+        raise ImageUnavailable()
+    raise ImageUnavailable("not_implemented")
+
+
 def resolve_country(context: ToolContext, args: PlaceArgs) -> dict:
     found = countries.find_places(args.text, args.year_from, args.year_to)
 
@@ -195,6 +209,9 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
         ToolSpec("compare_identifications", "Compare our hypotheses for two or more listed items: what differs "
                  "and what is still unknown.", CompareArgs, compare_identifications, "differences and gaps",
                  title="Compare listed items", group="Answers", phases=QA_PHASES),
+        ToolSpec("analyze_photo", "Read the customer's photo(s): country, value, years, text, colours, features.",
+                 PhotoArgs, analyze_photo, "readings with confidence", cost="llm", title="Identification by photo",
+                 group="Photos", available=lambda deployment: bool(deployment.get("image_recognition"))),
         ToolSpec("find_pictures", "Free-licence pictures from Wikimedia Commons for short search phrases.",
                  PictureArgs, find_pictures, "pictures with author and licence", cost="external",
                  title="Pictures from Wikimedia Commons", group="Pictures", for_model=False),

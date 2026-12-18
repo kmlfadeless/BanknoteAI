@@ -190,3 +190,8 @@ def test_a_button_of_an_older_list_is_refused(chat, client):
     assert response.status_code == 409 and "newer" in response.get_json()["error"]
     response = client.post(f"/api/chat/{chat.id}/details", json={"number": 1, "revision": revision})
     assert response.status_code == 200
+
+
+def test_a_photo_posted_directly_is_refused_while_unavailable(chat, client):
+    response = client.post(f"/api/chat/{chat.id}/photo", data=b"\xff\xd8 not read", content_type="image/jpeg")
+    assert response.status_code == 503 and "coming soon" in response.get_json()["error"].lower()

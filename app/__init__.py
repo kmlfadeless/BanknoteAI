@@ -33,6 +33,8 @@ def create_app(config_class: type = Config) -> Flask:
             commons_user_agent=app.config["COMMONS_USER_AGENT"],
             quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
                                                       "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET")},
+            tool_plugins=app.config["TOOL_PLUGINS"],
+            image_settings={"recognition": app.config["ENABLE_IMAGE_RECOGNITION"], "ocr": app.config["ENABLE_OCR"]},
         )
 
     @app.context_processor
