@@ -82,8 +82,9 @@ class ScriptedBrain:
         self.seen.append(criteria.model_dump_json())
         return self.overview_info
 
-    def identify(self, kind, criteria):
+    def identify(self, kind, criteria, objective=None):
         self.identify_calls += 1
+        self.last_objective = objective
         self.last_identify_criteria = criteria
         self.seen.append(criteria.model_dump_json())
         return list(self.identifications)

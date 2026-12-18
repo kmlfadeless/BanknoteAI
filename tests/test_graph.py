@@ -112,14 +112,21 @@ def test_off_topic_gets_a_reminder_and_keeps_the_phase(chat):
 
 
 def test_broad_description_gets_clarifying_questions_until_the_limit(chat):
+    """One fixed question per round, the most informative open field first, never the same question twice (the
+    policy chooses it: no LLM call)."""
     chat.start()
+    asked = []
     for round_ in (1, 2, 3):
         reply = chat.say("something purple", intent="describe",
                          criteria_update={"era": "unknown", "sides": [{"colors": ["purple"]}]})
-        assert texts(reply)[0].startswith(f"clarification {round_}")
-    # Out of rounds: searches with what it has (purple matches one demo banknote -> its card).
-    assert "50 Demo Dollars" in texts(chat.say("that's all I know", intent="describe"))[0]
-    assert chat.state()["phase"] == "results"
+        asked.append(texts(reply)[0])
+    assert asked == [prompts.question_for(f, "identification", "banknote") for f in ("country", "denomination",
+                                                                                     "theme")]
+    # Out of rounds with only a colour: a text search for "purple" cannot identify one note, so it says so honestly
+    # (no catalog request) instead of listing whatever the word returns.
+    reply = chat.say("that's all I know", intent="describe")
+    assert texts(reply)[0] == prompts.INSUFFICIENT.format(kind="banknote")
+    assert chat.state()["dialogue"]["decision"]["action"] == "insufficient" and not chat.state().get("searched_keys")
 
 
 def test_an_exact_single_result_is_a_list_of_one_in_found(chat):
@@ -398,7 +405,17 @@ def test_found_is_per_customer_and_newest_chat_first(chat):
 
 
 # --- Period: read locally, or asked with buttons --------------------------------------------------------------------
-NO_PERIOD = {"place": "Demo Republic", "denomination": "Dollar", "currency": "Demo Dollar"}
+# The period is not a mandatory question: it is asked when it is the most useful open one (here the customer
+# already said they don't know the value, what is shown or the colours).
+NO_PERIOD = {"place": "Demo Republic", "currency": "Demo Dollar",
+             "unknown_fields": ["denomination", "theme", "colors"]}
+
+
+def test_a_specific_description_without_a_period_searches_without_asking(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update={"place": "Demo Republic", "denomination": "Dollar",
+                                                 "currency": "Demo Dollar"})
+    assert chat.state()["phase"] == "results" and not chat.state().get("period_asked")
 
 
 def test_no_period_is_asked_once_with_buttons(chat):

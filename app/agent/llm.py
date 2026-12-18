@@ -26,8 +26,9 @@ class Brain(Protocol):
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str: ...
 
-    def identify(self, kind: str, criteria: SearchCriteria) -> list[Identification]:
-        """The LLM's own idea of what the item is (no catalog data involved)."""
+    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None) -> list[Identification]:
+        """The LLM's own idea of what the item is (no catalog data involved); for a thematic search, items that
+        show the theme (objective: SearchObjective.summary())."""
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
         """The currency the customer asks about in general (no catalog data involved)."""
@@ -81,18 +82,23 @@ class LlmBrain:
         ))
         return str(self._model.invoke([system, HumanMessage("Write the question.")]).content)
 
-    def identify(self, kind: str, criteria: SearchCriteria) -> list[Identification]:
+    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None) -> list[Identification]:
+        system = prompts.IDENTIFY_SYSTEM.format(kind=kind, number="Pick" if kind == "banknote" else "KM",
+                                                example="P-222" if kind == "banknote" else "KM#129")
+        if objective and objective.get("mode") == "thematic_search" and objective.get("themes"):
+            excluded = objective.get("excluded_themes") or []
+            system += prompts.IDENTIFY_THEMATIC.format(
+                kind=kind, themes=" and ".join(objective["themes"]),
+                exclusions=f" (but not {', '.join(excluded)})" if excluded else "")
         try:
             result = self._identifier.invoke([
-                SystemMessage(prompts.IDENTIFY_SYSTEM.format(
-                    kind=kind, number="Pick" if kind == "banknote" else "KM",
-                    example="P-222" if kind == "banknote" else "KM#129")),
+                SystemMessage(system),
                 HumanMessage(f"The customer's description: {describe_criteria(criteria)}"),
             ])
         except Exception as error:  # the search still works without it, only the ranking is weaker
-            log.warning("identification failed: %s", error)
+            log.warning("identification failed: %s", type(error).__name__)
             return []
-        return result.items[:5]
+        return [i.model_copy(update={"source": "model"}) for i in result.items[:6]]
 
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:

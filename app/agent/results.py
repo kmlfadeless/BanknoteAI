@@ -49,9 +49,12 @@ class StoredResult(BaseModel):
     def from_ref(cls, chat_id: str, user_id: str, kind: ItemKind, search_no: int, ref: ResultRef,
                  visible: bool = True) -> StoredResult:
         known = ref.identification
+        shared = known is not None and ref.shared_hypothesis > 1  # one hypothesis, several records: never the same
+        title = (f"Possible match for: {known.title}" if shared else known.title) if known else None  # precise name
         return cls(chat_id=chat_id, user_id=user_id, kind=kind, search_no=search_no, number=ref.number,
-                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, title=known.title if known else None,
-                   years=known.years() if known else None, description=known.description if known else None,
+                   item_id=ref.id, numista_id=ref.numista_id, url=ref.url, title=title,
+                   years=known.years() if known else None,
+                   description=known.description if known and not shared else None,
                    pictures=ref.pictures, visible=visible)
 
     def found_item(self) -> FoundItem:

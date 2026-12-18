@@ -1,0 +1,319 @@
+"""Dialogue policy: how one message changes the search objective, and what to do next (no model, no HTTP).
+
+`apply_turn` (the constraint manager) folds one message into the objective:
+- values the customer gave become required (a hedged one uncertain) and clear an earlier "unknown";
+- "any", "I don't know", "nothing specific" are read against the question we asked last;
+- "any denomination", "worldwide" relax a field; "forget the cow" removes a theme; "but not electric trains" excludes
+  one; a relaxation never removes another field or a theme;
+- the search mode changes only when the customer means it: a short reply never switches mode, and an overview never
+  silently drops a required theme.
+
+`decide` (the clarification policy) chooses ONE next step: ask about the most useful open field (never one that is
+unknown, unrestricted or already asked in this mode), search, show a currency, acknowledge without a new search, or
+explain that the information is insufficient. The round limit is a safety net, not a target.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from app.agent.schemas import CriteriaUpdate, SearchCriteria
+from app.domain.objective import (
+    FIELDS,
+    SETTLED,
+    Asked,
+    ConstraintStatus,
+    SearchMode,
+    SearchObjective,
+    ThemeTerm,
+    status_of,
+)
+from app.domain.replies import read_reply
+
+S = ConstraintStatus
+# (text) -> country codes: the local country finder (to tell "except India" from "except birds").
+Resolve = Callable[[str], list[str]]
+
+# How much one answer narrows the search, per mode (a simple, explainable proxy for information gain).
+GAIN = {
+    SearchMode.IDENTIFICATION: {"country": 3.0, "denomination": 2.0, "theme": 2.0, "period": 1.5, "colors": 1.0},
+    SearchMode.THEMATIC_SEARCH: {"theme": 3.0, "country": 2.0},
+    SearchMode.CURRENCY_OVERVIEW: {"country": 3.0},
+    SearchMode.CATALOG_LOOKUP: {"country": 3.0},
+}
+MIN_EVIDENCE_TO_SEARCH = 4  # SearchCriteria.specificity() for identifying one item
+
+
+def has_value(criteria: SearchCriteria, objective: SearchObjective, name: str) -> bool:
+    if name == "country":
+        return bool(criteria.countries or criteria.regions or criteria.place_text)
+    if name == "period":
+        return bool(criteria.year_from or criteria.year_to or criteria.era in ("current", "old"))
+    if name == "theme":
+        return bool(objective.required_themes() or any(s.features or s.inscriptions for s in criteria.sides))
+    if name == "colors":
+        return any(s.colors for s in criteria.sides)
+    return bool(getattr(criteria, name, None))
+
+
+def statuses(objective: SearchObjective, criteria: SearchCriteria) -> dict[str, str]:
+    return {f: str(status_of(objective, f, has_value(criteria, objective, f))) for f in FIELDS}
+
+
+@dataclass
+class TurnResult:
+    objective: SearchObjective
+    criteria: SearchCriteria
+    changes: dict = field(default_factory=dict)  # added / removed / relaxed / unknown / mode / codes (developer log)
+
+    @property
+    def material(self) -> bool:
+        """Did the search target change (a new value, a removed one, a new or removed theme, a new mode)?"""
+        c = self.changes
+        return bool(c.get("added") or c.get("removed") or c.get("themes_added") or c.get("themes_removed")
+                    or c.get("themes_excluded") or c.get("mode") or c.get("relaxed_values") or c.get("details"))
+
+
+def _stem(word: str) -> str:
+    word = word.lower().strip()
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _same_theme(a: str, b: str) -> bool:
+    """The same theme term (plural ignored): "cows" is "cow"; "electric trains" is not "trains"."""
+    return {_stem(w) for w in a.split()} == {_stem(w) for w in b.split()}
+
+
+def _covers(removed: str, term: str) -> bool:
+    """A removal names the theme or part of it: "forget the cow" drops "brown cow", never the other way round."""
+    gone, words = {_stem(w) for w in removed.split()}, {_stem(w) for w in term.split()}
+    return bool(gone) and gone <= words
+
+
+def _values(criteria: SearchCriteria, objective: SearchObjective) -> dict[str, object]:
+    return {"country": (tuple(criteria.countries), tuple(criteria.regions), criteria.place_text),
+            "denomination": criteria.denomination, "currency": criteria.currency,
+            "period": (criteria.year_from, criteria.year_to, criteria.era if criteria.era != "unknown" else None),
+            "catalog_number": criteria.catalog_number, "material": criteria.material,
+            "colors": tuple(c for s in criteria.sides for c in s.colors)}
+
+
+def _cleared(criteria: SearchCriteria, name: str) -> SearchCriteria:
+    """Relaxing a field removes its value (a broader search), nothing else."""
+    if name == "country":
+        return criteria.with_place([], [], [], None)
+    if name == "period":
+        return criteria.model_copy(update={"year_from": None, "year_to": None, "era": None,
+                                           "approximate_years": False})
+    if name == "colors":
+        return criteria.model_copy(update={"sides": [s.model_copy(update={"colors": []}) for s in criteria.sides]})
+    if name in ("denomination", "currency", "catalog_number", "material"):
+        return criteria.model_copy(update={name: None})
+    return criteria
+
+
+def apply_turn(objective: SearchObjective, before: SearchCriteria, after: SearchCriteria,
+               update: CriteriaUpdate | None, text: str, proposed_mode: SearchMode | None,
+               resolve: Resolve, intent: str = "describe") -> TurnResult:
+    """`before`: the criteria before this message; `after`: with this message's values merged (place, period)."""
+    obj = objective.model_copy(deep=True)
+    criteria = after.model_copy(deep=True)
+    reading = read_reply(text)
+    changes: dict = {"added": [], "removed": [], "relaxed": [], "relaxed_values": [], "unknown": [],
+                     "themes_added": [], "themes_removed": [], "themes_excluded": [], "mode": None, "codes": []}
+    old, new = _values(before, objective), _values(criteria, objective)
+    given = [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
+    for name in given:  # a value supersedes an earlier "unknown" / "any"
+        obj.statuses.pop(name, None)
+        changes["added"].append(name)
+    for name in [f for f in new if new[f] != old[f] and not has_value(criteria, obj, f) and has_value(before, obj, f)]:
+        changes["removed"].append(name)
+    # Other searchable details (words printed on it, other features, side claims, era, excluded countries).
+    other_fields = ("other", "sides", "era", "excluded_countries", "place_text", "regions")
+    changes["details"] = [f for f in other_fields if getattr(before, f) != getattr(criteria, f)
+                          and f not in given]
+
+    # Themes: what the customer wants to see on the item.
+    removed_words = [*reading.removed_themes, *(update.removed_features if update else [])]
+    for word in removed_words:
+        if any(_covers(word, t.term) for t in obj.themes) or any(
+                _covers(word, f) for s in criteria.sides for f in s.features):
+            obj.themes = [t for t in obj.themes if not _covers(word, t.term)]
+            criteria = criteria.model_copy(update={"sides": [
+                s.model_copy(update={"features": [f for f in s.features if not _covers(word, f)]})
+                for s in criteria.sides]})
+            criteria = criteria.model_copy(update={"sides": [s for s in criteria.sides if not s.is_empty()]})
+            changes["themes_removed"].append(word)
+    for side in (update.sides if update else []):
+        for feature in side.features:
+            if any(_covers(word, feature) for word in removed_words):
+                continue
+            if not any(_same_theme(feature, t.term) for t in obj.themes):
+                obj.themes.append(ThemeTerm(term=feature.strip().lower()))
+                changes["themes_added"].append(feature)
+    for word in [*reading.excluded_themes, *(update.excluded_features if update else [])]:
+        codes = resolve(word)
+        if codes:  # "any country except India": a place, not a theme
+            kept = [c for c in criteria.countries if c not in codes]
+            criteria = criteria.model_copy(update={"countries": kept, "excluded_countries": list(
+                dict.fromkeys([*criteria.excluded_countries, *codes]))})
+            changes["codes"].append("country_excluded")
+            continue
+        if not any(_same_theme(word, t.term) and t.status == S.EXCLUDED for t in obj.themes):
+            obj.themes = [t for t in obj.themes if not _same_theme(word, t.term)]
+            obj.themes.append(ThemeTerm(term=word.lower(), status=S.EXCLUDED))
+            changes["themes_excluded"].append(word)
+
+    # Unknown / unrestricted fields.
+    unrestricted = [*reading.unrestricted, *(update.unrestricted_fields if update else [])]
+    unknown = [*reading.unknown, *(update.unknown_fields if update else [])]
+    if reading.applies_to_asked:
+        if obj.asked:
+            (unknown if reading.applies_to_asked == "unknown" else unrestricted).extend(obj.asked)
+            changes["codes"].append(f"short_reply_{reading.applies_to_asked}_for_asked")
+        elif reading.applies_to_asked == "unrestricted":  # "any" with no open question: every open field
+            open_fields = [f for f in ("country", "denomination", "period", "colors")
+                           if status_of(obj, f, has_value(criteria, obj, f)) == S.UNSPECIFIED]
+            unrestricted.extend(open_fields)
+            changes["codes"].append("short_reply_relaxes_open_fields")
+    if reading.general and obj.asked:  # "nothing specific": the asked fields do not matter
+        unrestricted.extend(obj.asked)
+    for name in dict.fromkeys(unrestricted):
+        if name not in FIELDS or name == "theme" or name in given:
+            continue
+        if has_value(criteria, obj, name):
+            criteria = _cleared(criteria, name)
+            changes["relaxed_values"].append(name)
+        obj.statuses[name] = S.UNRESTRICTED
+        changes["relaxed"].append(name)
+    for name in dict.fromkeys(unknown):
+        if name in FIELDS and name not in given and not has_value(criteria, obj, name):
+            obj.statuses[name] = S.UNKNOWN
+            changes["unknown"].append(name)
+    if criteria.era == "unknown" and not (criteria.year_from or criteria.year_to):
+        obj.statuses.setdefault("period", S.UNKNOWN)
+
+    # The search mode.
+    mode = _next_mode(obj, criteria, reading, proposed_mode, changes, intent, update)
+    if mode != obj.mode:
+        changes["mode"] = {"from": str(obj.mode), "to": str(mode)}
+        obj.mode = mode
+        obj.mode_source = "customer"
+    obj.asked = []  # the message answered (or moved past) the last question
+    return TurnResult(obj, criteria, {k: v for k, v in changes.items() if v})
+
+
+def _next_mode(obj: SearchObjective, criteria: SearchCriteria, reading, proposed: SearchMode | None,
+               changes: dict, intent: str, update: CriteriaUpdate | None) -> SearchMode:
+    current = obj.mode
+    if reading.is_bare():  # "any", "I don't know": an answer, never a new objective
+        if proposed and proposed != current:
+            changes["codes"].append("short_reply_keeps_mode")
+        return current
+    candidate = reading.mode_hint or proposed
+    if reading.general and not reading.mode_hint == SearchMode.CURRENCY_OVERVIEW:
+        candidate = SearchMode.THEMATIC_SEARCH if obj.required_themes() else (
+            SearchMode.CURRENCY_OVERVIEW if has_value(criteria, obj, "country") or criteria.currency else current)
+    if candidate is None:
+        if update and update.catalog_number and current == SearchMode.IDENTIFICATION and not obj.required_themes():
+            return SearchMode.CATALOG_LOOKUP
+        return current
+    if candidate == SearchMode.CURRENCY_OVERVIEW and obj.required_themes():
+        changes["codes"].append("overview_keeps_required_theme")  # relaxing never drops "cow"
+        return SearchMode.THEMATIC_SEARCH
+    if candidate == SearchMode.IDENTIFICATION and current != SearchMode.IDENTIFICATION \
+            and reading.mode_hint != SearchMode.IDENTIFICATION and intent != "change_search_mode":
+        return current  # the model's default reading does not undo a thematic or overview objective
+    if candidate == SearchMode.CATALOG_LOOKUP and not criteria.catalog_number:
+        return current
+    return candidate
+
+
+# --- What next ------------------------------------------------------------------------------------------------------
+@dataclass
+class Decision:
+    action: str  # ask | ask_period | search | overview | acknowledge | insufficient
+    fields: list[str] = field(default_factory=list)
+    code: str = ""
+
+    def to_dict(self) -> dict:
+        return {"action": self.action, "fields": self.fields, "code": self.code}
+
+
+def searchable(criteria: SearchCriteria, objective: SearchObjective) -> bool:
+    """Anything a search could start from: a place, a theme, a value with a currency, an inscription, a number."""
+    return bool(has_value(criteria, objective, "country") or objective.required_themes() or criteria.catalog_number
+                or criteria.currency or any(s.inscriptions or s.features for s in criteria.sides)
+                or (criteria.denomination and criteria.year_from))
+
+
+def decide(objective: SearchObjective, criteria: SearchCriteria, rounds: int, max_rounds: int,
+           after_results: bool = False, material: bool = True) -> Decision:
+    mode = objective.mode
+    if after_results and not material:
+        return Decision("acknowledge", code="no_new_constraint")
+    open_fields = _askable(objective, criteria, mode)
+    if mode == SearchMode.CURRENCY_OVERVIEW:
+        if has_value(criteria, objective, "country") or criteria.currency:
+            return Decision("overview", code="overview_ready")
+        return Decision("ask", ["country"], "overview_needs_place") if "country" in open_fields and rounds < max_rounds \
+            else Decision("insufficient", code="overview_without_place")
+    if mode == SearchMode.CATALOG_LOOKUP:
+        if not has_value(criteria, objective, "country") and "country" in open_fields and rounds < max_rounds:
+            return Decision("ask", ["country"], "number_needs_issuer")
+        return Decision("search", code="catalog_number")
+    if mode == SearchMode.THEMATIC_SEARCH:
+        if not objective.required_themes():
+            if "theme" in open_fields and rounds < max_rounds:
+                return Decision("ask", ["theme"], "thematic_needs_theme")
+            return Decision("insufficient", code="thematic_without_theme")
+        scope_open = status_of(objective, "country", has_value(criteria, objective, "country")) == S.UNSPECIFIED or (
+            objective.explicit("country") == S.UNKNOWN and not objective.was_asked("country", mode))
+        if scope_open and not objective.was_asked("country", mode) and rounds < max_rounds:
+            return Decision("ask", ["country"], "thematic_scope")
+        return Decision("search", code="thematic_ready")
+    # Identification of one item.
+    if criteria.specificity() >= MIN_EVIDENCE_TO_SEARCH:
+        return Decision("search", code="enough_evidence")
+    if rounds < max_rounds and open_fields:
+        best = open_fields[0]
+        return Decision("ask_period" if best == "period" else "ask", [best], f"most_informative_{best}")
+    if searchable(criteria, objective):
+        return Decision("search", code="search_with_what_is_known" if open_fields else "nothing_left_to_ask")
+    return Decision("insufficient", code="no_searchable_evidence")
+
+
+def _askable(objective: SearchObjective, criteria: SearchCriteria, mode: SearchMode) -> list[str]:
+    gains = GAIN[mode]
+    out = []
+    for name in sorted(gains, key=lambda f: -gains[f]):
+        status = status_of(objective, name, has_value(criteria, objective, name))
+        if status in SETTLED or status != S.UNSPECIFIED:
+            continue
+        if objective.was_asked(name, mode):
+            continue  # never the same question twice in one mode
+        out.append(name)
+    return out
+
+
+def ask_record(objective: SearchObjective, decision: Decision) -> SearchObjective:
+    """The objective after asking: the fields are open questions (a bare reply refers to them)."""
+    obj = objective.model_copy(deep=True)
+    obj.asked = list(decision.fields)
+    obj.history.append(Asked(fields=list(decision.fields), mode=obj.mode, code=decision.code))
+    return obj
+
+
+def objective_from_legacy(state: dict) -> SearchObjective:
+    """A chat saved before objectives existed: identification, with what its criteria imply."""
+    obj = SearchObjective(mode=SearchMode.CURRENCY_OVERVIEW if state.get("overview") else SearchMode.IDENTIFICATION,
+                          mode_source="legacy")
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    for side in criteria.sides:
+        for feature in side.features:
+            if not any(_same_theme(feature, t.term) for t in obj.themes):
+                obj.themes.append(ThemeTerm(term=feature.lower()))
+    if criteria.era == "unknown":
+        obj.statuses["period"] = S.UNKNOWN
+    return obj

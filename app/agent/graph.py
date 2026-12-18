@@ -4,6 +4,11 @@ One run = one customer action: creating the chat, clicking a button or sending a
 kept by the checkpointer (thread id = chat id); `phase` says where the dialogue is:
 choose_kind -> choose_method -> describe (-> choose_period) -> results -> selected.
 
+This module is orchestration and routing. The decisions live in services: what a message changes and what to do
+next (app/services/dialogue.py), one search turn and the local ranking (app/services/search_flow.py), what is
+presented (app/services/presentation.py). The persistent search objective (mode, constraint statuses, themes) is
+`state["objective"]` (app/domain/objective.py).
+
 Numista data never enters the state: the catalog search writes it to the chat's short-term memory and returns only
 item ids; replies keep only references (app/agent/render.py).
 """
@@ -22,7 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
-from app.agent import countries, lookup, overview, pictures, prompts, render
+from app.agent import countries, overview, prompts, render
 from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain
@@ -32,28 +37,21 @@ from app.agent.periods import find_period, search_years
 from app.agent.results import ResultsStore
 from app.agent.schemas import (
     CurrencyOverview,
-    Identification,
     InputAnalysis,
-    ItemDetails,
     Picture,
     ResultRef,
     SearchCriteria,
 )
+from app.domain.objective import ConstraintStatus, SearchMode, SearchObjective
 from app.domain.place_context import read_place_context
 from app.knowledge.retriever import search_knowledge
-from app.services import budget, evaluation
-from app.tools import build_registry, search_agent
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
-from app.tools.search_agent import SearchJob
-from app.agent.state import (
-    MAX_CLARIFICATION_ROUNDS,
-    MAX_RESULTS_SHOWN,
-    MIN_SPECIFICITY_TO_SEARCH,
-    ChatContext,
-    SearchState,
-)
+from app.services import dialogue, search_flow
+from app.services.enrichment import attach_pictures
+from app.services.search_flow import unavailable_reply
+from app.tools import build_registry
+from app.tools.registry import ToolRegistry
+from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, ChatContext, SearchState
 
-SEARCH_LIMIT = MAX_RESULTS_SHOWN * 3  # more than shown: "too many" asks for details first
 AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
 
 
@@ -75,44 +73,6 @@ class Dependencies:
     knowledge: Callable[..., list[dict]] = search_knowledge  # our reference notes (app/knowledge)
     # True: the list is published first and the page asks for the Commons pictures afterwards (production).
     lazy_pictures: bool = False
-
-
-def attach_pictures(deps: Dependencies, state: dict, chat_id: str, enabled: frozenset[str]) -> dict:
-    """Wikimedia Commons pictures for the shown items (the `find_pictures` tool), searched with our own data only
-    (the items' names from our LLM, the currency's names), matched to the items locally by their file names and then
-    compared with Numista's pictures (in memory only): a picture that looks different is never used (rejected), one
-    that could not be compared is "unverified" and never replaces a catalog picture on the page.
-    Used by the graph node, or after the list is published (`ChatService.enrich_pictures`)."""
-    refs = [ResultRef(**r) for r in state.get("results", [])]
-    if "find_pictures" not in enabled:  # switched off (or local-only mode): no Commons request
-        return {"picture_search": {"skipped": "switched off"}}
-    shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
-    plan = state.get("overview_plan") if state.get("overview") else None
-    info = CurrencyOverview(**plan["info"]) if plan and plan.get("info") else None
-    named = list({r.identification.title: r.identification for r in shown if r.identification}.values())
-    queries = pictures.queries(state["item_kind"], named, SearchCriteria(**state.get("criteria", {})), info)
-    turn = budget.current()
-    if turn is not None and queries:
-        allowed = max(0, min(len(queries), turn.remaining("picture_queries")))
-        queries = queries[:allowed]
-        if allowed:
-            turn.charge("picture_queries", allowed)
-    found = [Picture(**p) for p in deps.tools["find_pictures"].invoke({"queries": queries})] if queries else []
-    checked: dict[str, str] = {}
-    rejected = 0
-    for ref in shown:
-        item = deps.memory.get(chat_id, ref.id)
-        if item is None:
-            continue
-        fitting = pictures.fitting(item, found)
-        kept, verdict = deps.pictures_check(fitting, item.image_urls) if fitting else ([], "")
-        rejected += len(fitting) - len(kept)
-        state_of = "verified" if verdict and not verdict.startswith("not checked") else "unverified"
-        ref.pictures = [p.model_copy(update={"check": state_of}) for p in pictures.front_and_back(kept)]
-        if verdict:
-            checked[ref.numista_id] = verdict
-    return {"results": [r.model_dump() for r in refs],
-            "picture_search": {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}}
 
 
 def plans_left(state: dict) -> bool:
@@ -167,31 +127,17 @@ def _on_screen(state: SearchState) -> dict[int, ResultRef]:
     return shown(state) if state.get("phase") in AFTER_RESULTS else {}
 
 
-def _with_match(fetched: ItemDetails, known: ItemDetails | None) -> ItemDetails:
-    """Keep the local match score of the search when the full details are fetched later."""
-    return fetched.model_copy(update={"match": known.match}) if known else fetched
-
-
-def unavailable_reply(error: CatalogError) -> str:
-    """Our own message for a catalog that cannot be used now (never the raw exception)."""
-    reason = getattr(error, "reason", "")
-    if reason.startswith("quota_") or reason == "rate_limited":
-        return prompts.CATALOG_PAUSED
-    if reason.startswith("budget_"):
-        return prompts.CATALOG_BUDGET
-    return prompts.SEARCH_FAILED
+def objective_of(state: dict) -> SearchObjective:
+    """The chat's search objective; chats saved before objectives existed get one from their criteria."""
+    data = state.get("objective")
+    return SearchObjective(**data) if data else dialogue.objective_from_legacy(state)
 
 
 def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
-    def save_results(state: SearchState, runtime: Runtime[ChatContext], refs: list[ResultRef]) -> None:
-        """A list shown: saved (our own data only) as the chat's visible outcome."""
-        deps.store.add(runtime.context.chat_id, runtime.context.user_id, state["item_kind"], refs)
-
-    def clarify(state: SearchState, reason: str) -> dict:
-        # Words several issuers print ("Banco Nacional"): our reference note is the informative question (no LLM).
-        if question := ambiguous_issuer(_criteria(state)):
-            return _say(question)
-        return _say(deps.brain.clarification_question(state["item_kind"], _criteria(state), reason))
+    def save_results(state: SearchState, runtime: Runtime[ChatContext], refs: list[ResultRef],
+                     visible: bool = True) -> None:
+        """A list shown: saved (our own data only). visible: in the customer's Found list now."""
+        deps.store.add(runtime.context.chat_id, runtime.context.user_id, state["item_kind"], refs, visible=visible)
 
     def find_places(text: str, criteria: SearchCriteria) -> dict:
         return deps.tools["find_country"].invoke(
@@ -205,21 +151,20 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {"countries": [code], "regions": [],
                 "related_countries": countries.related_for([code], criteria.year_from, criteria.year_to)}
 
-    def ambiguous_issuer(criteria: SearchCriteria) -> str | None:
-        """Words that several issuers print ("Banco Nacional") and no country: ask before spending a request."""
-        if criteria.countries or criteria.regions:
-            return None
-        words = " ".join(v for v in (criteria.place_text, criteria.currency, *criteria.other) if v)
-        if not words.strip():
-            return None
-        top = next(iter(deps.knowledge(words, criteria.year_from, criteria.year_to, 1)), None)
-        if top and top.get("kind") == "disambiguation" and "exact" in top.get("matched_by", []):
-            return prompts.AMBIGUOUS_ISSUER.format(title=top["title"], text=top["text"],
-                                                   source=top["sources"][0]["title"])
-        return None
-
     def country_codes(text: str, year_from: int | None, year_to: int | None) -> list[str]:
         return deps.tools["find_country"].invoke({"text": text, "year_from": year_from, "year_to": year_to})["countries"]
+
+    def place_codes(text: str) -> list[str]:
+        return countries.find_places(text).countries
+
+    def decision_of(state: SearchState) -> dialogue.Decision:
+        data = (state.get("dialogue") or {}).get("decision") or {}
+        return dialogue.Decision(data.get("action", "search"), list(data.get("fields", [])), data.get("code", ""))
+
+    def next_step(state: SearchState, objective: SearchObjective, criteria: SearchCriteria,
+                  material: bool = True) -> dialogue.Decision:
+        return dialogue.decide(objective, criteria, state.get("clarification_rounds", 0), MAX_CLARIFICATION_ROUNDS,
+                               after_results=state.get("phase") in AFTER_RESULTS, material=material)
 
     # --- Nodes: start of a chat, buttons (program logic, no LLM) ----------------------------------------------
     def ask_item_kind(state: SearchState) -> dict:
@@ -235,22 +180,35 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return _say(prompts.ASK_METHOD.format(kind=state["item_kind"]))
 
     def set_method(state: SearchState) -> dict:
-        return {"phase": "describe"}
+        return {"phase": "describe", "objective": SearchObjective().model_dump(mode="json")}
 
     def ask_description(state: SearchState) -> dict:
         return _say(prompts.ASK_DESCRIPTION.format(kind=state["item_kind"]))
 
     def ask_period(state: SearchState) -> dict:
-        """Once per chat, when the description has no period: buttons Modern / Old / I don't know (the customer
-        may also type the years)."""
+        """Chosen by the clarification policy when the period is the most useful open question: buttons Modern /
+        Old / I don't know (the customer may also type the years)."""
+        objective = dialogue.ask_record(objective_of(state), dialogue.Decision("ask_period", ["period"],
+                                                                               decision_of(state).code))
         return {**_say(prompts.ASK_PERIOD.format(kind=state["item_kind"])), "phase": "choose_period",
-                "period_asked": True}
+                "period_asked": True, "objective": objective.model_dump(mode="json"),
+                "clarification_rounds": state.get("clarification_rounds", 0) + 1}
 
     def set_period(state: SearchState) -> dict:
         """A click on Modern / Old / I don't know: program logic, no LLM."""
         era = {"modern": "current", "old": "old", "unknown": "unknown"}[state["period_choice"]]
         criteria = _criteria(state).model_copy(update={"era": era})
-        return {"criteria": criteria.model_dump(), "period_choice": None, "phase": "describe"}
+        objective = objective_of(state)
+        objective.asked = []
+        if era == "unknown":
+            objective.statuses["period"] = ConstraintStatus.UNKNOWN
+        else:
+            objective.statuses.pop("period", None)
+        decision = next_step(state, objective, criteria)
+        return {"criteria": criteria.model_dump(), "period_choice": None, "phase": "describe",
+                "objective": objective.model_dump(mode="json"),
+                "dialogue": {"turn": {"button": state["period_choice"]}, "decision": decision.to_dict(),
+                             "statuses": dialogue.statuses(objective, criteria)}}
 
     def ask_years(state: SearchState) -> dict:
         return _say(prompts.ASK_YEARS)
@@ -265,7 +223,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             for n, r in _on_screen(state).items()
         )
         analysis = deps.brain.analyze(state["messages"], state["phase"], state.get("item_kind"), items)
-        return {"analysis": analysis.model_dump(), "search_failed": False}
+        return {"analysis": analysis.model_dump(), "search_failed": False, "agent_question": None,
+                "search_decision": None}
 
     def defect_notice(state: SearchState) -> dict:
         analysis = _analysis(state).model_copy(update={"mentions_defect": False})
@@ -275,14 +234,17 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return _say(prompts.OFF_TOPIC.format(target=state["item_kind"]))
 
     def merge_criteria(state: SearchState) -> dict:
-        """Adds the message's details. The place comes from the local country finder (tool find_country) on the
-        customer's own words; the LLM's reading of the place is only used when the finder recognises nothing."""
-        update = _analysis(state).criteria_update
-        criteria = _criteria(state).merged(update)
-        period = find_period(_last_customer_text(state))  # local reading wins over the LLM's
+        """Adds the message's details, then updates the search objective (app/services/dialogue.py) and chooses
+        the next step. The place comes from the local country finder on the customer's own words; the LLM's reading
+        of the place is only used when the finder recognises nothing."""
+        analysis = _analysis(state)
+        update = analysis.criteria_update
+        before = _criteria(state)
+        criteria = before.merged(update)
+        text = _last_customer_text(state)
+        period = find_period(text)  # local reading wins over the LLM's
         if period:
             criteria = criteria.with_period(period.year_from, period.year_to, period.era, period.approximate)
-        text = _last_customer_text(state)
         context = read_place_context(text)  # "bought it in Germany", "not Russian": not the issuer
         ruled_out = [*context.negated, *([update.not_place] if update and update.not_place else [])]
         excluded = [c for word in ruled_out for c in find_places(word, criteria)["countries"]]
@@ -304,10 +266,20 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         elif criteria.countries:  # no new place: the related countries may change with new years
             related = countries.related_for(criteria.countries, criteria.year_from, criteria.year_to)
             criteria = criteria.model_copy(update={"related_countries": related})
-        result = {"criteria": criteria.model_dump()}
+        proposed = SearchMode(analysis.search_mode) if analysis.search_mode else (
+            SearchMode.CURRENCY_OVERVIEW if analysis.intent == "overview" else None)
+        turn = dialogue.apply_turn(objective_of(state), before, criteria, update, text, proposed, place_codes,
+                                   analysis.intent)
+        objective, criteria = turn.objective, turn.criteria
+        # A rejection changes what may be shown, so a list follows even without new details.
+        decision = next_step(state, objective, criteria, material=turn.material or analysis.intent == "reject")
+        result = {"criteria": criteria.model_dump(), "objective": objective.model_dump(mode="json"),
+                  "dialogue": {"intent": analysis.intent, "proposed_mode": str(proposed) if proposed else None,
+                               "turn": turn.changes, "decision": decision.to_dict(),
+                               "statuses": dialogue.statuses(objective, criteria)}}
         if state["phase"] == "choose_period":  # typed instead of clicking: the answer to the period question
             result["phase"] = "describe"
-        if state["phase"] in AFTER_RESULTS:  # more details after a result: a fresh list follows
+        if state["phase"] in AFTER_RESULTS and decision.action != "acknowledge":  # a fresh list follows
             result |= {"selected_item_ids": [], "pending_question": None}
         return result
 
@@ -323,136 +295,94 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 "selected_item_ids": [], "pending_question": None}
 
     def ask_more_details(state: SearchState) -> dict:
-        return clarify(state, prompts.REASON_REJECTED)
+        return _say(deps.brain.clarification_question(state["item_kind"], _criteria(state), prompts.REASON_REJECTED))
 
     def ask_clarification(state: SearchState) -> dict:
+        """ONE question. Chosen by the clarification policy (a fixed, field-specific question: no LLM call), or by the
+        search step's own decision (its question), or after a list too long to show (the LLM writes it)."""
+        objective = objective_of(state)
+        decision = decision_of(state)
+        rounds = state.get("clarification_rounds", 0) + 1
+        agent = state.get("agent_question")
+        if agent:
+            field_name = agent.get("field") or "other"
+            objective = dialogue.ask_record(objective, dialogue.Decision("ask", [field_name], "search_step_asked"))
+            return {**_say(agent["question"]), "objective": objective.model_dump(mode="json"),
+                    "clarification_rounds": rounds, "agent_question": None}
+        if question := search_flow.ambiguous_issuer(deps, _criteria(state)):  # our sourced note asks better
+            objective = dialogue.ask_record(objective, dialogue.Decision("ask", ["country"], "ambiguous_issuer"))
+            return {**_say(question), "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
+        if decision.action == "ask" and decision.fields and state.get("phase") not in AFTER_RESULTS \
+                and not len(state.get("catalog_hits") or []) > MAX_RESULTS_SHOWN:
+            objective = dialogue.ask_record(objective, decision)
+            return {**_say(prompts.question_for(decision.fields[0], objective.mode, state["item_kind"])),
+                    "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
         too_many = len(state.get("catalog_hits", [])) > MAX_RESULTS_SHOWN
         reason = prompts.REASON_TOO_MANY if too_many else prompts.REASON_TOO_BROAD
-        return {**clarify(state, reason), "clarification_rounds": state.get("clarification_rounds", 0) + 1}
+        return {**_say(deps.brain.clarification_question(state["item_kind"], _criteria(state), reason)),
+                "clarification_rounds": rounds}
+
+    def acknowledge(state: SearchState) -> dict:
+        """The message changed nothing that a new search could use ("any" after a list): no request."""
+        objective = objective_of(state)
+        return _say(prompts.ACKNOWLEDGE.format(objective=prompts.describe_objective(
+            objective, _criteria(state), state["item_kind"], countries.name_of)))
+
+    def explain_insufficient(state: SearchState) -> dict:
+        """Nothing a search could start from, and nothing left worth asking: say so honestly (no request)."""
+        objective, criteria = objective_of(state), _criteria(state)
+        notes = search_flow.knowledge_notes(deps, criteria, objective)
+        text = prompts.INSUFFICIENT.format(kind=state["item_kind"])
+        if notes:
+            text += "\n\n" + "\n".join([prompts.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
+        return _say(text)
 
     # --- Nodes: search ----------------------------------------------------------------------------------------
     def identify_item(state: SearchState) -> dict:
-        """The LLM's own identification from the customer's description: no catalog data involved."""
-        found = deps.brain.identify(state["item_kind"], _criteria(state))
+        """Hypotheses before the lookup: our LLM's own (no catalog data involved) and our sourced reference notes on
+        the required themes. A thematic search asks the LLM for items showing the theme, not for one item."""
+        objective, criteria = objective_of(state), _criteria(state)
+        found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary())
+        found += search_flow.reference_hypotheses(criteria, objective, found)
         return {"identifications": [i.model_dump() for i in found]}
 
     def search_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """ONE catalog lookup per turn (app/agent/lookup.py). With a tool-calling model and several options, the
-        model chooses (app/tools/search_agent.py: local tools first, then one catalog tool); otherwise the best plan
-        (fast path). The other plans are kept for an explicit "one more search". The data goes to the chat's
-        short-term memory; the state only gets item ids, how they were found and our plans."""
-        return run_search(state, runtime, more=False)
+        """At most ONE catalog lookup per turn (app/services/search_flow.py): the search step decides (or a
+        documented deterministic rule); asking or stopping without a request are legitimate outcomes."""
+        return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
+                                      tools_on(runtime), more=False, objective=objective_of(state))
 
     def search_more(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The customer asked for one more search: the next plan not tried yet (one request)."""
-        return run_search(state, runtime, more=True) | {"more_search": None}
-
-    def run_search(state: SearchState, runtime: Runtime[ChatContext], more: bool) -> dict:
-        criteria = _criteria(state)
-        enabled = tools_on(runtime)
-        if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
-            return {"search_failed": True, "search_error": local_only_reply(criteria), "catalog_hits": [],
-                    "last_search": {"skipped": "catalog switched off (local-only mode)", "requests": 0}}
-        if not more and (question := ambiguous_issuer(criteria)):  # informative question, no request
-            return {"search_failed": True, "search_error": question, "catalog_hits": [],
-                    "last_search": {"skipped": "ambiguous issuer: asked first", "requests": 0}}
-        candidates = [Identification(**i) for i in state.get("identifications", [])]
-        place_from = "customer"
-        if not criteria.has_place():  # for the description search: the countries our LLM expects
-            named = " ; ".join(c.country for c in candidates)
-            places = find_places(named, criteria) if named else None
-            if places and places["countries"]:
-                criteria = criteria.with_place(places["countries"][:3], [], [], None)
-                place_from = "llm identification"
-        trace: list[dict] = []
-        last_search = {"candidates": len(candidates), "place_from": place_from if criteria.has_place() else "none",
-                       "countries": criteria.countries, "related_countries": criteria.related_countries,
-                       "regions": criteria.regions, "place_text": criteria.place_text, "era": criteria.era,
-                       "queries": trace}
-        if more:
-            plans = [lookup.Plan(**p) for p in state.get("search_plans", [])]
-            done = list(state.get("plans_done") or [])
-        else:
-            plans = lookup.plan_searches(state["item_kind"], candidates, criteria, country_codes, trace)
-            done = []
-        if "search_by_catalog_number" not in enabled:  # switched off: no number plans either
-            plans = [p for p in plans if p.method != lookup.BY_NUMBER]
-        left = [i for i in range(len(plans)) if i not in done]
-        if not left:
-            return {"search_failed": False, "catalog_hits": [], "plans_done": done,
-                    "last_search": last_search | {"requests": 0, "plans": len(plans), "no_plan_left": True}}
-        job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, criteria, plans, trace,
-                        SEARCH_LIMIT, done=[])
-        agent_run = None
-        if not more and deps.search_model is not None and len(plans) > 1:
-            context = ToolContext(user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
-                                  phase=state.get("phase") or "describe", enabled=enabled,
-                                  revision=state.get("result_revision", 0),
-                                  services={"knowledge": deps.knowledge})
-            agent_run = search_agent.run(deps.search_model, deps.registry, context, job)
-            last_search["agent"] = agent_run.to_dict() | {"tool_calls": context.calls}
-        if not job.searched:  # fast path: the best plan (or the next one for "one more search")
-            try:
-                job.run_option(left[0])
-            except ToolRefused:
-                pass
-        done = done + job.done
-        if job.error is not None:
-            return {"search_failed": True, "search_error": unavailable_reply(job.error), "plans_done": done,
-                    "search_plans": [p.to_dict() for p in job.plans],
-                    "last_search": last_search | {"error": getattr(job.error, "reason", "unavailable")}}
-        hits, plans = job.hits, job.plans
-        rejected = set(state.get("rejected_item_ids", []))
-        excluded = set(criteria.excluded_countries)
-        kept = [h for h in hits if h.item.id not in rejected
-                and countries.identify_issuer(h.item.country) not in excluded]
-        deps.memory.put(runtime.context.chat_id, [h.item for h in kept])
-        found_by: dict[str, int] = {}
-        for hit in kept:
-            found_by[hit.found_by] = found_by.get(hit.found_by, 0) + 1
-        return {"catalog_hits": [{"id": h.item.id, "found_by": h.found_by, "identification": h.identification}
-                                 for h in kept],
-                "search_plans": [p.to_dict() for p in plans], "plans_done": done, "search_error": None,
-                "last_search": last_search | {"requests": len([q for q in trace if "hits" in q]), "plans": len(plans),
-                                              "plan": done[-1] if done else None, "found_by": found_by,
-                                              "left_out": len(hits) - len(kept)}}
+        return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
+                                      tools_on(runtime), more=True, objective=objective_of(state)) | {"more_search": None}
 
     def compare_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """Local ranking by independent evidence (no LLM call, app/services/evaluation.py): the customer's criteria
-        first, our model's hypotheses only on what the customer did not state, the model's order as a tie-breaker.
-        The evidence stays with the record in short-term memory; the state gets the coarse confidence only."""
-        candidates = [Identification(**i) for i in state.get("identifications", [])]
-        criteria, chat_id = _criteria(state), runtime.context.chat_id
-        entries, links, found = [], {}, {}
-        for position, hit in enumerate(state.get("catalog_hits", [])):
-            item = deps.memory.get(chat_id, hit["id"])
-            if item is None:
-                continue
-            index = hit["identification"]
-            pool = [candidates[index]] if index is not None and index < len(candidates) else candidates
-            [comparison] = deps.comparator.compare(pool, [item]) if pool else [None]
-            linked = None
-            if comparison is not None and comparison.identification is not None:
-                linked = index if index is not None else comparison.identification
-            links[item.id], found[item.id] = linked, hit["found_by"]
-            prior = linked if linked is not None else len(candidates) + position
-            entries.append((item, linked, prior))
-        ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"])
-        items = {item.id: item for item, _, _ in entries}
+        """Local ranking by independent evidence and the presentation policy (no LLM call)."""
+        return search_flow.rank_and_present(deps, state, runtime.context.chat_id, objective_of(state))
+
+    def show_considered(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """"Show the others": the records of the last page that were ranked but not shown (no new request)."""
+        considered = [c for c in state.get("considered") or [] if deps.memory.get(runtime.context.chat_id, c["id"])]
         revision = state.get("result_revision", 0) + 1
         refs = []
-        for number, r in enumerate(ranked[:SEARCH_LIMIT], 1):
-            item = items[r.item_id]
-            deps.memory.put(chat_id, [item.model_copy(update={"match": evaluation.match_info(r)})])
+        for number, c in enumerate(considered[:MAX_RESULTS_SHOWN], 1):
+            item = deps.memory.get(runtime.context.chat_id, c["id"])
             numista_id = item.catalog_ids.numista or item.id
-            linked = links[item.id]
-            refs.append(ResultRef(
-                id=item.id, number=number, kind=item.kind, numista_id=numista_id,
-                url=numista_url(numista_id, item.kind),
-                identification=candidates[linked] if linked is not None else None,
-                found_by=found[item.id], confidence=r.confidence, revision=revision))
-        return {"results": [r.model_dump() for r in refs], "results_saved": False, "overview": False,
-                "search_outcome": outcome, "result_revision": revision}
+            refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
+                                  url=numista_url(numista_id, item.kind), found_by=c.get("found_by", ""),
+                                  confidence="weak", verification="unverified",
+                                  theme_status="unverified" if objective_of(state).required_themes() else "",
+                                  revision=revision))
+        if not refs:
+            return _say(prompts.NOTHING_ELSE_ON_PAGE)
+        message = render.results_message(refs, state["item_kind"], intro=prompts.CONSIDERED_INTRO,
+                                         footer=prompts.CONSIDERED_FOOTER, revision=revision,
+                                         mine_label=prompts.SAVE_LABEL)
+        save_results(state, runtime, refs, visible=False)
+        return {"messages": [message], "results": [r.model_dump() for r in refs], "result_revision": revision,
+                "published_revision": revision, "considered": considered[MAX_RESULTS_SHOWN:], "phase": "results",
+                "overview": False, "results_saved": True}
 
     def name_items(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """Every shown item gets a name of our own (saved in Found instead of Numista's title): an item the LLM
@@ -460,8 +390,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         has that list already; a search asks our LLM for it only if some shown item has no name (no catalog data
         goes to the LLM: only the customer's criteria)."""
         refs = [ResultRef(**r) for r in state.get("results", [])]
-        shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
-        unnamed = [ref for ref in shown if ref.identification is None]
+        shown_refs = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
+        unnamed = [ref for ref in shown_refs if ref.identification is None]
         if not unnamed:
             return {"naming": {"unnamed": 0}}
         plan = state.get("overview_plan") if state.get("overview") else None
@@ -511,9 +441,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         info = CurrencyOverview(**plan["info"]) if plan["info"] else None
         year_from, year_to = plan["years"]
         trace: list[dict] = []
-        last_search = {"overview": plan["info"], "countries": plan["codes"], "years": plan["years"], "queries": trace}
+        last_search = {"mode": "currency_overview", "overview": plan["info"], "countries": plan["codes"],
+                       "years": plan["years"], "queries": trace}
         if "browse_currency" not in tools_on(runtime):  # switched off (or local-only mode): no catalog request
-            return {"search_failed": True, "search_error": local_only_reply(criteria),
+            return {"search_failed": True,
+                    "search_error": search_flow.local_only_reply(deps, criteria, objective_of(state)),
                     "last_search": last_search | {"skipped": "catalog switched off", "requests": 0}}
         try:
             items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
@@ -524,7 +456,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                  *([criteria.currency] if criteria.currency else [])]
         rejected = set(state.get("rejected_item_ids", []))
         kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
-        last_search |= {"requests": len([q for q in trace if "hits" in q]), "found": len(items), "kept": len(kept)}
+        coverage = next((q.get("coverage") for q in trace if "hits" in q), "unknown")
+        last_search |= {"requests": len([q for q in trace if "hits" in q]), "found": len(items), "kept": len(kept),
+                        "page_coverage": coverage}
         if not kept:
             return {"search_failed": False, "last_search": last_search, "catalog_hits": []}
         deps.memory.put(runtime.context.chat_id, kept)
@@ -537,31 +471,29 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                   revision=revision))
         return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
                 "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True,
-                "result_revision": revision}
+                "result_revision": revision, "considered": []}
 
     def report_no_overview(state: SearchState) -> dict:
         return _say(prompts.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
 
     def present_overview(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """The overview's list: every value (not limited to MAX_RESULTS_SHOWN), all of it in Found: the customer
-        asked about the collection, so no "This is mine" buttons (saying so in the chat still narrows Found)."""
+        """The overview's list (the customer asked about the collection): every item of the page, saved in Found,
+        with honest coverage: one catalog page is never called the whole collection."""
         plan, kind, chat_id = state["overview_plan"], state["item_kind"], runtime.context.chat_id
         refs = [ResultRef(**r) for r in state["results"]]
-        deps.store.add(chat_id, runtime.context.user_id, kind, refs)  # the whole collection goes to Found
+        deps.store.add(chat_id, runtime.context.user_id, kind, refs)
         info = CurrencyOverview(**plan["info"]) if plan["info"] else None
         year_from, year_to = plan["years"]
         intro = prompts.OVERVIEW_INTRO.format(
             kinds=f"{kind.capitalize()}s",
             currency=(info.currency if info else _criteria(state).currency) or "currency",
             country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to))
-        footer = prompts.OVERVIEW_FOOTER.format(kinds_lower=f"{kind}s")
-        # Honest coverage: one page. "More" only when the catalog's own total says so; otherwise unknown.
-        coverage = next((q.get("coverage") for q in state.get("last_search", {}).get("queries", []) if "hits" in q),
-                        "unknown")
-        if coverage == "partial":
-            footer += " " + prompts.OVERVIEW_PARTIAL
-        elif coverage == "unknown" and state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE:
-            footer += " " + prompts.OVERVIEW_ONE_PAGE
+        coverage = state.get("last_search", {}).get("page_coverage", "unknown")
+        full_page = state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE
+        if coverage == "partial" or (coverage == "unknown" and full_page):
+            footer = prompts.OVERVIEW_FOOTER_PAGE.format(count=len(refs), kinds_lower=f"{kind}s")
+        else:
+            footer = prompts.OVERVIEW_FOOTER.format(count=len(refs), kinds_lower=f"{kind}s")
         message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
                                          revision=state.get("result_revision", 0))
         return {"messages": [message], "phase": "results", "published_revision": state.get("result_revision", 0),
@@ -570,32 +502,57 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def report_search_error(state: SearchState) -> dict:
         return _say(state.get("search_error") or prompts.SEARCH_FAILED)
 
+    def report_without_catalog(state: SearchState) -> dict:
+        """The search step (or a rule) decided that a catalog request would not help now: say why, with our sourced
+        notes when we have some. No request was sent."""
+        objective, criteria = objective_of(state), _criteria(state)
+        reason = (state.get("search_decision") or {}).get("reason") or (state.get("search_decision") or {}).get("code")
+        notes = search_flow.knowledge_notes(deps, criteria, objective)
+        text = prompts.without_catalog(reason, objective, state["item_kind"])
+        if notes:
+            text += "\n\n" + "\n".join([prompts.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
+        if reason in ("no_plan_left", "equivalent_search_done"):
+            text = prompts.NO_MORE_SEARCHES.format(kind=state["item_kind"])
+        return _say(text)
+
     def report_no_results(state: SearchState) -> dict:
         if state.get("last_search", {}).get("no_plan_left"):
             return _say(prompts.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
         text = prompts.NO_RESULTS.format(kind=state["item_kind"])
-        if more_plans(state):
+        if plans_left(state):
             text += "\n\n" + prompts.MORE_SEARCH_OFFER
         return {**_say(text), "phase": "describe" if state.get("phase") not in AFTER_RESULTS else state["phase"]}
 
+    def report_unconfirmed(state: SearchState) -> dict:
+        """The lookup returned records, but none could be linked to the description or a hypothesis: not presented
+        as matches (they stay available: "show the others", no new request)."""
+        objective = objective_of(state)
+        count = len(state.get("considered") or [])
+        text = prompts.UNCONFIRMED.format(count=count, kind=state["item_kind"],
+                                          what=prompts.describe_objective(objective, _criteria(state),
+                                                                          state["item_kind"], countries.name_of))
+        if plans_left(state):
+            text += "\n\n" + prompts.MORE_SEARCH_OFFER
+        return {**_say(text), "phase": "results" if state.get("published_revision") else "describe"}
+
     def present_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """The list: every item with its details folded ("More details", fetched when opened). The whole list is
-        the answer and goes to Found; "This is mine" (a button or a message) narrows Found to that item."""
+        """The list with honest statuses. Identification: saved in Found as the chat's outcome ("This is mine"
+        narrows it). Thematic search: a bounded list of candidates, saved only when the customer saves one."""
+        objective = objective_of(state)
         refs = list(shown(state).values())
-        save_results(state, runtime, refs)
-        footer = prompts.RESULTS_FOOTER
-        if state.get("search_outcome") == "weak":
-            footer = prompts.RESULTS_WEAK + "\n\n" + footer
-        if more_plans(state):
-            footer += "\n\n" + prompts.MORE_SEARCH_OFFER
-        message = render.results_message(refs, state["item_kind"], footer=footer,
-                                         revision=state.get("result_revision", 0), more_search=more_plans(state))
+        thematic = objective.mode == SearchMode.THEMATIC_SEARCH
+        save_results(state, runtime, refs, visible=not thematic)
+        text = prompts.results_texts(refs, state, objective, countries.name_of,
+                                     search_flow.unchecked_hypotheses(state), plans_left(state))
+        message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
+                                         revision=state.get("result_revision", 0), more_search=plans_left(state),
+                                         mine_label=prompts.SAVE_LABEL if thematic else None)
         return {"messages": [message], "phase": "results", "selected_item_ids": [], "results_saved": True,
                 "published_revision": state.get("result_revision", 0)}
 
     def mark_mine(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """"This is mine": a button (program logic, no LLM) or a message ("number 3 is mine"). Found keeps only
-        those items of the list; the list stays, the conversation goes on."""
+        """"This is mine" (identification) or "Save" (thematic): a button (program logic, no LLM) or a message.
+        Identification: Found keeps only those items. Thematic: each saved item is added to Found."""
         listed = shown(state)
         numbers = [state["mine_number"]] if state.get("mine_number") else _analysis(state).selected_numbers
         if len(listed) == 1 and not numbers:
@@ -603,10 +560,15 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         mine = [listed[n] for n in dict.fromkeys(numbers) if n in listed]
         if not mine:
             return {**_say(prompts.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
-        deps.store.choose(runtime.context.chat_id, [ref.id for ref in mine])
+        thematic = objective_of(state).mode == SearchMode.THEMATIC_SEARCH
+        chosen = [ref.id for ref in mine]
+        if thematic:
+            chosen = list(dict.fromkeys([*state.get("selected_item_ids", []), *chosen]))
+        deps.store.choose(runtime.context.chat_id, chosen)
         names = ", ".join(render.own_name(ref) for ref in mine)
-        return {**_say(prompts.MINE_SAVED.format(names=names, kind=state["item_kind"])), "mine_number": None,
-                "selected_item_ids": [ref.id for ref in mine]}
+        reply = prompts.SAVED_TO_FOUND if thematic else prompts.MINE_SAVED
+        return {**_say(reply.format(names=names, kind=state["item_kind"])), "mine_number": None,
+                "selected_item_ids": chosen}
 
     def answer_question(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The question-answering agent gets only our own data: numbers, N# and our LLM identification (on demand,
@@ -620,8 +582,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             numbers=tuple(screen),
             selected_numbers=tuple(n for n, r in screen.items() if r.id in selected),
             facts={n: {"numista_id": r.numista_id, "found_by": r.found_by, "confidence": r.confidence,
+                       "verification": r.verification, "theme_status": r.theme_status,
                        "our_identification": r.identification.model_dump(exclude_none=True) if r.identification
-                       else None, "provenance": "our model's hypothesis, not verified by the catalog"}
+                       else None, "provenance": "our sourced reference notes" if r.identification and
+                       r.identification.source == "reference" else "our model's hypothesis, not verified by the "
+                                                                   "catalog"}
                    for n, r in screen.items()},
             focus_numbers=focus,
             question=state.get("pending_question"),
@@ -638,24 +603,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def finish(state: SearchState) -> dict:
         return _say(prompts.FINISH)
 
-    def more_plans(state: SearchState) -> bool:
-        return plans_left(state)
-
     def tools_on(runtime: Runtime[ChatContext]) -> frozenset[str]:
         """The customer's tool switches (from the server, per run); None in the context: the defaults."""
         chosen = runtime.context.tools
         return chosen if chosen is not None else deps.registry.enabled({}, {})
-
-    def local_only_reply(criteria: SearchCriteria) -> str:
-        words = " ".join(v for v in (criteria.place_text, criteria.currency, criteria.denomination,
-                                     *criteria.other) if v)
-        notes = deps.knowledge(words, criteria.year_from, criteria.year_to, 2) if words.strip() else []
-        notes = [n for n in notes if n.get("kind") != "country" or len(notes) == 1]
-        if not notes:
-            return f"{prompts.LOCAL_ONLY} {prompts.LOCAL_ONLY_NOTHING}"
-        lines = [f"- **{n['title']}**: {n['text']} (Source: {n['sources'][0]['title']})" if n.get("sources")
-                 else f"- **{n['title']}**: {n['text']}" for n in notes]
-        return "\n".join([prompts.LOCAL_ONLY, "", prompts.LOCAL_ONLY_NOTES, *lines, "", prompts.LOCAL_ONLY_NOTHING])
 
     # --- Routing ---------------------------------------------------------------------------------------------
     def route_start(state: SearchState) -> str:
@@ -686,42 +637,52 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "reply_off_topic"
         if phase in ("describe", "choose_period"):  # choose_period: the years typed instead of a click
             return "merge_criteria"
+        if analysis.intent == "request_more_results":  # the rest of the page first (free), else one more search
+            return "show_considered" if state.get("considered") else (
+                "search_more" if plans_left(state) else "merge_criteria")
         fixed = {"new_search": "suggest_new_chat", "finish": "finish", "reject": "reject_results",
-                 "describe": "merge_criteria", "overview": "merge_criteria"}  # more details after a result: search again
+                 "compare": "answer_question"}
         if analysis.intent in fixed:
             return fixed[analysis.intent]
+        if analysis.intent in ("describe", "overview", "refine", "correct", "relax_constraint", "change_search_mode"):
+            return "merge_criteria"  # more details after a result: the objective decides what follows
         # After a list: "this one is mine", or a question about the items (also "tell me more about number 3").
         return "mark_mine" if analysis.intent == "select" else "answer_question"
 
     def route_after_reject(state: SearchState) -> str:
         return "merge_criteria" if _analysis(state).criteria_update else "ask_more_details"
 
-    def route_after_merge(state: SearchState) -> str:
-        criteria = _criteria(state)
-        if state.get("analysis") and _analysis(state).intent == "overview":  # a currency in general: no period question
-            return "name_currency"
-        if not state.get("period_asked") and not criteria.has_period() \
-                and state.get("phase") not in AFTER_RESULTS:
-            return "ask_period"
-        return route_to_search(state)
+    def route_on_decision(state: SearchState) -> str:
+        decision = decision_of(state)
+        if decision.action == "ask_period" and _criteria(state).era == "old":
+            return "ask_years"
+        return {"ask": "ask_clarification", "ask_period": "ask_period", "overview": "name_currency",
+                "acknowledge": "acknowledge", "insufficient": "explain_insufficient"}.get(decision.action,
+                                                                                         "identify_item")
 
     def route_after_period(state: SearchState) -> str:
-        return "ask_years" if _criteria(state).era == "old" else route_to_search(state)
-
-    def route_to_search(state: SearchState) -> str:
-        enough = _criteria(state).specificity() >= MIN_SPECIFICITY_TO_SEARCH
-        out_of_rounds = state.get("clarification_rounds", 0) >= MAX_CLARIFICATION_ROUNDS
-        return "identify_item" if enough or out_of_rounds else "ask_clarification"
+        if _criteria(state).era == "old" and not (_criteria(state).year_from or _criteria(state).year_to):
+            return "ask_years"
+        return route_on_decision(state)
 
     def route_after_search(state: SearchState) -> str:
+        decision = state.get("search_decision") or {}
         if state.get("search_failed"):
             return "report_search_error"
+        if decision.get("outcome") == "clarify" and state.get("agent_question"):
+            return "ask_clarification"
+        if decision.get("outcome") == "finished":
+            return "report_without_catalog"
         return "compare_results" if state.get("catalog_hits") else "report_no_results"
 
     def route_after_compare(state: SearchState) -> str:
-        """Too many to show: more details first (no names or pictures searched for a list nobody sees)."""
+        """Nothing linked: say so (not a list of the country). Too many to show: more details first."""
+        if not state["results"]:
+            return "report_unconfirmed"
         count = len(state["results"])
-        if count > MAX_RESULTS_SHOWN and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS:
+        identification = objective_of(state).mode != SearchMode.THEMATIC_SEARCH
+        if identification and count > MAX_RESULTS_SHOWN \
+                and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS:
             return "ask_clarification"
         return "name_items"
 
@@ -739,8 +700,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     # --- Graph -----------------------------------------------------------------------------------------------
     graph = StateGraph(SearchState, context_schema=ChatContext)
     replies = (ask_item_kind, ask_method, ask_description, ask_period, ask_years, reply_not_english,
-               reply_off_topic, ask_clarification,
-               ask_more_details, report_search_error, report_no_results, present_results, mark_mine,
+               reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
+               ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
+               present_results, mark_mine, show_considered,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
     steps = (set_item_kind, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results,
              identify_item, search_catalog, search_more, compare_results, name_items, find_pictures, name_currency,
@@ -749,7 +711,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         graph.add_node(node.__name__, node)
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
-                      "mark_mine", "answer_question", "suggest_new_chat", "finish"]
+                      "mark_mine", "answer_question", "suggest_new_chat", "finish", "show_considered", "search_more"]
+    decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
+               "identify_item"]
     graph.add_conditional_edges(
         START, route_start,
         ["ask_item_kind", "set_item_kind", "set_method", "set_period", "mark_mine", "search_more", "analyze_input",
@@ -759,14 +723,15 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
     graph.add_conditional_edges("reject_results", route_after_reject, ["merge_criteria", "ask_more_details"])
-    graph.add_conditional_edges("merge_criteria", route_after_merge, ["ask_period", "name_currency", "identify_item",
-                                                                      "ask_clarification"])
-    graph.add_conditional_edges("set_period", route_after_period, ["ask_years", "identify_item", "ask_clarification"])
+    graph.add_conditional_edges("merge_criteria", route_on_decision, decided)
+    graph.add_conditional_edges("set_period", route_after_period, decided)
     graph.add_edge("identify_item", "search_catalog")
     for search_node in ("search_catalog", "search_more"):
         graph.add_conditional_edges(search_node, route_after_search,
-                                    ["report_search_error", "report_no_results", "compare_results"])
-    graph.add_conditional_edges("compare_results", route_after_compare, ["ask_clarification", "name_items"])
+                                    ["report_search_error", "report_no_results", "compare_results",
+                                     "ask_clarification", "report_without_catalog"])
+    graph.add_conditional_edges("compare_results", route_after_compare,
+                                ["ask_clarification", "name_items", "report_unconfirmed"])
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
     graph.add_conditional_edges(
         "name_items", lambda state: route_after_pictures(state) if deps.lazy_pictures else "find_pictures",
