@@ -83,7 +83,22 @@ Turn intents: describe, refine, correct, relax_constraint, change_search_mode, s
 request_more_results, finish, off_topic (and `overview`, read only for older chats). The mode changes only when
 the customer states a different goal (the analyzer's proposal backed by the words, or "forget the cows, show all
 denominations"); a **short reply** ("any", "all", "I don't know", "nothing specific") answers the question asked
-last, is read locally (`app/domain/replies.py`) and never changes the mode or drops a theme.
+last and never changes the mode or drops a theme.
+
+**One structured reading per message.** The analyzer (one LLM call) gets the message, the recent history, what we
+know so far (the objective and the criteria, our own data) and the fields our last question asked about, and returns
+a typed `InputAnalysis`: new or corrected values, `place` (the issuer only), `bought_in`, `not_place`,
+`unknown_fields`, `unrestricted_fields`, `removed_features`, `excluded_features`, `answers_last_question`, the period
+as years or an era, and the proposed mode. It reports only what the message changes: anything it leaves out stays.
+Local code (`merge_criteria`, `dialogue.apply_turn`) validates and applies it:
+- countries come from the local country finder on the analyzer's `place` (a misspelling corrected locally); when the
+  reading names no place, no purchase place and no exclusion, the finder also reads the customer's own words;
+- years are checked (impossible years dropped, a reversed range turned round); a new period replaces the old one;
+- safeguards: the commonest bare replies ("any", "I don't know", exact whole message) answer the last question even
+  when the analyzer misreads them, and a short answer (at most four words) never removes a theme, never relaxes a
+  field we did not ask about that has a value, and never switches the mode.
+There is no other reading of the customer's words: the former regex readers of short replies, place context and
+periods were removed, because they competed with the analyzer and needed special cases.
 
 Each field (country, denomination, period, theme, colors, currency, catalog number, material) has a status:
 unspecified, unknown, unrestricted ("any"), required, preferred, excluded or uncertain ("probably Russian"). A new
@@ -134,6 +149,23 @@ The comparator links records to hypotheses but drops nothing: every record of th
 
 Country + period alone never make a result strong while the defining visual feature is unverified.
 Model-proposed Pick / KM numbers stay hypotheses until the catalog confirms them.
+
+**Face values: amount and unit** (`app/domain/denomination.py`). Equal amounts are not the same face value: 50
+kapeek are not 50 rubles. A hypothesis carries its unit (`Identification.unit`) and the model may suggest spellings
+(`unit_aliases`); a catalog record's unit comes from its face value text, or its title when the summary has a bare
+number. A small table of common units and their spellings decides when both units are in it (a model alias never
+overrides it: kopek vs ruble, cent vs dollar, pfennig vs mark, paisa vs rupee are incompatible). Units outside the
+table match only by close spelling ("kapeek" / "kapeyek"); a missing or unknown unit is missing evidence, never a
+contradiction. The comparator (linking) and the ranking use the same rule (`compare_denominations` / `same_unit`), so
+a record the comparator rejects is never ranked as a match of that hypothesis.
+
+**More details re-evaluates the record** (`search_flow.recheck`). Opening an item's details fetches its full record
+(one request, the first time) and ranks it again with the same ranking: the customer's criteria and themes, the
+hypothesis it was linked to. The transient match in short-term memory is updated; the list, its numbers and its
+revision stay as published; no search, no model call. The customer gets a short note in our words when it matters:
+the full description shows the theme; it does not mention it (not proof of absence); or something contradicts (the
+face value, the unit our AI expected, a ruled-out country or design). A summary-only record says that the design is
+not checked.
 
 The presentation policy then sorts the page:
 - **Presented**: linked to a hypothesis, supported by a value, number, side or theme match, or the customer's own
@@ -210,8 +242,9 @@ The customer may describe one side, both, name the side correctly or wrongly, or
 
 ## Countries: local first (`app/agent/countries.py`)
 
-The country is found by local code: the tool `find_country` runs on the customer's own words before any LLM
-reading is used.
+Countries are resolved by local code: the analyzer gives the place in the customer's words (`place`, and separately
+`bought_in` and `not_place`), and the tool `find_country` turns it into country codes; the customer's own words are
+read by the finder too when the analyzer names no place.
 
 - **Coverage:** about 280 entries.
   - existing countries
@@ -272,10 +305,10 @@ How that is enforced:
   (checkpoint blobs included), the Found list and everything sent to the LLM do not contain them. A real run checked
   all 63 steps of the LangSmith traces of one chat: no Numista text.
 
-## Period: read locally, or asked (`app/agent/periods.py`)
+## Period: read by the analyzer, checked locally, or asked (`app/agent/periods.py`)
 
-Customers often know no exact year. The period is read from their words by local code first; the analyzer's reading
-(`year_from`, `year_to`, `era`) is only used when nothing matches:
+Customers often know no exact year. The analyzer reads their words into `year_from`, `year_to` and `era` (as the
+prompt shows it, below); local code validates the years and turns an era into years to search:
 
 | Customer says | Search period |
 |---|---|
@@ -289,8 +322,7 @@ Customers often know no exact year. The period is read from their words by local
 | "old" | era old: more than 30 years ago |
 | "I don't know the year" | era unknown: no period |
 
-A bare number without "from", "year" and similar is left to the analyzer: in "1000 rubles 1961", the 1000 is a face
-value. The period is not a mandatory question: `ask_period` (buttons **Modern (still in use)**, **Old** and **I don't
+In "1000 rubles 1961" the 1000 is a face value, not a year (the analyzer's prompt says so). The period is not a mandatory question: `ask_period` (buttons **Modern (still in use)**, **Old** and **I don't
 know**; or typed years) is asked only when the dialogue policy finds it the most informative open field of an
 identification, and never in a thematic search or an overview. **Old** asks for approximate years next.
 
@@ -481,6 +513,7 @@ the question is about, and a kept question.
 | buttons, text in another script, fixed replies | none |
 | any other message | 1 (analyzer) |
 | search | +1 (identification), +1 to 4 (search step, only when there are several ways to search), +1 (notes list) only if a shown item has no name; Numista: at most 1 search request per turn, details and figures on their own buttons |
+| **More details** | none (the record is re-ranked by local code) |
 | clarifying question / "what else do you remember?" | +1 |
 | question about the item(s) | +1 to 5 (agent) |
 

@@ -47,7 +47,8 @@ Customers choose from configured models only. Roles fall back when a capability 
 
 **D11. The search objective is separate from the turn intent.**
 A persistent objective (mode, per-field statuses, themes, questions asked) is updated by deterministic rules
-(`app/services/dialogue.py`). The model proposes a mode; short replies are read locally.
+(`app/services/dialogue.py`). The model proposes a mode and reads what a reply means; a small exact-phrase
+safeguard and a short-reply rule keep bare answers from changing the objective.
 *Why:* in a real chat, a bare "any" was taken as "show the whole currency". The list flooded Found and lost the
 customer's theme (the cow). Short answers belong to the question asked.
 
@@ -69,6 +70,27 @@ saves an item.
 *Why:* two records once got the same identity, and a country page was presented as "matches".
 
 **D15. Diagnostics are allowlisted and redacted.**
-Developer exports list fields explicitly and use a pseudonym. Logs, tracebacks and traces pass one redaction
-module.
+Developer exports list fields explicitly (nested diagnostics too) and use a pseudonym. Logs, tracebacks and traces
+pass one redaction module; key names are normalised (refreshToken, numista_api_key), counts stay. Redaction knows
+formats and field names: it cannot promise to find an arbitrary unknown secret in free text.
 *Why:* exports and traces are shared for debugging. They must not carry credentials or account identities.
+
+**D16. The LLM reads, local code decides.**
+One structured analysis per message reads the customer's words (place vs purchase place vs exclusion, periods, short
+answers, removed or excluded themes). Local code validates and applies it: countries, years, units, ranking,
+deduplication, quota, privacy, tool switches, loop prevention. The regex readers of short replies, place context and
+periods (about 230 lines) were removed.
+*Why:* each regex rule needed special cases and competed with the analyzer; the analyzer already had the fields.
+
+**D17. Candidate generation stays one bounded step before the search step.**
+`identify_item` makes one model call for hypotheses (plus our sourced reference notes); the search step chooses
+among plans built from them, or asks, or stops. Folding candidate generation into the search step would mix a free
+model answer into a tool loop and make the request budget harder to bound; a separate tool would add a call.
+*Why:* one call, an explicit input for the search step, and the fast paths (the customer's catalogue number, one
+plan for the customer's country) skip the search model entirely.
+
+**D18. Switches apply to direct calls too.**
+The customer's tool switches gate our knowledge wherever it is used: reference hypotheses and theme notes need
+`search_theme_knowledge`, issuer notes and the "which issuer?" question need `search_issuer_knowledge`, not only the
+search step's tool calls. Internal operations (the country finder, ranking, unit comparison) are not tools and cannot
+be switched off.
