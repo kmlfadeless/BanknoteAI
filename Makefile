@@ -1,7 +1,8 @@
 -include .env
 APP_PORT ?= 5000
 
-.PHONY: help start stop restart logs build test test-integration test-llm test-image knowledge
+.PHONY: help start stop restart logs build test test-integration test-llm llm-budget llm-budget-reset test-image \
+	knowledge
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
 help:
@@ -18,7 +19,9 @@ help:
 	$(info - test-image        Build the test image (banknoteai-test))
 	$(info - test              Offline unit tests: no .env, no internet)
 	$(info - test-integration  Offline integration tests: graph, chat service, web app, throwaway database)
-	$(info - test-llm          Live model tests through OpenRouter: explicit only, at most 50 requests in all)
+	$(info - test-llm          Live model tests through OpenRouter: explicit only, within the daily and per-run limits)
+	$(info - llm-budget        Live test budget: today's usage, remaining, limits, lifetime tokens and cost)
+	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
 	$(info )
 	$(info Data)
 	$(info - knowledge         Validate the reference data and build the retrieval index, offline)
@@ -52,9 +55,25 @@ test:
 test-integration:
 	sh scripts/test-offline.sh -m integration
 
-# Live model tests through OpenRouter: only when invoked, at most 50 real requests over all runs (never in CI).
+# Live model tests through OpenRouter: only when invoked, within LIVE_LLM_DAILY_LIMIT and LIVE_LLM_RUN_LIMIT (never
+# in CI). Exit code 10: the budget stopped the run and nothing failed functionally.
 test-llm:
 	sh scripts/test-live.sh
+
+# The live test budget (tests/live/budget.py), offline in the test image: no key, no network. The limits come from
+# .env (included above). A reset renews today's allowance only on CONFIRM=yes and is recorded.
+LIVE_BUDGET_RUN = docker run --rm --network none -v "$(CURDIR):/app" -w /app -e BANKNOTEAI_NO_DOTENV=1 \
+	-e LIVE_LLM_DAILY_LIMIT=$(LIVE_LLM_DAILY_LIMIT) -e LIVE_LLM_RUN_LIMIT=$(LIVE_LLM_RUN_LIMIT) banknoteai-test \
+	python -m tests.live.budget
+
+# Git Bash would rewrite the container paths ("/app") into Windows paths; no effect elsewhere.
+llm-budget llm-budget-reset: export MSYS_NO_PATHCONV := 1
+
+llm-budget:
+	$(LIVE_BUDGET_RUN) show
+
+llm-budget-reset:
+	$(LIVE_BUDGET_RUN) reset --confirm "$(CONFIRM)"
 
 # Validate the reference data (app/knowledge/data) and build the retrieval index, offline (no .env, no network).
 knowledge:
