@@ -21,6 +21,12 @@ def create_app(config_class: type = Config) -> Flask:
     app.register_blueprint(auth_bp)
     app.register_blueprint(chat_bp)
 
+    # Logs, exception tracebacks and LangSmith traces are redacted (app/services/redaction.py): before any request.
+    from app.services import redaction
+
+    redaction.install_logging(("", "gunicorn.error", "gunicorn.access", "werkzeug", app.logger.name))
+    redaction.install_tracing()
+
     # The chat (LangGraph agent) needs an AI model key; without one the chat pages say it is not configured.
     if app.config["OPENROUTER_API_KEY"]:
         from app.agent.service import create_chat_service

@@ -13,3 +13,6 @@ docker-compose.yml
 Makefile
 .github
 *.md
+
+# Developer chat-log exports (diagnostic input only: never in the image)
+chat-*.json

@@ -27,3 +27,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Developer chat-log exports (diagnostic input only: never committed)
+chat-*.json

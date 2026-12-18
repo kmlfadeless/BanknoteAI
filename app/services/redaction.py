@@ -1,0 +1,124 @@
+"""Central redaction of secrets and personal identifiers in everything we write down for diagnosis: developer JSON
+exports, application and gunicorn logs (also exception tracebacks), LangSmith traces, and the tool inputs and
+outputs recorded for diagnostics.
+
+What is removed: API keys and provider credentials, OAuth access / refresh / ID tokens, authorization codes and
+state parameters, Authorization headers and cookies, session identifiers, database connection strings and
+passwords, the values of secret environment variables, e-mail addresses. Token COUNTS (tokens_in, tokens_out),
+model names, costs and durations are diagnostics, not credentials, and stay.
+
+Redaction is a safety net under the main rule, which is to export explicit allowlisted fields only (see
+app/agent/devlog.py) and never whole internal objects.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from typing import Any
+
+MASK = "[REDACTED]"
+EMAIL_MASK = "[email]"
+
+# Recognisable credentials in free text (also when a customer pastes one into the chat).
+_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + MASK),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), MASK),                      # OpenRouter / OpenAI style keys
+    (re.compile(r"\blsv2_[A-Za-z0-9_]{16,}"), MASK),                     # LangSmith keys
+    (re.compile(r"\bya29\.[A-Za-z0-9._-]{10,}"), MASK),                  # Google OAuth access tokens
+    (re.compile(r"\b1//[A-Za-z0-9._-]{10,}"), MASK),                     # Google OAuth refresh tokens
+    (re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{10,}"), MASK),                  # Google OAuth client secrets
+    (re.compile(r"\b4/0[A-Za-z0-9._-]{10,}"), MASK),                     # Google OAuth authorization codes
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), MASK),  # JWT (ID tokens)
+    (re.compile(r"\b(postgres(?:ql)?|mysql|redis|rediss|amqp|mongodb(?:\+srv)?)(\+\w+)?://[^\s'\"<>]+"),
+     r"\1://" + MASK),
+    # Query parameters (OAuth callbacks: ?code=...&state=...).
+    (re.compile(r"(?i)([?&;](?:code|state|token|access_token|refresh_token|id_token|key|api_key|apikey|"
+                r"client_secret|password|session|sid|auth)=)[^&\s\"'#]+"), r"\1" + MASK),
+    # name=value / "name": "value" / name: value
+    (re.compile(r"(?i)\b((?:x-)?api[_-]?key|secret|client_secret|password|passwd|pwd|access_token|refresh_token|"
+                r"id_token|session(?:_?id)?|cookie|set-cookie|authorization)(\"?\s*[:=]\s*\"?)[^\s\"',;&]{4,}"),
+     r"\1\2" + MASK),
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), EMAIL_MASK),
+]
+
+# Dictionary keys whose values are never exported, whatever they look like.
+SENSITIVE_KEYS = frozenset({
+    "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api_key", "apikey", "password",
+    "passwd", "secret", "client_secret", "access_token", "refresh_token", "id_token", "session", "session_id",
+    "sessionid", "database_url", "dsn", "headers", "oauth_state", "user_id", "email", "google_id", "sub",
+    "picture", "given_name", "family_name",
+})
+_SECRET_ENV = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD|PASSWD|DATABASE_URL|DSN|CREDENTIAL)", re.I)
+
+
+def _env_secrets() -> list[str]:
+    """The values of secret environment variables (read when redacting: no copy is kept)."""
+    values = [v for k, v in os.environ.items() if _SECRET_ENV.search(k) and v and len(v) >= 8]
+    return sorted(set(values), key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    if not text:
+        return text
+    for value in _env_secrets():
+        if value in text:
+            text = text.replace(value, MASK)
+    for pattern, replacement in _PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def redact_obj(value: Any, _depth: int = 0) -> Any:
+    """A copy with every string redacted and sensitive keys masked (dicts, lists, tuples; other values kept)."""
+    if _depth > 40:
+        return MASK
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: (MASK if isinstance(k, str) and k.lower() in SENSITIVE_KEYS and v not in (None, "", [], {})
+                    else redact_obj(v, _depth + 1)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(redact_obj(v, _depth + 1) for v in value)
+    return value
+
+
+# --- Logging --------------------------------------------------------------------------------------------------------
+class RedactingFormatter(logging.Formatter):
+    """Wraps a handler's formatter: the final line (message, arguments, traceback) is redacted."""
+
+    def __init__(self, inner: logging.Formatter | None) -> None:
+        super().__init__()
+        self.inner = inner or logging.Formatter()
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(self.inner.format(record))
+
+
+def _wrap(handler: logging.Handler) -> None:
+    if not isinstance(handler.formatter, RedactingFormatter):
+        handler.setFormatter(RedactingFormatter(handler.formatter))
+
+
+def install_logging(logger_names: tuple[str, ...] = ("", "gunicorn.error", "gunicorn.access", "werkzeug")) -> None:
+    """Every handler of these loggers (and the app's) writes redacted lines only. Idempotent."""
+    for name in logger_names:
+        for handler in logging.getLogger(name).handlers:
+            _wrap(handler)
+
+
+# Gunicorn access log without the query string (OAuth callbacks carry code and state) and without the referrer.
+GUNICORN_ACCESS_FORMAT = '%(h)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s %(M)sms'
+
+
+# --- LangSmith ------------------------------------------------------------------------------------------------------
+def install_tracing() -> bool:
+    """When LangSmith tracing is on: the shared client redacts every traced input, output and metadata before
+    sending. Must run before the first traced call (app start). Returns whether tracing is on."""
+    if os.environ.get("LANGSMITH_TRACING", os.environ.get("LANGCHAIN_TRACING_V2", "")).lower() != "true":
+        return False
+    from langsmith import run_trees
+
+    run_trees.get_cached_client(hide_inputs=redact_obj, hide_outputs=redact_obj, hide_metadata=redact_obj)
+    return True
