@@ -41,23 +41,56 @@ transcripts are saved. Numbers are per-scenario deltas from the existing request
 reported USD subtotal with a missing-price count, or null when wholly unavailable. The retry count
 observes the application's shorter identification retry. Transport retries remain off.
 
-Each new report stores the SHA-256 of `scenarios.json`, rubric version 2 and the application Git
-HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive creation.
-Earlier reports retain their original rubric and should be compared by scenario and turn.
+Each new report stores `run: "live"`, the SHA-256 of `scenarios.json`, rubric version 3 and the
+application Git HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive
+creation. Earlier reports retain their original rubric (rubric 1 reports have no version field) and
+should be compared by scenario and turn, or replayed (below).
+
+Each row also carries `warnings` (never change the verdict), `error` (category, stage, exception type),
+`calls` (one entry per model call: turn, graph node or semantic step, outcome, error type, finish reason,
+native finish reason, tokens and cost) and `app_warnings` (application log templates such as
+"identification failed: %s", with only type names or allowlisted finish details as arguments). Exception
+messages, prompts, completions and provider payloads are never stored. Error categories:
+
+| Category | Meaning |
+|---|---|
+| provider | OpenAI client or HTTP failure, including a length stop that was not recovered. |
+| structured_output | The answer did not validate against the schema (Pydantic, JSON or output parser), also when the application only logged it. |
+| application | Application code raised, or an application function failed on valid model output (E07). |
+| evaluation | Harness or scoring failure: setup, assessment, budget file unavailable, pytest phase. |
+| interrupted | Manual interrupt. The row is SKIPPED with the stage, never counted as a provider error. |
+
+A failed model call that the application absorbed turns a FAIL or INCONCLUSIVE row into ERROR (the
+failed checks stay listed) and leaves a PASS row a PASS with a warning. A length stop followed by the
+application's shorter retry is recovered. A turn without any model call is not an error.
 
 | Status | Meaning |
 |---|---|
 | PASS | All applicable checks succeeded. |
 | FAIL | A functional expectation failed. Per-turn checks distinguish extraction, hypotheses, state, retrieval and ranking. |
-| ERROR | Provider, model invocation or execution failure. |
+| ERROR | Provider, structured output, application or evaluation failure; see `error.category`. |
 | INCONCLUSIVE | A fixture limitation or insufficient evidence prevents judgment. Pytest represents these as skips. |
 | SKIPPED | Budget stop or unexecuted case. |
 
 Pass rates use PASS and FAIL only. A fixture gap cannot cancel an independent violation.
+Check areas separate extraction (structured reading), state (active facts and constraints), hypotheses,
+retrieval, ranking and response (what the customer sees). The soft areas fixture, inconclusive and
+replay never fail a row on their own.
 The `fixture` check marks insufficient synthetic evidence. The `inconclusive` check marks cases
 requiring human review, such as a prose-only list of issuers. Inspect the returned pages, cached
 IDs, active facts and shown cards before attributing a failure to a model or the application.
 An empty synthetic page alone cannot establish whether the real catalog would have had a match.
+
+## Changes to expectations in rubric 3
+
+| Cases | Change and reason |
+|---|---|
+| A01–A08, B06, D02, D04, D08 | A descriptive clue absent from the structured fields is a warning, not a failure, when the customer's words carried it (both stages pass them to identification) and at least one candidate uses it. Without such use it still fails (D08 keeps "blue" strict). Numbers, issuers, years, corrections and constraints are unchanged. |
+| E01–E08 | When `face_value` raises on the model's value, the row is an application ERROR. The extraction is judged separately with an evaluation-only plain-decimal reading, so E07 shows extraction PASS beside the application defect. |
+| A05, A07, G03 | An unrelated first card is a ranking failure only when a relevant record was available to rank; otherwise it is a fixture limitation. |
+| G02 | After the Austria correction the leading candidate must be Austrian. A German alternative while "Mark" is still stated is a warning (Austria issued no marks, so it is conflict handling). Once Mark is gone it still fails. |
+| F01–F10 | "Scope not explained" and "no opportunity to refine" were wording matches and are now warnings. Boundedness stays strict: at most five examples, no completeness or popularity claim. |
+| All | Fewer model calls than turns is no longer an error (program logic may answer a turn). Interrupts are SKIPPED. Errors carry a category and stage. |
 
 ## Changes to expectations in rubric 2
 
@@ -100,12 +133,28 @@ informational answer needs separate review.
   code inspection, not observed live results.
 * Offline control E07 exposed a production defect in `app/domain/denomination.py`. The year check calls
   `int("0.25")` and raises ValueError for `0.25 dinar`. The equivalent `1/4 dinar` parses correctly.
-  The scorer reports the former as an application normalization failure and never substitutes its own parser.
+  The scorer reports the former as an application error. Its plain-decimal reading only judges the model's
+  extraction and is never passed to the application.
+
+## Replaying saved reports
+
+`python -m tests.live.extended.replay [reports/<file>.json ...]` (all saved reports by default) re-scores
+saved observations with the current rules, in the same offline image. It makes no model, catalog or network
+call, reads sources without changing them and writes a new `reports/replays/<UTC>.replay-of-<source>.json`
+with `run: "replay"` and the source file name, SHA-256, rubric, commit and dataset hash. Replays are not
+fresh live runs and never replace them.
+
+Signals and pages are not re-derived: the reply text was never stored. A rule that reads an observation the
+source did not record (rubric 1 lacks pages, cached IDs and four signals) is marked `[replay] … needs
+unrecorded …` and is unverifiable. An independent recorded violation still fails. Rows without turns, from
+another dataset version or stopped by an error are copied unchanged with a `replay` note. Older reports
+have only usage counters, so their failed-call counts cannot exclude manual interrupts.
 
 ## Offline validation
 
 In the test image, with the project mounted at /app, networking disabled and no credentials, run
 `python -m tests.live.extended.validate`. This checks the dataset, fixture IDs, scoring controls,
 real ranking and filtering with fixed Fuji, Gate, steam and bird-exclusion evidence,
+rubric 3 rules, error categories, the call log, warning capture, replay of an incomplete report,
 temporary JSON round trip, default discovery and all group selectors. All pytest subprocesses use
 `--collect-only`. It does not open the live budget file or create a live report.
