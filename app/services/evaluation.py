@@ -21,9 +21,10 @@ def theme_alternatives(terms: list[str]) -> list[list[frozenset[str]]]:
 
 
 def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
-                  excluded_themes: list[str] | None = None) -> Customer:
+                  excluded_themes: list[str] | None = None, soft: list[str] | None = None) -> Customer:
     """themes: the objective's required themes. Theme words are compared as themes (with their equivalent terms),
-    not again as side words (one signal, not two)."""
+    not again as side words (one signal, not two). soft: fields the customer is not sure of or only prefers
+    (SearchObjective.soft_fields): their values count when they match, never as a contradiction."""
     year_from, year_to = search_years(criteria.year_from, criteria.year_to, None)
     # A feature the customer put on a named side is checked as a side feature (which also notices the other side);
     # the other theme words are checked as themes.
@@ -43,7 +44,7 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
         unit=unit_of(criteria.denomination),
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
         side_words=[w for w in side_words if w[1]], themes=theme_alternatives(themes or []),
-        excluded_themes=theme_alternatives(excluded_themes or []),
+        excluded_themes=theme_alternatives(excluded_themes or []), soft=frozenset(soft or ()),
     )
 
 
@@ -80,9 +81,9 @@ def record_from(item: ItemDetails) -> Record:
 
 def evaluate(items: list[tuple[ItemDetails, int | None, int]], criteria: SearchCriteria,
              identifications: list[Identification], kind: ItemKind, themes: list[str] | None = None,
-             excluded_themes: list[str] | None = None) -> tuple[list[Ranked], str]:
+             excluded_themes: list[str] | None = None, soft: list[str] | None = None) -> tuple[list[Ranked], str]:
     """items: (record, linked hypothesis index or None, prior index). Returns the ranking and its outcome."""
-    customer = customer_from(criteria, themes, excluded_themes)
+    customer = customer_from(criteria, themes, excluded_themes, soft)
     hypotheses = [hypothesis_from(i, kind) for i in identifications]
     scored = [ranking.score(record_from(item), customer, hypotheses, linked, prior)
               for item, linked, prior in items]

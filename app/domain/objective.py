@@ -37,6 +37,7 @@ class ConstraintStatus(StrEnum):
 FIELDS = ("country", "denomination", "period", "theme", "colors", "currency", "catalog_number", "material")
 OPEN = (ConstraintStatus.UNSPECIFIED,)  # a field that may still be asked about
 SETTLED = (ConstraintStatus.UNKNOWN, ConstraintStatus.UNRESTRICTED)  # answered: never asked again
+SOFT = (ConstraintStatus.UNCERTAIN, ConstraintStatus.PREFERRED)  # a value kept as a hint, never a requirement
 
 
 class ThemeTerm(BaseModel):
@@ -70,13 +71,22 @@ class SearchObjective(BaseModel):
     def excluded_themes(self) -> list[str]:
         return [t.term for t in self.themes if t.status == ConstraintStatus.EXCLUDED]
 
+    def preferred_themes(self) -> list[str]:
+        return [t.term for t in self.themes if t.status == ConstraintStatus.PREFERRED]
+
+    def soft_fields(self) -> list[str]:
+        """Fields whose value is a hint, not a requirement: uncertain observations and preferences. A result that
+        differs there is not contradicted."""
+        return [f for f, s in self.statuses.items() if s in SOFT]
+
     def was_asked(self, field: str, mode: SearchMode | None = None) -> bool:
         return any(field in a.fields and (mode is None or a.mode == mode) for a in self.history)
 
     def summary(self) -> dict:
         """Compact form for developer logs and model briefs (our own data)."""
         return {"mode": str(self.mode), "statuses": {k: str(v) for k, v in self.statuses.items()},
-                "themes": self.required_themes(), "excluded_themes": self.excluded_themes(), "asked": self.asked,
+                "themes": self.required_themes(), "excluded_themes": self.excluded_themes(),
+                "preferred_themes": self.preferred_themes(), "asked": self.asked,
                 "asked_before": sorted({f for a in self.history if a.mode == self.mode for f in a.fields})}
 
 

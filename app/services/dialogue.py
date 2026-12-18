@@ -22,6 +22,7 @@ from app.agent.schemas import CriteriaUpdate, SearchCriteria
 from app.domain.objective import (
     FIELDS,
     SETTLED,
+    SOFT,
     Asked,
     ConstraintStatus,
     SearchMode,
@@ -81,7 +82,8 @@ class TurnResult:
         """Did the search target change (a new value, a removed one, a new or removed theme, a new mode)?"""
         c = self.changes
         return bool(c.get("added") or c.get("removed") or c.get("themes_added") or c.get("themes_removed")
-                    or c.get("themes_excluded") or c.get("mode") or c.get("relaxed_values") or c.get("details"))
+                    or c.get("themes_excluded") or c.get("mode") or c.get("relaxed_values") or c.get("details")
+                    or c.get("withdrawn") or c.get("softened"))
 
 
 def _stem(word: str) -> str:
@@ -100,7 +102,18 @@ def _covers(removed: str, term: str) -> bool:
     return bool(gone) and gone <= words
 
 
-def _values(criteria: SearchCriteria, objective: SearchObjective) -> dict[str, object]:
+def stated_fields(update: CriteriaUpdate) -> set[str]:
+    """The fields this message gives a value for (also a value it only restates)."""
+    sides = update.sides
+    return {name for name, given in (
+        ("country", update.place), ("denomination", update.denomination), ("currency", update.currency),
+        ("period", update.year_from or update.year_to or update.era in ("current", "old")),
+        ("material", update.material), ("catalog_number", update.catalog_number),
+        ("colors", any(s.colors for s in sides)), ("theme", any(s.features for s in sides))) if given}
+
+
+def values_of(criteria: SearchCriteria) -> dict[str, object]:
+    """The value of each field the dialogue compares between messages (our own data)."""
     return {"country": (tuple(criteria.countries), tuple(criteria.regions), criteria.place_text),
             "denomination": criteria.denomination, "currency": criteria.currency,
             "period": (criteria.year_from, criteria.year_to, criteria.era if criteria.era != "unknown" else None),
@@ -132,16 +145,23 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     answer = bare_reply(text) or update.answers_last_question
     short = bool(answer) and len(text.split()) <= SHORT_REPLY_WORDS
     changes: dict = {"added": [], "removed": [], "relaxed": [], "relaxed_values": [], "unknown": [],
+                     "withdrawn": [], "softened": [], "confirmed": [],
                      "themes_added": [], "themes_removed": [], "themes_excluded": [], "mode": None, "codes": []}
-    old, new = _values(before, objective), _values(criteria, objective)
+    old, new = values_of(before), values_of(criteria)
     given = [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
+    stated = stated_fields(update)
+    hedged = set(update.uncertain_fields) | set(update.preferred_fields)
     for name in given:  # a value supersedes an earlier "unknown" / "any"
         obj.statuses.pop(name, None)
         changes["added"].append(name)
+    for name in sorted(stated - set(given) - hedged):  # restated without a hedge: a confirmed fact again
+        if obj.statuses.get(name) in SOFT:
+            obj.statuses.pop(name)
+            changes["confirmed"].append(name)
     for name in [f for f in new if new[f] != old[f] and not has_value(criteria, obj, f) and has_value(before, obj, f)]:
         changes["removed"].append(name)
     # Other searchable details (words printed on it, other features, side claims, era, excluded countries).
-    other_fields = ("other", "sides", "era", "excluded_countries", "place_text", "regions")
+    other_fields = ("other", "sides", "era", "excluded_countries", "place_text", "regions", "category")
     changes["details"] = [f for f in other_fields if getattr(before, f) != getattr(criteria, f)
                           and f not in given]
 
@@ -199,29 +219,76 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
         obj.statuses[name] = S.UNRESTRICTED
         changes["relaxed"].append(name)
     for name in dict.fromkeys(unknown):
-        if name in FIELDS and name not in given and not has_value(criteria, obj, name):
-            obj.statuses[name] = S.UNKNOWN
-            changes["unknown"].append(name)
+        if name not in FIELDS or name in given or name in stated:
+            continue
+        if has_value(criteria, obj, name):
+            # "Actually I don't know the year": a fact withdrawn (never by a short reply, filtered above). Its value
+            # goes; a theme stays as a hint (what is shown is still worth looking for).
+            if name == "theme":
+                _soften_themes(obj, [t.term for t in obj.themes if t.status == S.REQUIRED])
+            else:
+                criteria = _cleared(criteria, name)
+                obj.statuses[name] = S.UNKNOWN
+            changes["withdrawn"].append(name)
+            continue
+        obj.statuses[name] = S.UNKNOWN
+        changes["unknown"].append(name)
+    # Hedged values: "probably Russian", "maybe the 1980s", "preferably blue". The value stays as a hint; it is no
+    # longer a requirement (a withdrawn certainty relaxes an earlier mandatory value the same way).
+    for name, status in [*((f, S.UNCERTAIN) for f in update.uncertain_fields),
+                         *((f, S.PREFERRED) for f in update.preferred_fields)]:
+        if short or name in changes["relaxed"] or name in changes["withdrawn"]:
+            continue
+        if name == "theme":
+            if obj.mode == SearchMode.THEMATIC_SEARCH:
+                continue  # the theme IS the objective of a thematic search, never a mere hint
+            fresh = [t.term for t in obj.themes if any(_same_theme(t.term, f) for f in changes["themes_added"])]
+            if _soften_themes(obj, fresh or obj.required_themes()):
+                changes["softened"].append(name)
+        elif has_value(criteria, obj, name) and obj.statuses.get(name) != status:
+            obj.statuses[name] = status
+            changes["softened"].append(name)
     if criteria.era == "unknown" and not (criteria.year_from or criteria.year_to):
         obj.statuses.setdefault("period", S.UNKNOWN)
 
     # The search mode.
-    mode = _next_mode(obj, criteria, short, proposed_mode, changes, intent, update)
+    mode = _next_mode(obj, criteria, short, proposed_mode, changes, intent, update, given)
     if mode != obj.mode:
         changes["mode"] = {"from": str(obj.mode), "to": str(mode)}
         obj.mode = mode
         obj.mode_source = "customer"
+        if mode == SearchMode.CURRENCY_OVERVIEW and criteria.denomination and "denomination" not in stated:
+            # "These notes in general": a face value from an earlier message is kept, as a preference; only a value
+            # named for the overview itself narrows it.
+            obj.statuses["denomination"] = S.PREFERRED
+            changes["codes"].append("earlier_value_kept_as_preference")
     obj.asked = []  # the message answered (or moved past) the last question
     return TurnResult(obj, criteria, {k: v for k, v in changes.items() if v})
 
 
+def _soften_themes(obj: SearchObjective, terms: list[str]) -> bool:
+    """Required themes become preferences (hints for the search, never a requirement)."""
+    changed = False
+    for theme in obj.themes:
+        if theme.term in terms and theme.status == S.REQUIRED:
+            theme.status = S.PREFERRED
+            changed = True
+    return changed
+
+
 def _next_mode(obj: SearchObjective, criteria: SearchCriteria, short: bool, proposed: SearchMode | None,
-               changes: dict, intent: str, update: CriteriaUpdate) -> SearchMode:
+               changes: dict, intent: str, update: CriteriaUpdate, given: list[str] = ()) -> SearchMode:
     current = obj.mode
     if short:  # "any", "I don't know": an answer, never a new objective
         if proposed and proposed != current:
             changes["codes"].append("short_reply_keeps_mode")
         return current
+    if current == SearchMode.CURRENCY_OVERVIEW and proposed != SearchMode.CURRENCY_OVERVIEW \
+            and {"denomination", "catalog_number"} & set(given):
+        # From a broad overview to one item: a face value or catalogue number the customer now names is the item
+        # they mean (an explicit "all of the currency" keeps the overview, filtered by that value).
+        changes["codes"].append("specific_value_ends_overview")
+        return SearchMode.IDENTIFICATION
     candidate = proposed
     if candidate is None:
         if update.catalog_number and current == SearchMode.IDENTIFICATION and not obj.required_themes():

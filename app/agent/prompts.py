@@ -78,8 +78,12 @@ currency or country in general), catalog_lookup (a Pick/KM number). place: the i
 kept; bought_in: where they got it; not_place: ruled out. {denomination_rule} One year: year_from = year_to; "the
 70s": 1970-1979. era: current, old, unknown. sides: put everything shown (animals, people, buildings, objects) in
 features and the colours in colors, also when no side is named (then claimed_side unknown; front = obverse, back =
-reverse); inscriptions verbatim. place, denomination, sides: "" or [] when not stated. unknown_fields / unrestricted_fields (they don't know / don't mind): country,
-denomination, period, theme, colors, currency, catalog_number, material. mentions_defect: misprints."""
+reverse); inscriptions verbatim. material, size, shape and other visible traits: material and other. category: a
+special kind of item (commemorative, Notgeld, military, souvenir, ...), never the place. place, denomination, sides:
+"" or [] when not stated. Field lists name country, denomination, period, theme, colors, currency, catalog_number,
+material: unknown_fields (they don't know), unrestricted_fields (they don't mind), uncertain_fields (a value they
+give but hedge: "probably", "I think"), preferred_fields (a value they would like, not require).
+mentions_defect: misprints."""
 
 ANALYZE_SYSTEM = """Read the customer's LAST message in a chat that finds a banknote or coin. Stage: {phase}
 (results: a numbered list is shown). Kind: {kind}. Listed: {items}
@@ -92,19 +96,26 @@ intent:
   change_search_mode (set search_mode); new_search: a DIFFERENT item (other country, coin instead of banknote).
 - request_more_results; compare (listed items); finish (thanks).
 - select: a listed item is THEIRS ("number 3 is mine"); reject: not their item (+ new details); question: about
-  listed items, not claiming one; refers_to_all if about all. selected_numbers: the items meant (by number, value,
-  year).
+  listed items, not claiming one; refers_to_all if about all (also "none of these": the whole list rejected).
+  selected_numbers: the items meant (by number, value, year).
+A message can do several things: the intent is the main one; criteria_update still carries every detail it states
+("number 2 is close, but mine is 50"). A value it only asks about ("is number 3 from 1961?") is not stated.
 - not_english (quoted inscriptions may be any language); off_topic. Never "overview".
 search_mode only when the goal is stated: identification (one item they have), thematic_search (items showing a
 theme or material), currency_overview (a currency or country in general), catalog_lookup (a Pick/KM number).
 criteria_update: every value THIS message states, also each one a correction restates or replaces (a corrected face
 value, place, years, what is shown); never values only earlier messages gave; "" or [] for place, denomination and
 sides it does not state. place: the issuer in their words,
-uncertainty kept; bought_in: where they got it; not_place: ruled out. sides: put everything shown in features and the
-colours in colors, also when no side is named (then claimed_side unknown); inscriptions verbatim. One
-year: year_from = year_to; "around 1980": 1975-1985; a face value is not a year. era: current, old, unknown.
-unknown_fields / unrestricted_fields only when named. removed_features: themes dropped; excluded_features: themes
-ruled out ("not electric trains"). mentions_defect: misprints. {denomination_rule}"""
+uncertainty kept; bought_in: where they got it; not_place: ruled out. category: a special kind of item
+(commemorative, Notgeld, military, souvenir, ...), never the place. sides: put everything shown in features and the
+colours in colors, also when no side is named (then claimed_side unknown); inscriptions verbatim. material, size,
+shape and other visible traits: material and other. One year: year_from = year_to; "around 1980": 1975-1985; a face
+value is not a year. era: current, old, unknown.
+Field lists, only for fields the message names: unknown_fields (they don't know it, also when they take back a
+value given before: "actually I don't know the year"); unrestricted_fields (any value is fine); uncertain_fields (a
+value they hedge, or are no longer sure of: "probably Polish", "not sure about the year any more"); preferred_fields
+(a value they would like but do not require). removed_features: themes dropped; excluded_features: themes ruled out
+("not electric trains"). mentions_defect: misprints. {denomination_rule}"""
 
 OVERVIEW_SYSTEM = """You are an expert in {kind}s (numismatics). The customer wants to see all {kind}s of a currency.
 From what they said and your own knowledge, name the currency: the issuing country, the currency, how catalog titles
@@ -383,9 +394,24 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         if outcome == "weak":
             lines.append(RESULTS_WEAK)
         lines.append(RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
+    again = [r for r in refs if r.reconsidered]
+    if again:
+        fields = sorted({FIELD_NAMES.get(f, f) for r in again for f in r.reconsidered})
+        numbers = ", ".join(str(r.number) for r in again)
+        many = len(again) > 1
+        lines.append(RECONSIDERED.format(numbers=numbers, s="s" if many else "", it="them" if many else "it",
+                                         they="they" if many else "it", be="are" if many else "is",
+                                         fields=" and ".join(fields)))
     if more:
         lines.append(MORE_SEARCH_OFFER)
     return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
+
+
+FIELD_NAMES = {"country": "the country", "denomination": "the face value", "period": "the years",
+               "currency": "the currency", "catalog_number": "the catalogue number", "material": "the material",
+               "colors": "the colours"}
+RECONSIDERED = ("Number{s} {numbers}: you ruled {it} out earlier. I'm showing {it} again only because you have since "
+                "corrected {fields}; tell me if {they} still {be} not yours.")
 
 
 RESULTS_FOOTER_POSSIBLE = (

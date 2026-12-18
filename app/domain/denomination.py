@@ -9,7 +9,9 @@ Unknown stays unknown: None, never a guess.
 
 from __future__ import annotations
 
+import os
 import re
+import unicodedata
 
 _GROUPED = re.compile(r"(?<![\d/])\d{1,3}(?:([,.'’   ])\d{3})(?:\1\d{3})*(?![\d/])")
 _FRACTION = re.compile(r"(?<![\d/])(\d+)\s*/\s*(\d+)(?![\d/])")
@@ -92,7 +94,39 @@ UNITS = {
     "jiao": "jiao",
     "fen": "fen",
 }
-_CANONICAL = {spelling: unit for unit, spellings in UNITS.items() for spelling in spellings.split()}
+# --- Spellings of currency words ------------------------------------------------------------------------------------
+# One rule for every currency name (no per-currency list): letters without diacritics, then a shared beginning long
+# enough for the word. Model-suggested spellings (CurrencyOverview.catalog_words, Identification.unit_aliases) add the
+# irregular forms ("rubel" / "ruble", "lira" / "lire").
+_LETTERS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "ħ": "h",
+                          "þ": "th", "ð": "d"})
+STEM = 6  # a shared beginning this long is always the same word ("karbovanets" / "karbovantsiv")
+
+
+def fold(text: str | None) -> str:
+    """Lower case without diacritics: "Złoty" -> "zloty", "Pengő" -> "pengo", "Øre" -> "ore"."""
+    text = unicodedata.normalize("NFKD", (text or "").lower().translate(_LETTERS))
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def same_name(a: str, b: str) -> bool:
+    """Two spellings or grammatical forms of one currency word: "koruna" / "korun" / "koruny", "hryvnia" /
+    "hryven", "złotych" / "zloty", "dinar" / "dinara", "Pengő" / "pengo". Words under 4 letters only exactly."""
+    a, b = fold(a), fold(b)
+    if a == b:
+        return True
+    shorter = min(len(a), len(b))
+    if shorter < 4:
+        return False
+    return len(os.path.commonprefix([a, b])) >= min(STEM, max(4, shorter - 2))
+
+
+def names_meet(ours, theirs) -> bool:
+    """Does any word of one text name the same currency word as any of the other?"""
+    return any(same_name(a, b) for a in ours for b in theirs)
+
+
+_CANONICAL = {fold(spelling): unit for unit, spellings in UNITS.items() for spelling in spellings.split()}
 _NUMBER = re.compile(r"[\d½¼¾⅓⅔⅛][\d,.'’   /½¼¾]*")
 _FILLERS = {"thousand", "million", "billion", "trillion", "milliard", "new", "of", "the"}
 
@@ -110,7 +144,7 @@ def unit_of(text: str | None) -> str | None:
 
 def _close(a: str, b: str) -> bool:
     """Minor spelling or plural variation of an unknown unit ("kapeek" / "kapeyek", "lats" / "lati")."""
-    a, b = a.rstrip("s"), b.rstrip("s")
+    a, b = fold(a).rstrip("s"), fold(b).rstrip("s")
     return a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b[:4]) and b.startswith(a[:4])))
 
 
@@ -119,10 +153,10 @@ def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str]
     Two units from the table are compared by the table only: a model-suggested alias never overrides it."""
     if not a or not b:
         return None
-    known_a, known_b = _CANONICAL.get(a.lower()), _CANONICAL.get(b.lower())
+    known_a, known_b = _CANONICAL.get(fold(a)), _CANONICAL.get(fold(b))
     if known_a and known_b:
         return known_a == known_b
-    if any(_close(c.lower(), b.lower()) or (known_b and _CANONICAL.get(c.lower()) == known_b)
+    if any(_close(c, b) or (known_b and _CANONICAL.get(fold(c)) == known_b)
            for c in (a, *aliases) if c):
         return True
     return None

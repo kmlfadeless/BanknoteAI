@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.domain.denomination import same_unit
+from app.domain.denomination import names_meet, same_unit
 
 
 class Code(StrEnum):
@@ -99,6 +99,9 @@ class Customer:
     # ALL appear ("steam locomotive" needs both words; "cow" or "cattle" or "bovine" are alternatives).
     themes: list[list[frozenset[str]]] = field(default_factory=list)
     excluded_themes: list[list[frozenset[str]]] = field(default_factory=list)
+    # Fields the customer is not sure of or only prefers ("country", "denomination", "period"): a match counts, a
+    # difference is no contradiction.
+    soft: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -193,7 +196,7 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
     elif record.country and customer.regions and record.country_in_regions & set(customer.regions):
         evidence.append(Code.REGION_MATCH)
         points += weights.region
-    elif record.country and customer.countries:
+    elif record.country and customer.countries and "country" not in customer.soft:
         evidence.append(Code.COUNTRY_CONFLICT)
         conflicts += 1
     # Face value.
@@ -203,7 +206,7 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
         elif record.value == customer.value and same_unit(customer.unit, record.unit) is not False:
             evidence.append(Code.VALUE_MATCH)
             points += weights.value
-        else:
+        elif "denomination" not in customer.soft:
             evidence.append(Code.VALUE_CONFLICT)
             conflicts += 1
     # Years.
@@ -211,13 +214,13 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
     if overlap is True:
         evidence.append(Code.YEARS_MATCH)
         points += weights.years
-    elif overlap is False:
+    elif overlap is False and "period" not in customer.soft:
         evidence.append(Code.YEARS_CONFLICT)
         conflicts += 1
     elif customer.year_from or customer.year_to:
         evidence.append(Code.YEARS_UNKNOWN)
     # Currency.
-    if customer.currency_words and customer.currency_words & record.currency_words:
+    if customer.currency_words and names_meet(customer.currency_words, record.currency_words):
         evidence.append(Code.CURRENCY_MATCH)
         points += weights.currency
     # Sides: only with real side descriptions.

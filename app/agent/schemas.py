@@ -11,15 +11,82 @@ Two kinds of data, kept apart because of Numista's terms of use (docs/agent-grap
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Literal, get_args
+import math
+import re
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
+
+from app.agent.periods import search_years
+from app.domain.denomination import face_value, unit_of
 
 # A field the model must always answer ("" or [] when the message does not state it): an optional field was left
 # out of short answers even when stated (live runs of 2026-12-18: "5 rubles" in a correction, 3 of 3 times).
 # compact_schema (app/agent/llm.py) turns the mark into "required"; an empty value counts as not given.
 ALWAYS = {"x-always": True}
+
+
+# --- Lenient reading of the model's numbers ----------------------------------------------------------------------
+# Every structured answer (analysis, identification, overview) is read the same way: a face value given as a number
+# (0.5, 0) is a value, a year given as text ("1980") is a year, an impossible year is unknown (None), a reversed
+# range is turned round. Never a validation exception for a valid value.
+FIRST_YEAR = 1500  # the same bound as app/agent/periods.py
+
+
+def _as_text(value):
+    """A face value given as a number stays a value: 0.5 -> "0.5", 0 -> "0" (zero is a value, not a missing one)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return str(int(value)) if value.is_integer() else format(Decimal(repr(value)), "f")  # 1e13, 0.00001
+    return value
+
+
+def _as_year(value):
+    """A year: int, "1980", 1980.0; anything impossible (0, 3000, "the 80s" without digits) is None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        value = int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        found = re.fullmatch(r"\s*(\d{4})\s*", value)
+        value = int(found.group(1)) if found else None
+    if isinstance(value, int) and FIRST_YEAR <= value <= date.today().year + 1:
+        return value
+    return None
+
+
+def _as_numbers(values):
+    """List numbers (3, "3", "#3", 3.0) as ints; anything else is left out."""
+    out = []
+    for value in values if isinstance(values, list) else []:
+        if isinstance(value, str):
+            found = re.search(r"\d+", value)
+            value = int(found.group()) if found else None
+        elif isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if isinstance(value, int) and not isinstance(value, bool):
+            out.append(value)
+    return out
+
+
+ValueText = Annotated[str | None, BeforeValidator(_as_text)]
+Year = Annotated[int | None, BeforeValidator(_as_year)]
+
+
+class _YearRange(BaseModel):
+    """A model with year_from / year_to: a reversed range is turned round."""
+
+    @model_validator(mode="after")
+    def _ordered_years(self):
+        low, high = getattr(self, "year_from", None), getattr(self, "year_to", None)
+        if low and high and low > high:
+            self.__dict__["year_from"], self.__dict__["year_to"] = high, low
+        return self
 
 ItemKind = Literal["banknote", "coin"]
 Method = Literal["description", "photo"]
@@ -43,27 +110,34 @@ class SideDescription(BaseModel):
 Era = Literal["current", "old", "unknown"]
 FieldName = Literal["country", "denomination", "period", "theme", "colors", "currency", "catalog_number", "material"]
 SearchModeName = Literal["identification", "thematic_search", "currency_overview", "catalog_lookup"]
+# A list of field names; a name the model invents ("year") is left out, never a failed reading.
+FieldNames = Annotated[list[FieldName], BeforeValidator(
+    lambda v: [f for f in v if f in get_args(FieldName)] if isinstance(v, list) else [])]
 
 
-class CriteriaUpdate(BaseModel):
+class CriteriaUpdate(_YearRange):
     """New details from ONE customer message, as the LLM reads them. The place is kept in the customer's words:
     countries are resolved by local code (app/agent/countries.py), not by the LLM. The reading rules are in the
     analyzer's prompt (app/agent/prompts.py), not repeated here: every word of this schema is sent with each call."""
 
     place: str | None = Field(None, json_schema_extra=ALWAYS)
-    denomination: str | None = Field(None, json_schema_extra=ALWAYS)
+    denomination: ValueText = Field(None, json_schema_extra=ALWAYS)
     currency: str | None = None
-    year_from: int | None = None
-    year_to: int | None = None
+    year_from: Year = None
+    year_to: Year = None
     era: Era | None = None
     material: str | None = Field(None, description="silver, bimetallic, paper, polymer, ...")
+    category: str | None = Field(None, description="a special kind of item, not an issuer or place: "
+                                 "commemorative, Notgeld, military, souvenir, specimen, ...")
     sides: list[SideDescription] = Field(default_factory=list, json_schema_extra=ALWAYS)
     other: list[str] = Field(default_factory=list, description="size, shape, security features, ...")
     not_place: str | None = None
     bought_in: str | None = None
     catalog_number: str | None = Field(None, description="a Pick or KM number, e.g. 'P-222a'")
-    unknown_fields: list[FieldName] = Field(default_factory=list)
-    unrestricted_fields: list[FieldName] = Field(default_factory=list)
+    unknown_fields: FieldNames = Field(default_factory=list)
+    unrestricted_fields: FieldNames = Field(default_factory=list)
+    uncertain_fields: FieldNames = Field(default_factory=list)
+    preferred_fields: FieldNames = Field(default_factory=list)
     removed_features: list[str] = Field(default_factory=list)
     excluded_features: list[str] = Field(default_factory=list)
     answers_last_question: Literal["unknown", "unrestricted"] | None = None
@@ -73,6 +147,15 @@ class CriteriaUpdate(BaseModel):
         return any(value not in (None, "", []) for value in self.model_dump().values())
 
 
+def with_unit(value: str | None, earlier: str | None) -> str | None:
+    """A corrected face value without a unit ("not 100, 50") keeps the unit the customer gave before ("100 rubles"
+    -> "50 rubles"). A value with its own unit, or without an earlier unit, stays as it is."""
+    if not value or not earlier or value == earlier or face_value(value) is None or unit_of(value):
+        return value
+    unit = unit_of(earlier)
+    return f"{value} {unit}" if unit else value
+
+
 class SearchCriteria(BaseModel):
     """Everything known about the wanted item, collected over the whole dialogue."""
 
@@ -80,6 +163,9 @@ class SearchCriteria(BaseModel):
     related_countries: list[str] = Field(default_factory=list, description="predecessors / successors that fit")
     regions: list[str] = Field(default_factory=list, description="region keys, e.g. europe, balkans")
     place_text: str | None = Field(None, description="the place in the customer's words, if not resolved")
+    # The place as the customer worded it, kept next to the resolved codes ("Tsarist Russia", "Austria-Hungary"):
+    # the historical context a code loses. Context for our model only: never searched instead of the codes.
+    place_words: str | None = None
     denomination: str | None = None
     currency: str | None = None
     year_from: int | None = None
@@ -87,6 +173,7 @@ class SearchCriteria(BaseModel):
     era: Era | None = None  # current / old / unknown (app/agent/periods.py)
     approximate_years: bool = False  # "around 1980", "the 70s": the years are a guess
     material: str | None = None
+    category: str | None = None  # a special kind of item (commemorative, Notgeld, ...): neither issuer nor place
     sides: list[SideDescription] = Field(default_factory=list)
     other: list[str] = Field(default_factory=list)
     excluded_countries: list[str] = Field(default_factory=list, description="country codes the customer ruled out")
@@ -96,18 +183,24 @@ class SearchCriteria(BaseModel):
     # (app/domain/observations.py). Our own data: the customer's words and our readings of them.
     observations: list[dict] = Field(default_factory=list)
 
-    def merged(self, update: CriteriaUpdate | None) -> SearchCriteria:
-        """New values win; side descriptions and other details are collected, without duplicates. The place is set
-        separately (`with_place`), from the local country finder."""
+    def merged(self, update: CriteriaUpdate | None, correction: bool = False) -> SearchCriteria:
+        """New values win; fields the message leaves out keep their values; side descriptions and other details are
+        collected, without duplicates. correction: the message corrects earlier details, so the colours it gives
+        replace the earlier ones (a corrected colour is not a second colour). The place is set separately
+        (`with_place`), from the local country finder."""
         if update is None:
             return self.model_copy(deep=True)
         data = self.model_dump()
-        for name in ("denomination", "currency", "year_from", "year_to", "era", "material", "bought_in",
+        for name in ("denomination", "currency", "year_from", "year_to", "era", "material", "category", "bought_in",
                      "catalog_number"):
             value = getattr(update, name)
             if value not in (None, ""):
                 data[name] = value
+        data["denomination"] = with_unit(data["denomination"], self.denomination)
         sides = [SideDescription(**s) for s in data["sides"]]
+        if correction and any(side.colors for side in update.sides):
+            sides = [s.model_copy(update={"colors": []}) for s in sides]
+            sides = [s for s in sides if not s.is_empty()]
         for side in update.sides:
             if not side.is_empty() and side not in sides:
                 sides.append(side)
@@ -116,18 +209,26 @@ class SearchCriteria(BaseModel):
         return SearchCriteria(**data)
 
     def with_place(self, countries: list[str], related: list[str], regions: list[str],
-                   place_text: str | None) -> SearchCriteria:
+                   place_text: str | None, place_words: str | None = None) -> SearchCriteria:
+        """The place, replaced as a whole: codes, and the customer's own words for it (place_words: kept next to
+        resolved codes; place_text: the words when nothing resolved)."""
         return self.model_copy(update={"countries": countries, "related_countries": related, "regions": regions,
-                                       "place_text": place_text})
+                                       "place_text": place_text, "place_words": place_words})
 
     def with_period(self, year_from: int | None, year_to: int | None, era: Era | None,
                     approximate: bool) -> SearchCriteria:
-        """A period read from the customer's words replaces the earlier one (years or era)."""
+        """A period read from the customer's words replaces the earlier one (years or era). An era alone keeps the
+        earlier years only while they fit it: "modern" after "1950" is a correction, so the years go."""
         if year_from or year_to:
             return self.model_copy(update={"year_from": year_from, "year_to": year_to, "era": None,
                                            "approximate_years": approximate})
         if era == "unknown" and self.era == "old":  # "Old", then "I don't know the years": still old
             return self.model_copy()
+        if era in ("current", "old") and (self.year_from or self.year_to):
+            low, high = search_years(None, None, era)
+            if not all(low <= y <= high for y in (self.year_from, self.year_to) if y):
+                return self.model_copy(update={"era": era, "year_from": None, "year_to": None,
+                                               "approximate_years": False})
         return self.model_copy(update={"era": era})
 
     def has_place(self) -> bool:
@@ -188,13 +289,13 @@ class InputAnalysis(BaseModel):
 
     intent: TurnIntent
     criteria_update: CriteriaUpdate | None = Field(None, json_schema_extra=ALWAYS)
-    selected_numbers: list[int] = Field(default_factory=list)
+    selected_numbers: Annotated[list[int], BeforeValidator(_as_numbers)] = Field(default_factory=list)
     refers_to_all: bool = False
     mentions_defect: bool = False
     search_mode: SearchModeName | None = None
 
 
-class FirstDescription(BaseModel):
+class FirstDescription(_YearRange):
     """The compact reading of a first description (no list on screen, no open question, nothing known yet): no
     dialogue intents, result selection or comparison. The rules are in the prompt, not repeated here."""
 
@@ -203,45 +304,50 @@ class FirstDescription(BaseModel):
     place: str | None = Field(None, json_schema_extra=ALWAYS)
     not_place: str | None = None
     bought_in: str | None = None
-    denomination: str | None = Field(None, description="digits and unit, e.g. \"1000000 Mark\"",
-                                     json_schema_extra=ALWAYS)
+    denomination: ValueText = Field(None, description="digits and unit, e.g. \"1000000 Mark\"",
+                                    json_schema_extra=ALWAYS)
     currency: str | None = None
-    year_from: int | None = None
-    year_to: int | None = None
+    year_from: Year = None
+    year_to: Year = None
     era: Era | None = None
     material: str | None = None
+    category: str | None = None
     catalog_number: str | None = None
     sides: list[SideDescription] = Field(default_factory=list, json_schema_extra=ALWAYS)
+    other: list[str] = Field(default_factory=list)
     excluded_features: list[str] = Field(default_factory=list)
     # Plain strings here (the names are in the prompt; an enum would be sent twice): checked in to_analysis.
     unknown_fields: list[str] = Field(default_factory=list)
     unrestricted_fields: list[str] = Field(default_factory=list)
+    uncertain_fields: list[str] = Field(default_factory=list)
+    preferred_fields: list[str] = Field(default_factory=list)
     mentions_defect: bool = False
 
     def to_analysis(self) -> InputAnalysis:
         details = self.model_dump(exclude={"intent", "search_mode", "mentions_defect"})
-        for name in ("unknown_fields", "unrestricted_fields"):
+        for name in ("unknown_fields", "unrestricted_fields", "uncertain_fields", "preferred_fields"):
             details[name] = [f for f in details[name] if f in get_args(FieldName)]
         return InputAnalysis(intent=self.intent, search_mode=self.search_mode, mentions_defect=self.mentions_defect,
                              criteria_update=CriteriaUpdate(**details))
 
 
 # --- The LLM's own identification (ours: generated without any Numista data) ------------------------------------
-class Identification(BaseModel):
+class Identification(_YearRange):
     """What the LLM thinks the item is, from the customer's description and its own knowledge only."""
 
     title: str = Field(description='short name, e.g. "1 Ruble 1961, Soviet Union"')
     country: str
-    denomination: str | None = None
+    denomination: ValueText = None
     currency: str | None = None
-    year_from: int | None = Field(None, description="first year of issue")
-    year_to: int | None = Field(None, description="last year of issue; the same as year_from for a single year; "
-                                                  "empty if it is still issued")
+    year_from: Year = Field(None, description="first year of issue")
+    year_to: Year = Field(None, description="last year of issue; the same as year_from for a single year; "
+                                            "empty if it is still issued")
     pick: str | None = Field(None, description='Pick number of a banknote, e.g. "P-222"')
     km: str | None = Field(None, description='KM number of a coin, e.g. "KM#129"')
     unit: str | None = Field(None, description='the unit of the face value as printed, e.g. "kopek", "ruble", '
                              '"cent", "paise"; a smaller unit (kopeks) is never the main one (rubles)')
-    unit_aliases: list[str] = Field(default_factory=list, max_length=4,
+    unit_aliases: Annotated[list[str], BeforeValidator(lambda v: list(v)[:4] if isinstance(v, list) else [])] = Field(
+                                    default_factory=list, max_length=4,
                                     description="other spellings of that same unit, e.g. ['kapeek', 'kapeyka']")
     description: str = Field(description="one short sentence")
     obverse: str | None = Field(None, description="what is on the front, a few words")
@@ -262,19 +368,20 @@ class Identification(BaseModel):
         return self.year_to or (this_year if self.year_from else None)
 
 
-class NoteName(BaseModel):
+class NoteName(_YearRange):
     """One banknote / coin of a currency, from our LLM's own knowledge: names the catalog items it agrees with
     (local comparison), so the saved Found list has a name of our own, never Numista's title."""
 
     title: str = Field(description='short name with value and year, e.g. "100 Karbovantsiv 1992"')
-    denomination: str = Field(description='face value as printed, e.g. "100 Karbovantsiv"')
-    year_from: int | None = Field(None, description="first year of issue (the year printed on it)")
-    year_to: int | None = Field(None, description="last year of issue; the same as year_from for a single year")
+    denomination: Annotated[str, BeforeValidator(_as_text)] = Field(
+        description='face value as printed, e.g. "100 Karbovantsiv"')
+    year_from: Year = Field(None, description="first year of issue (the year printed on it)")
+    year_to: Year = Field(None, description="last year of issue; the same as year_from for a single year")
     pick: str | None = Field(None, description='Pick number of a banknote, e.g. "P-108"')
     km: str | None = Field(None, description='KM number of a coin, e.g. "KM#7"')
 
 
-class CurrencyOverview(BaseModel):
+class CurrencyOverview(_YearRange):
     """The currency the customer asks about, from our LLM's own knowledge: where and when it was used, and how
     catalogs name it (to keep only its items from the country's list)."""
 
@@ -283,8 +390,8 @@ class CurrencyOverview(BaseModel):
     catalog_words: list[str] = Field(default_factory=list, description="the currency's name as catalog titles "
                                      "write it, singular and plural forms, e.g. ['Karbovanets', 'Karbovantsi', "
                                      "'Karbovantsiv']")
-    year_from: int | None = Field(None, description="first year its banknotes or coins were issued")
-    year_to: int | None = Field(None, description="last year they were issued; empty if still issued")
+    year_from: Year = Field(None, description="first year its banknotes or coins were issued")
+    year_to: Year = Field(None, description="last year they were issued; empty if still issued")
     notes: list[NoteName] = Field(default_factory=list, description="one per face value, lowest first, at most 12")
 
     def identifications(self) -> list[Identification]:
@@ -335,6 +442,8 @@ class ResultRef(BaseModel):
     shared_hypothesis: int = 0  # how many listed records share this hypothesis (0/1: none)
     revision: int = 0  # the published list this reference belongs to (stale list actions are refused)
     pictures: list[Picture] = Field(default_factory=list)  # from Wikimedia Commons (app/agent/pictures.py)
+    # Rejected earlier in this chat, shown again because the customer since corrected these fields (said so).
+    reconsidered: list[str] = Field(default_factory=list)
 
 
 class FoundItem(BaseModel):

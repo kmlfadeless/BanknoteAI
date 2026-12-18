@@ -39,6 +39,7 @@ class SearchState(TypedDict, total=False):
     results_saved: bool  # the current results are in the results store (app/agent/results.py)
     selected_item_ids: list[str]  # marked "This is mine" (Found keeps only these)
     rejected_item_ids: list[str]  # "that's not it": left out of later searches in this chat
+    rejected_under: dict  # item id -> the facts it was rejected under (a later correction may show it again)
     pending_question: str | None  # asked while it was unclear which chosen item it is about
     analysis: dict | None  # InputAnalysis of the current message (only used within one turn)
     search_failed: bool  # the catalog could not be reached in this turn

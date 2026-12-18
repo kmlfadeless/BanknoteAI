@@ -165,6 +165,38 @@ def issuer_question(deps, state: dict, criteria: SearchCriteria, objective: Sear
     return ambiguous_issuer(deps, criteria, enabled)
 
 
+# --- Rejected results ------------------------------------------------------------------------------------------
+def rejection_basis(criteria: SearchCriteria) -> dict[str, list[str]]:
+    """The facts a rejection was made under (field -> its values, our own data), to tell later whether one was
+    corrected."""
+    def atoms(value) -> list[str]:
+        if isinstance(value, tuple):
+            return [a for v in value for a in atoms(v)]
+        return [] if value in (None, "") else [str(value).casefold()]
+
+    return {name: found for name, value in dialogue.values_of(criteria).items() if (found := atoms(value))}
+
+
+def reconsidered(state: dict, criteria: SearchCriteria) -> dict[str, list[str]]:
+    """Rejected items that may be shown again: a fact the rejection was made under has since been corrected, i.e.
+    replaced by another value (meaningful new evidence). Item id -> the corrected fields. More details alone never
+    undo a rejection ("not this one" stays true), and neither does a relaxed or withdrawn value."""
+    now = rejection_basis(criteria)
+    basis = state.get("rejected_under") or {}
+    out = {}
+    for item_id in state.get("rejected_item_ids") or []:
+        changed = [f for f, values in (basis.get(item_id) or {}).items()
+                   if f in now and not set(values) <= set(now[f])]
+        if changed:
+            out[item_id] = changed
+    return out
+
+
+def still_rejected(state: dict, criteria: SearchCriteria) -> set[str]:
+    """The rejected items left out of this search (all of them, except those `reconsidered`)."""
+    return set(state.get("rejected_item_ids") or []) - set(reconsidered(state, criteria))
+
+
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
                objective: SearchObjective) -> dict:
     criteria = SearchCriteria(**state.get("criteria", {}))
@@ -183,6 +215,8 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     candidates = [Identification(**i) for i in state.get("identifications", [])]
     place_from = "customer"
     planning = criteria
+    if "period" in objective.soft_fields():  # an uncertain period never rules a hypothesis out
+        planning = criteria.model_copy(update={"year_from": None, "year_to": None, "era": None})
     if not criteria.has_place():  # for the description search: the countries our hypotheses expect
         named = " ; ".join(c.country for c in candidates)
         places = deps.tools["find_country"].invoke({"text": named, "year_from": criteria.year_from,
@@ -291,7 +325,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     keys = [*searched_keys, *(_key(plans_all[i], planning) for i in executed)]
     base = {"search_plans": [p.to_dict() for p in plans_all], "plans_done": done,
             "searched_keys": [list(k) for k in keys], "search_decision": decision}
-    rejected = set(state.get("rejected_item_ids", []))
+    rejected = still_rejected(state, criteria)
     excluded = set(criteria.excluded_countries)
     kept = [h for h in job.hits if h.item.id not in rejected
             and countries.identify_issuer(h.item.country) not in excluded]
@@ -316,7 +350,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
 def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, keys: list[tuple]) -> list[dict]:
     """The hits of an equivalent earlier request, while short-term memory still has them (no new request)."""
     pages = state.get("searched_pages") or {}
-    rejected = set(state.get("rejected_item_ids", []))
+    rejected = still_rejected(state, criteria)
     excluded = set(criteria.excluded_countries)
     out, seen = [], set()
     for key in keys:
@@ -367,7 +401,8 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
     def rank(entries):
         chosen = dict(found_links)  # select() records each presented item's hypothesis here
         ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"],
-                                              objective.required_themes(), objective.excluded_themes())
+                                              objective.required_themes(), objective.excluded_themes(),
+                                              objective.soft_fields())
         return ranked, outcome, presentation.select(ranked, chosen, objective.mode, keep_all, SEARCH_LIMIT,
                                                     own_query), chosen
 
@@ -379,6 +414,7 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
         ranked, outcome, selection, links = rank(entries)
     items = {item.id: item for item, _, _ in entries}
     revision = state.get("result_revision", 0) + 1
+    again = reconsidered(state, criteria)
     refs = []
     for number, r in enumerate(selection.presented, 1):
         item = items[r.item_id]
@@ -393,7 +429,8 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
             id=item.id, number=number, kind=item.kind, numista_id=numista_id, url=numista_url(numista_id, item.kind),
             identification=candidates[linked] if linked is not None and linked < len(candidates) else None,
             found_by=found[item.id], confidence=r.confidence, verification=r.verification, theme_status=theme_status,
-            shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision))
+            shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0, revision=revision,
+            reconsidered=again.get(item.id, [])))
     considered = [{"id": r.item_id, "found_by": found.get(r.item_id, "")} for r in selection.considered]
     if not refs:  # nothing to present: the list on screen (if any) stays the current one, with its numbers
         return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered,
@@ -421,7 +458,8 @@ def recheck(item: ItemDetails, ref: ResultRef, state: dict) -> tuple[ItemDetails
     hypotheses = [ref.identification] if ref.identification else []
     criteria = SearchCriteria(**state.get("criteria", {}))
     [ranked], _ = evaluation.evaluate([(item, 0 if hypotheses else None, 0)], criteria, hypotheses, item.kind,
-                                      objective.required_themes(), objective.excluded_themes())
+                                      objective.required_themes(), objective.excluded_themes(),
+                                      objective.soft_fields())
     item = item.model_copy(update={"match": evaluation.match_info(ranked)})
     themes = " and ".join(objective.required_themes())
     disagrees = [_DISAGREES[c] for c in ranked.evidence if c in _DISAGREES]
