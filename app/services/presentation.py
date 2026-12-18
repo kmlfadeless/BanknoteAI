@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from app.domain.objective import SearchMode
 from app.domain.ranking import Code, Ranked
 
-THEMATIC_MAX = 8
+THEMATIC_MAX = 5  # a broad search shows a few ranked examples; "show the others" lists the rest
 SUPPORT = (Code.VALUE_MATCH, Code.NUMBER_VERIFIED, Code.SIDE_FEATURE_MATCH, Code.THEME_VERIFIED)
 EXCLUDING = (Code.COUNTRY_EXCLUDED, Code.THEME_EXCLUDED)
 

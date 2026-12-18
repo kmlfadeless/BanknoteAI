@@ -210,7 +210,7 @@ def test_no_request_without_an_open_turn_budget():
     assert session.calls == []
 
 
-def test_one_search_per_turn_and_details_need_their_own_budget():
+def test_one_search_per_turn_and_at_most_one_details_preload():
     session = FakeSession(search_results=[[hit(TYPE_420)], [hit(TYPE_419)]])
     numista = catalog(session)
     with budget.opened(TurnBudget(BudgetLimits())):
@@ -218,8 +218,9 @@ def test_one_search_per_turn_and_details_need_their_own_budget():
         with pytest.raises(CatalogError) as error:  # a second search in the same turn
             numista.browse("coin", ["ca"], "Canada", 1900, 1910, [])
         assert error.value.reason == "budget_catalog_search"
-        with pytest.raises(CatalogError):  # details are not part of a search turn
-            numista.get("numista-420")
+        assert numista.get("numista-420").id == "numista-420"  # one confident match may be preloaded
+        with pytest.raises(CatalogError):  # but never a second one in the same turn
+            numista.get("numista-419")
     assert [path for path, _ in session.calls].count("/types") == 1
     with budget.opened(TurnBudget(BudgetLimits().for_details())):
         assert numista.get("numista-420").id == "numista-420"

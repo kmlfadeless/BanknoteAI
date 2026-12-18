@@ -21,9 +21,9 @@ def chat_with_a_search(chat):
 def test_the_log_shows_every_turn_and_the_steps_that_ran(chat):
     log = chat_with_a_search(chat)
     assert log["format"] == devlog.FORMAT and log["chat"]["kind"] == "banknote"
-    assert [t["customer"] for t in log["turns"]] == ["(new chat)", "Banknote", "By description",
-                                                     "demo republic dollars", "number 2", "it had an eagle"]
-    search = log["turns"][3]
+    assert [t["customer"] for t in log["turns"]] == ["(new chat)", "Banknote", "demo republic dollars",
+                                                     "number 2", "it had an eagle"]
+    search = log["turns"][2]
     nodes = [s["node"] for s in search["steps"]]
     # After the Numista lookup: our names, then the Commons pictures (one after the other).
     assert nodes[:7] == ["analyze_input", "merge_criteria", "identify_item", "search_catalog", "compare_results",

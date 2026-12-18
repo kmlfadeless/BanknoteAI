@@ -156,7 +156,10 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
                       "ids": ", ".join(v for v in (item.catalog_ids.pick, item.catalog_ids.krause) if v)}
         else:
             entry |= _own(ref)
-        entry |= _commons(ref, has_catalog_pictures=bool(entry.get("images")))
+        catalog_pictures = list(entry.get("images") or [])
+        entry |= _commons(ref, has_catalog_pictures=bool(catalog_pictures))
+        if entry.get("images") != catalog_pictures:  # Commons shown: the catalog's pictures if a file fails to load
+            entry["fallbacks"] = catalog_pictures
         items.append(entry)
     return {"intro": view["intro"], "footer": view["footer"] + _expired_note(view, memory, chat_id), "items": items,
             "mine_buttons": bool(view.get("mine_buttons")), "revision": view.get("revision", 0),
