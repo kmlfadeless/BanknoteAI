@@ -94,6 +94,9 @@ def asked_questions(chat):
     return [a.get("fields") for a in chat.state()["objective"].get("history", [])]
 
 
+# The scenarios script what the analyzer returns (its typed reading of each message) and test what local code does
+# with it. Readings the analyzer owns (where it was bought, a removed theme, "worldwide") are scripted as such.
+
 # --- A. The cow conversation: short answers never turn a theme search into a country overview ----------------------
 def test_a_cow_conversation_keeps_the_cow_and_never_floods_found(fx):
     fx.start()
@@ -155,7 +158,7 @@ def test_c_steam_locomotives_ask_the_scope_once_then_stay_bounded(fx):
                    criteria_update={"sides": [{"features": ["steam locomotive"]}]})
     assert texts(reply) == [prompts.question_for("country", "thematic_search", "banknote")]
     assert fx.fixture.requests == 0
-    reply = fx.say("worldwide", intent="relax_constraint")
+    reply = fx.say("worldwide", intent="relax_constraint", criteria_update={"unrestricted_fields": ["country"]})
     state = fx.state()
     assert state["objective"]["statuses"].get("country") == "unrestricted"
     # No hypothesis from our model: a catalog page could not show what is depicted, so no request is made.
@@ -189,7 +192,8 @@ def test_e_forgetting_the_theme_turns_into_an_overview(fx):
     fx.say("Indian banknotes with cows", intent="describe", search_mode="thematic_search",
            criteria_update={"place": "India", "sides": [{"features": ["cows"]}]})
     assert fx.state()["objective"]["mode"] == "thematic_search"
-    fx.say("Actually, forget the cows. Show all denominations.", intent="describe")
+    fx.say("Actually, forget the cows. Show all denominations.", intent="describe", search_mode="currency_overview",
+           criteria_update={"removed_features": ["cows"]})
     state = fx.state()
     assert state["objective"]["themes"] == [] or all(t["status"] != "required" for t in state["objective"]["themes"])
     assert state["objective"]["mode"] == "currency_overview" and fx.fixture.calls["browse"] == 1
@@ -227,7 +231,7 @@ def test_g_any_denomination_with_elephants_searches_without_more_questions(fx):
 # --- H. German trains, but not electric trains ------------------------------------------------------------------------
 def test_h_an_excluded_theme_is_kept_as_an_exclusion(fx):
     fx.start()
-    fx.say("German banknotes with trains, but not electric trains", intent="describe",
+    fx.say("German banknotes with trains, but not electric trains", intent="describe", search_mode="thematic_search",
            criteria_update={"place": "Germany", "sides": [{"features": ["trains"]}],
                             "excluded_features": ["electric trains"]})
     objective = fx.state()["objective"]
@@ -241,7 +245,7 @@ def test_h_an_excluded_theme_is_kept_as_an_exclusion(fx):
 def test_i_where_it_was_bought_is_not_the_issuer(fx):
     fx.start()
     fx.say("I bought it in Germany, but I think it is Austrian", intent="describe",
-           criteria_update={"place": "Austria"})
+           criteria_update={"place": "Austria", "bought_in": "Germany"})
     criteria = fx.state()["criteria"]
     assert criteria["countries"] == ["at"] and criteria["bought_in"] and "de" not in criteria["countries"]
 

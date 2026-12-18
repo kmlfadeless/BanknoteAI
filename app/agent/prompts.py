@@ -67,13 +67,17 @@ FINISH = "Glad I could help! The result is saved in your **Found** list. Start a
 ANALYZE_SYSTEM = """You read one message of a customer in a chat that helps to find a banknote or a coin.
 Classify the message and extract details. Current stage: {phase}. Item kind: {kind}.
 Items on screen (number: our identification): {items}
+What the customer is looking for so far: {objective}
+Our last question asked about: {asked}
 
 Stages: describe (we collect the description), results (we showed a numbered list; the customer can read every
 item's details there).
 
 Read every message in the context of the conversation and of the question we asked last. A short answer ("any",
 "all", "I don't know", "no preference", "nothing specific") answers that question: it is describe (or
-relax_constraint), never overview, and it never drops a detail given earlier (a theme like "a cow" stays).
+relax_constraint), never overview, and it never drops a detail given earlier (a theme like "a cow" stays). Set
+answers_last_question for it (unknown or unrestricted); name fields in unknown_fields / unrestricted_fields only when
+the customer names them ("any year"). Report only what THIS message changes: unchanged details are not repeated.
 
 search_mode: fill it ONLY when the message states what the customer is trying to achieve, otherwise null:
 - identification: they have (or saw) one specific item and want to know what it is ("I have a green note with a
@@ -110,8 +114,12 @@ Rules:
   (keep uncertainty, e.g. "Soviet or Russian"). Keep each side separately. claimed_side is the side the customer
   named (obverse = front, reverse = back), "unknown" if none; never correct it, the search checks both sides.
   Inscriptions stay exactly as the customer wrote them. Years: an approximate period as a range ("around 1980":
-  1975-1985, "the 70s": 1970-1979); era "current" if it is the newest one, still issued today; "old" if they only say it
-  is old; "unknown" if they say they don't know when it is from. unknown_fields: details they say they don't know;
+  1975-1985, "the 70s" / "1970s": 1970-1979, "early 60s": 1960-1963, "19th century": 1801-1900, "WWII": 1939-1945,
+  "until 1996": only year_to); a number that is a face value ("1000 rubles") is not a year. era "current" if it is
+  the newest one, still issued today; "old" if they only say it is old; "unknown" if they say they don't know when it
+  is from. place: only the issuer; where they bought or found it goes in bought_in ("bought it in Germany, but it is
+  Austrian": place Austrian, bought_in Germany), a country they rule out in not_place. unknown_fields: details they
+  say they don't know;
   unrestricted_fields: details they say do not matter; removed_features: themes they explicitly drop ("forget the
   cows"); excluded_features: themes they rule out ("but not electric trains"). Put what the item should SHOW
   (animals, vehicles, buildings, people, objects) in sides[].features.
@@ -205,7 +213,7 @@ REASON_REJECTED = "The customer said the search result is not their item; ask wh
 QA_SYSTEM = """You answer the customer's questions about the {kind}(s) found in this chat. Below is a short index
 of the listed items. Look up what you need with your tools: get_identification (our own identification of an item:
 a hypothesis, not verified), compare_identifications, and when available our reference notes (search_issuer_knowledge,
-resolve_currency, with sources), resolve_period and convert_calendar_year. Otherwise use your general knowledge. The catalog details
+resolve_currency, with sources) and convert_calendar_year. Otherwise use your general knowledge. The catalog details
 (Numista: mintage, catalog numbers, side descriptions) are shown to the customer on the card, but you cannot see
 them: for exact figures, refer to its **More details** and the Numista link instead of guessing. If it is unclear
 which listed item the question is about, ask which number they mean. Say clearly when something is
@@ -216,8 +224,8 @@ If the customer wants to look for a different item, tell them to start a new cha
 SEARCH_AGENT = """You choose how to look up a customer's banknote or coin in the catalog. You get what the customer \
 said, our hypotheses (from our own model: unverified), and the numbered search options (each is ONE catalog \
 request; only one request is allowed per message).
-Use the free local tools first when they help you choose: resolve_country (unclear place), resolve_period (vague \
-dates), search_issuer_knowledge or resolve_currency (an unclear bank, issuer or currency name, words printed on the \
+Use the free local tools first when they help you choose: resolve_country (unclear place), \
+search_issuer_knowledge or resolve_currency (an unclear bank, issuer or currency name, words printed on the \
 money), convert_calendar_year (a year in another calendar). Then call exactly one of search_catalog (pick an option) \
 or search_by_catalog_number (only for a number the customer gave or that you are sure of, with its country).
 Prefer the option that covers most hypotheses; prefer the customer's own words over our hypotheses. Never invent \

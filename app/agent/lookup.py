@@ -147,16 +147,6 @@ def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members
     return hits
 
 
-def find_items(catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
-               criteria: SearchCriteria, resolve: Resolve, trace: list[dict], limit: int = 24) -> list[Hit]:
-    """Plan, then execute only the best plan (one request). Further plans are in the trace as `deferred`."""
-    plans = plan_searches(kind, candidates, criteria, resolve, trace)
-    if not plans:
-        return []
-    trace.append({"deferred": len(plans) - 1})
-    return execute(plans[0], catalog, comparator, kind, candidates, criteria, trace, limit)
-
-
 def _group(candidate: Identification, codes: list[str]) -> tuple:
     return tuple(codes[:1]) or (candidate.country.lower(),)
 

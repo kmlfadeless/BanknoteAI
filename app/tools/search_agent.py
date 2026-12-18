@@ -152,10 +152,6 @@ class AgentRun:
         return {"outcome": self.outcome, "model_calls": self.model_calls, "tools_offered": self.tools_offered,
                 "steps": self.steps, "retrieval": self.retrieval, "selected_by": "model"}
 
-    @property
-    def stopped(self) -> str:  # older name (developer logs)
-        return self.outcome
-
 
 KNOWLEDGE_TOOLS = ("search_issuer_knowledge", "resolve_currency", "search_theme_knowledge")
 

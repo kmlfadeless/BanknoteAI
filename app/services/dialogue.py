@@ -1,12 +1,12 @@
 """Dialogue policy: how one message changes the search objective, and what to do next (no model, no HTTP).
 
-`apply_turn` (the constraint manager) folds one message into the objective:
-- values the customer gave become required (a hedged one uncertain) and clear an earlier "unknown";
-- "any", "I don't know", "nothing specific" are read against the question we asked last;
-- "any denomination", "worldwide" relax a field; "forget the cow" removes a theme; "but not electric trains" excludes
-  one; a relaxation never removes another field or a theme;
-- the search mode changes only when the customer means it: a short reply never switches mode, and an overview never
-  silently drops a required theme.
+`apply_turn` (the constraint manager) folds the analyzer's typed reading of one message into the objective. The
+analyzer (one structured LLM call) says what the message means; this code only applies it, with a few safeguards:
+- values the customer gave become required and clear an earlier "unknown";
+- a reply to our last question ("any", "I don't know": CriteriaUpdate.answers_last_question) applies to the fields
+  we asked about; a SHORT reply never removes a theme or another value and never switches the mode;
+- named fields are relaxed (unrestricted_fields) or marked unknown; removed / excluded themes come from the reading;
+- the mode changes only when the customer means it, and an overview never silently drops a required theme.
 
 `decide` (the clarification policy) chooses ONE next step: ask about the most useful open field (never one that is
 unknown, unrestricted or already asked in this mode), search, show a currency, acknowledge without a new search, or
@@ -29,8 +29,6 @@ from app.domain.objective import (
     ThemeTerm,
     status_of,
 )
-from app.domain.replies import read_reply
-
 S = ConstraintStatus
 # (text) -> country codes: the local country finder (to tell "except India" from "except birds").
 Resolve = Callable[[str], list[str]]
@@ -43,6 +41,16 @@ GAIN = {
     SearchMode.CATALOG_LOOKUP: {"country": 3.0},
 }
 MIN_EVIDENCE_TO_SEARCH = 4  # SearchCriteria.specificity() for identifying one item
+SHORT_REPLY_WORDS = 4  # "any", "I don't know", "no preference": an answer, never a new objective
+# Safeguard for the commonest bare replies (exact, whole message): they answer our last question even when the
+# analyzer misreads them (e.g. "any" as an overview request). Everything else is the analyzer's reading.
+BARE_REPLIES = {"any": "unrestricted", "all": "unrestricted", "anything": "unrestricted", "either": "unrestricted",
+                "no preference": "unrestricted", "doesn't matter": "unrestricted", "any is fine": "unrestricted",
+                "i don't know": "unknown", "don't know": "unknown", "no idea": "unknown", "not sure": "unknown"}
+
+
+def bare_reply(text: str) -> str | None:
+    return BARE_REPLIES.get(" ".join(text.lower().replace("’", "'").strip(" .!?").split()))
 
 
 def has_value(criteria: SearchCriteria, objective: SearchObjective, name: str) -> bool:
@@ -119,7 +127,9 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     """`before`: the criteria before this message; `after`: with this message's values merged (place, period)."""
     obj = objective.model_copy(deep=True)
     criteria = after.model_copy(deep=True)
-    reading = read_reply(text)
+    update = update or CriteriaUpdate()
+    answer = bare_reply(text) or update.answers_last_question
+    short = bool(answer) and len(text.split()) <= SHORT_REPLY_WORDS
     changes: dict = {"added": [], "removed": [], "relaxed": [], "relaxed_values": [], "unknown": [],
                      "themes_added": [], "themes_removed": [], "themes_excluded": [], "mode": None, "codes": []}
     old, new = _values(before, objective), _values(criteria, objective)
@@ -135,7 +145,7 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
                           and f not in given]
 
     # Themes: what the customer wants to see on the item.
-    removed_words = [*reading.removed_themes, *(update.removed_features if update else [])]
+    removed_words = [] if short else update.removed_features  # a short answer never drops a theme
     for word in removed_words:
         if any(_covers(word, t.term) for t in obj.themes) or any(
                 _covers(word, f) for s in criteria.sides for f in s.features):
@@ -145,14 +155,14 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
                 for s in criteria.sides]})
             criteria = criteria.model_copy(update={"sides": [s for s in criteria.sides if not s.is_empty()]})
             changes["themes_removed"].append(word)
-    for side in (update.sides if update else []):
+    for side in update.sides:
         for feature in side.features:
             if any(_covers(word, feature) for word in removed_words):
                 continue
             if not any(_same_theme(feature, t.term) for t in obj.themes):
                 obj.themes.append(ThemeTerm(term=feature.strip().lower()))
                 changes["themes_added"].append(feature)
-    for word in [*reading.excluded_themes, *(update.excluded_features if update else [])]:
+    for word in update.excluded_features:
         codes = resolve(word)
         if codes:  # "any country except India": a place, not a theme
             kept = [c for c in criteria.countries if c not in codes]
@@ -166,19 +176,19 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
             changes["themes_excluded"].append(word)
 
     # Unknown / unrestricted fields.
-    unrestricted = [*reading.unrestricted, *(update.unrestricted_fields if update else [])]
-    unknown = [*reading.unknown, *(update.unknown_fields if update else [])]
-    if reading.applies_to_asked and not (reading.unknown or reading.unrestricted):  # named fields: just those
+    unrestricted, unknown = list(update.unrestricted_fields), list(update.unknown_fields)
+    if short:  # a short answer only concerns what we asked (or, nothing asked, fields without a value)
+        allowed = obj.asked or [f for f in FIELDS if not has_value(criteria, obj, f)]
+        unrestricted = [f for f in unrestricted if f in allowed]
+        unknown = [f for f in unknown if f in allowed]
+    if answer and not (unknown or unrestricted):  # named fields: just those
         if obj.asked:
-            (unknown if reading.applies_to_asked == "unknown" else unrestricted).extend(obj.asked)
-            changes["codes"].append(f"short_reply_{reading.applies_to_asked}_for_asked")
-        elif reading.applies_to_asked == "unrestricted":  # "any" with no open question: every open field
-            open_fields = [f for f in ("country", "denomination", "period", "colors")
-                           if status_of(obj, f, has_value(criteria, obj, f)) == S.UNSPECIFIED]
-            unrestricted.extend(open_fields)
-            changes["codes"].append("short_reply_relaxes_open_fields")
-    if reading.general and obj.asked:  # "nothing specific": the asked fields do not matter
-        unrestricted.extend(obj.asked)
+            (unknown if answer == "unknown" else unrestricted).extend(obj.asked)
+            changes["codes"].append(f"reply_{answer}_for_asked")
+        elif answer == "unrestricted":
+            unrestricted.extend(f for f in ("country", "denomination", "period", "colors")
+                                if status_of(obj, f, has_value(criteria, obj, f)) == S.UNSPECIFIED)
+            changes["codes"].append("reply_relaxes_open_fields")
     for name in dict.fromkeys(unrestricted):
         if name not in FIELDS or name == "theme" or name in given:
             continue
@@ -195,7 +205,7 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
         obj.statuses.setdefault("period", S.UNKNOWN)
 
     # The search mode.
-    mode = _next_mode(obj, criteria, reading, proposed_mode, changes, intent, update)
+    mode = _next_mode(obj, criteria, short, proposed_mode, changes, intent, update)
     if mode != obj.mode:
         changes["mode"] = {"from": str(obj.mode), "to": str(mode)}
         obj.mode = mode
@@ -204,26 +214,26 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     return TurnResult(obj, criteria, {k: v for k, v in changes.items() if v})
 
 
-def _next_mode(obj: SearchObjective, criteria: SearchCriteria, reading, proposed: SearchMode | None,
-               changes: dict, intent: str, update: CriteriaUpdate | None) -> SearchMode:
+def _next_mode(obj: SearchObjective, criteria: SearchCriteria, short: bool, proposed: SearchMode | None,
+               changes: dict, intent: str, update: CriteriaUpdate) -> SearchMode:
     current = obj.mode
-    if reading.is_bare():  # "any", "I don't know": an answer, never a new objective
+    if short:  # "any", "I don't know": an answer, never a new objective
         if proposed and proposed != current:
             changes["codes"].append("short_reply_keeps_mode")
         return current
-    candidate = reading.mode_hint or proposed
-    if reading.general and not reading.mode_hint == SearchMode.CURRENCY_OVERVIEW:
-        candidate = SearchMode.THEMATIC_SEARCH if obj.required_themes() else (
-            SearchMode.CURRENCY_OVERVIEW if has_value(criteria, obj, "country") or criteria.currency else current)
+    candidate = proposed
     if candidate is None:
-        if update and update.catalog_number and current == SearchMode.IDENTIFICATION and not obj.required_themes():
+        if update.catalog_number and current == SearchMode.IDENTIFICATION and not obj.required_themes():
             return SearchMode.CATALOG_LOOKUP
         return current
     if candidate == SearchMode.CURRENCY_OVERVIEW and obj.required_themes():
         changes["codes"].append("overview_keeps_required_theme")  # relaxing never drops "cow"
         return SearchMode.THEMATIC_SEARCH
+    if candidate == SearchMode.THEMATIC_SEARCH and not obj.required_themes() and not criteria.material:
+        # "In general", but no theme to look for: the customer's currency or country as a whole, else no change.
+        return SearchMode.CURRENCY_OVERVIEW if has_value(criteria, obj, "country") or criteria.currency else current
     if candidate == SearchMode.IDENTIFICATION and current != SearchMode.IDENTIFICATION \
-            and reading.mode_hint != SearchMode.IDENTIFICATION and intent != "change_search_mode":
+            and intent != "change_search_mode":
         return current  # the model's default reading does not undo a thematic or overview objective
     if candidate == SearchMode.CATALOG_LOOKUP and not criteria.catalog_number:
         return current
@@ -303,6 +313,12 @@ def ask_record(objective: SearchObjective, decision: Decision) -> SearchObjectiv
     obj.asked = list(decision.fields)
     obj.history.append(Asked(fields=list(decision.fields), mode=obj.mode, code=decision.code))
     return obj
+
+
+def objective_of(state: dict) -> SearchObjective:
+    """The chat's search objective; chats saved before objectives existed get one from their criteria."""
+    data = state.get("objective")
+    return SearchObjective(**data) if data else objective_from_legacy(state)
 
 
 def objective_from_legacy(state: dict) -> SearchObjective:
