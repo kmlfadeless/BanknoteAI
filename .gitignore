@@ -33,3 +33,4 @@ chat-*.json
 
 # Live model test counts (our own numbers: requests, tokens per stage)
 .live-llm-budget.json
+.live-llm-budget.json.*

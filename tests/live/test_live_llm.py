@@ -167,3 +167,82 @@ def test_a_correction_in_a_follow_up(live):
     assert state["criteria"]["countries"] == ["by"] and state["criteria"]["year_from"] == 1992
     assert "by" in countries_of(live.hypotheses())
     assert any("squirrel" in t["term"] for t in state["objective"]["themes"])
+
+
+# --- Prepared scenarios with the production configuration (not yet run: they spend the live budget) ---------------
+# The dependencies are built like create_chat_service builds them (the tool-calling search agent, the tool
+# registry, the QA agent, lazy pictures), with synthetic external providers: the synthetic catalog of
+# tests/test_behaviour.py (summaries from lookups, full records from `get`), fake Commons pictures. Run them with
+# `make test-llm` and `-k production` when the budget allows (about 2-4 requests each).
+@pytest.fixture
+def production():
+    from app.agent.qa_agent import build_qa_agent
+    from app.tools import build_registry
+    from tests.test_behaviour import SYNTHETIC, SyntheticCatalog
+
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not key:
+        pytest.skip("no OpenRouter key")
+    model = create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+                              max_retries=0, callbacks=[BUDGET])
+    catalog, registry = SyntheticCatalog(SYNTHETIC), build_registry(None)
+    memory, store = ShortTermMemory(ttl_seconds=3600), InMemoryResultsStore()
+    deps = Dependencies(brain=LlmBrain(model), tools=make_tools(FakePictures()), store=store,
+                        qa_agent=build_qa_agent(model, registry), catalog=catalog, memory=memory,
+                        comparator=LocalComparator(), registry=registry, search_model=model, lazy_pictures=True)
+    service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
+                          catalog)
+    service.usage = TurnLog()
+    chat_id = service.new_chat("user-1")
+
+    class Production:
+        id, fixture = chat_id, catalog
+
+        def start(self, kind="banknote", era=None):
+            service.choose_kind("user-1", chat_id, kind)
+            if era:
+                service.choose_period("user-1", chat_id, era)
+
+        def say(self, text):
+            before = sum(catalog.calls[f] for f in ("search", "browse", "number"))
+            reply = service.send("user-1", chat_id, text)
+            assert sum(catalog.calls[f] for f in ("search", "browse", "number")) - before <= 1
+            assert catalog.calls["details"] <= 1
+            return reply
+
+        def state(self):
+            return service._graph.get_state({"configurable": {"thread_id": chat_id}}).values
+
+        def results(self):
+            return [r["id"] for r in self.state().get("results", [])]
+
+    return Production()
+
+
+def test_production_broad_zero_euro_discovery(production):
+    production.start("banknote", "modern")
+    production.say("Show me some zero euro souvenir notes")
+    results = production.results()
+    assert results and all(r.startswith("zx-") for r in results) and len(results) <= 5
+
+
+def test_production_thematic_search_finds_the_elephant_note(production):
+    production.start("banknote", "modern")
+    production.say("Indian banknotes that show elephants, any value")
+    assert production.state()["objective"]["mode"] == "thematic_search"
+    assert "ix-10" in production.results() and "ix-5" not in production.results()
+
+
+@pytest.mark.parametrize("words, expected", [("five thousand rubles", "bx-5000"), ("a 25 rubles note", "bx-25")])
+def test_production_face_values_in_words_and_digits(production, words, expected):
+    production.start("banknote", "historical")
+    production.say(f"Belarus, {words}, 1992")
+    assert production.results()[:1] == [expected]
+
+
+def test_production_correction_replaces_the_issuer(production):
+    production.start("banknote", "historical")
+    production.say("A Russian 1 ruble note from 1961")
+    production.say("Sorry, it is Belarusian, 5 rubles from 1992")
+    state = production.state()
+    assert state["criteria"]["countries"] == ["by"] and production.results()[:1] == ["bx-5"]
