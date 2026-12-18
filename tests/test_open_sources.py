@@ -201,30 +201,65 @@ def results(chat):
     return {r["numista_id"]: ResultRef(**r) for r in chat.state()["results"]}
 
 
-def test_commons_first_then_each_source_only_for_what_is_still_missing(chat):
-    chat.pictures.files = DEMO_FILES  # Commons: the 20 dollars only
+ALL_FACTS = {"years": "2010", "material": "cotton paper", "dimensions": "151 x 76 mm", "notes": "Smithsonian's note"}
+
+
+def cascade_chat(chat):
+    """Commons has the 20 dollars; Smithsonian has the 50 (every fact) and the 20 (years only); Europeana has all
+    three; Openverse has the 10."""
+    chat.pictures.files = DEMO_FILES
     smithsonian = FakeSource("smithsonian", [
-        find("smithsonian", "Demo Republic 50 dollars 2010", years="2010", material="cotton paper"),
+        find("smithsonian", "Demo Republic 50 dollars 2010", **ALL_FACTS),
         find("smithsonian", "Demo Republic 20 dollars 2003", years="2003")])
     europeana = FakeSource("europeana", [
-        find("europeana", "Demo Republic 50 dollars 2010", years="2009", material="polymer?",
-             dimensions="151 x 76 mm", notes="Europeana's note"),
-        find("europeana", "Demo Republic 10 dollars 2001")])
+        find("europeana", "Demo Republic 50 dollars 2010", years="2009", material="polymer?", notes="Europeana's"),
+        find("europeana", "Demo Republic 20 dollars 2003", years="2004", material="paper", dimensions="145 mm"),
+        find("europeana", "Demo Republic 10 dollars 2001", years="2001")])
     openverse = FakeSource("openverse", [find("openverse", "Demo Republic 10 dollars 2005")], has_facts=False)
     chat.graph_deps.open_sources = [smithsonian, europeana, openverse]
     describe(chat)
+    return smithsonian, europeana, openverse
+
+
+def test_both_museums_are_always_asked_and_pictures_keep_their_priority(chat):
+    smithsonian, europeana, openverse = cascade_chat(chat)
     by_id = results(chat)
-    assert {p.source for p in by_id["N#D2"].pictures} == {""}  # Commons found it: no other picture replaces it
-    assert {p.source for p in by_id["N#D3"].pictures} == {"smithsonian"}  # the first source that fits
-    assert {p.source for p in by_id["N#D1"].pictures} == {"europeana"}  # Smithsonian had none for it
+    # Commons supplied the 20's pictures and Smithsonian every fact of the 50: both museums were asked all the same.
+    assert smithsonian.queries and europeana.queries
+    assert {p.source for p in by_id["N#D2"].pictures} == {""}  # Commons' pictures are never replaced
+    assert {p.source for p in by_id["N#D3"].pictures} == {"smithsonian"}  # then the first source that fits
+    assert {p.source for p in by_id["N#D1"].pictures} == {"europeana"}
     assert openverse.queries == []  # every item had a picture before Openverse: never asked
+    for numista_id in ("N#D2", "N#D3"):  # a link to each museum's record, also where nothing was missing
+        assert [(f.source, f.url.split("/")[2]) for f in by_id[numista_id].open_sources] == [
+            ("Smithsonian", "smithsonian.example"), ("Europeana", "europeana.example")]
     fifty = by_id["N#D3"].open_sources
-    assert [f.source for f in fifty] == ["Smithsonian", "Europeana"]
-    assert (fifty[0].years, fifty[0].material) == ("2010", "cotton paper")  # Smithsonian's facts stay
-    assert (fifty[1].years, fifty[1].material, fifty[1].dimensions, fifty[1].notes) == (
-        "", "", "151 x 76 mm", "Europeana's note")  # Europeana only fills what was missing
+    assert fifty[0].model_dump(include=set(ALL_FACTS)) == ALL_FACTS  # Smithsonian's facts stay
+    assert fifty[1].missing() == set(ALL_FACTS)  # Europeana: only its link, nothing was missing
+    twenty = by_id["N#D2"].open_sources
+    assert twenty[0].years == "2003" and (twenty[1].years, twenty[1].material, twenty[1].dimensions) == (
+        "", "paper", "145 mm")  # Europeana fills only what Smithsonian lacked, never its years
     report = chat.state()["picture_search"]["sources"]
-    assert set(report) == {"smithsonian", "europeana"} and report["smithsonian"]["pictures_for"] == 1
+    assert report["smithsonian"]["linked"] == 2 and report["europeana"]["linked"] == 3
+    assert report["openverse"] == {"skipped": "every item has a picture"}
+
+
+def test_the_numista_and_museum_links_are_shown_together(chat, client):
+    cascade_chat(chat)
+    items = {i["numista_id"]: i for i in chat.service.view(chat.id)["messages"][-1]["picker"]["items"]}
+    twenty = items["N#D2"]
+    # The demo catalog has no web links: its source line is "Numista · N#D2" (a link with the real catalog).
+    assert twenty["numista_id"] == "N#D2" and [m["source"] for m in twenty["museum"]] == ["Smithsonian", "Europeana"]
+    from langchain_core.messages import AIMessage
+
+    from app.agent import render
+    ref = results(chat)["N#D2"]  # the card layout (older saved chats) shows them too
+    view = {"type": "cards", "refs": [ref.model_dump()], "footer": ""}
+    [card] = render.card_view(AIMessage("", additional_kwargs={render.VIEW_KEY: view}), chat.memory, chat.id)["cards"]
+    assert card["numista_id"] == "N#D2" and [m["url"] for m in card["museum"]] == [m["url"] for m in twenty["museum"]]
+    chat.service.mark_mine("user-1", chat.id, twenty["number"])
+    page = client.get("/found").get_data(as_text=True)
+    assert "Numista · N#D2" in page and all(m["url"] in page for m in twenty["museum"])
 
 
 def test_openverse_is_the_last_resort_and_gives_pictures_only(chat):
@@ -310,7 +345,9 @@ def test_the_lazy_enrichment_saves_the_museum_records_too(chat):
         find("smithsonian", "Demo Republic 20 dollars 2003", years="2003")])]
     chat.start()
     chat.say(intent="describe", criteria_update=LIST)
-    chat.service.enrich_pictures("user-1", chat.id, chat.state()["published_revision"])
+    answer = chat.service.enrich_pictures("user-1", chat.id, chat.state()["published_revision"])
+    number = results(chat)["N#D2"].number
+    assert [m["source"] for m in answer["items"][number]["museum"]] == ["Smithsonian"]  # the page adds the link
     rows = {r.numista_id: r for r in chat.store.of_chat(chat.id)}
     assert [f.source for f in rows["N#D2"].open_sources] == ["Smithsonian"]
     assert [p.source for p in rows["N#D2"].pictures] == ["smithsonian"]

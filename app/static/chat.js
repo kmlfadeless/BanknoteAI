@@ -142,7 +142,7 @@
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
         (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
-        `<br><span class="source">${render(source)}</span>`;
+        `<br><span class="source">${render(source)}${museumLinks(item.museum)}</span>`;
       if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
       if (active && picker.mine_buttons) {
         const actions = document.createElement("div");
@@ -213,12 +213,17 @@
     if (pickers[pickers.length - 1] !== div || data.revision !== revision) return;
     Object.entries(data.items || {}).forEach(([number, item]) => {
       const card = div.querySelector(`.result-card[data-number="${number}"]`);
-      if (!card || !item.images) return;
+      if (!card) return;
+      const about = card.querySelector(".result-about");
+      const source = about.querySelector(".source");
+      if (item.museum && source && !source.querySelector(".museum-links")) {
+        source.insertAdjacentHTML("beforeend", museumLinks(item.museum));
+      }
+      if (!item.images) return;
       const box = card.querySelector(".result-pictures");
       const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].map((img) => img.src);
       box.replaceChildren(...item.images.map((src, i) =>
         picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box))));
-      const about = card.querySelector(".result-about");
       if (item.credits && !about.querySelector(".picture-credit")) {
         const source = about.querySelector(".source");
         about.insertBefore(credits(item.credits), source);
@@ -273,6 +278,14 @@
       card.classList.toggle("is-mine", yours);
       card.querySelector(".mine-badge").hidden = !yours;
     });
+  }
+
+  // The item's pages in museum collections (Smithsonian, Europeana), after its Numista link.
+  function museumLinks(list) {
+    if (!list || !list.length) return "";
+    const links = list.map((m) =>
+      `<a href="${escape(m.url)}" target="_blank" rel="noopener noreferrer">${escape(m.source)}</a>`);
+    return `<span class="museum-links"> · Museum record${list.length > 1 ? "s" : ""}: ${links.join(", ")}</span>`;
   }
 
   // Open-licence pictures: their source, authors and licences, linked to the file pages (the licences ask for it).
@@ -457,7 +470,7 @@
       const source = document.createElement("p");
       source.className = "source";
       source.innerHTML = render(card.url ? `Source: [Numista · ${card.numista_id}](${card.url})`
-                                        : `Source: Numista · ${card.numista_id}`);
+                                        : `Source: Numista · ${card.numista_id}`) + museumLinks(card.museum);
       article.appendChild(source);
       div.appendChild(article);
     });
