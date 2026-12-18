@@ -48,18 +48,22 @@ class Session:
         return Response()
 
 
-def si_row(title="Demo Republic 50 dollars 2010", access="CC0", media_access="CC0"):
+def si_row(title="Demo Republic 50 dollars 2010", media_access="CC0", link="record_link"):
+    """A row as the verified Smithsonian Open Access v1.0 schema has it (19 Dec 2026)."""
     return {"id": "edanmdm-nmah_1", "title": title, "content": {
         "descriptiveNonRepeating": {
-            "record_link": "https://collections.si.edu/search/detail/edanmdm:nmah_1",
-            "data_source": "National Museum of American History", "metadata_usage": {"access": access},
-            "online_media": {"media": [{"type": "Images", "thumbnail": "https://ids.si.edu/ids/thumb/1",
+            link: "https://collections.si.edu/search/detail/edanmdm:nmah_1",
+            "data_source": "National Museum of American History",
+            "online_media": {"media": [{"thumbnail": "https://ids.si.edu/ids/thumb/1",
                                         "content": "https://ids.si.edu/ids/full/1",
                                         "usage": {"access": media_access}}]}},
         "freetext": {"date": [{"label": "Date", "content": "2010"}],
-                     "physicalDescription": [{"label": "Medium", "content": "cotton paper"},
-                                             {"label": "Dimensions", "content": "151 x 76 mm"}],
-                     "notes": [{"label": "General", "content": "A note of the demo series."}]}}}
+                     "physicalDescription": [{"label": "Physical Description", "content": "cotton paper"},
+                                             {"label": "Measurements", "content": "151 x 76 mm"}],
+                     "notes": [{"label": "General", "content": "A note of the demo series."}],
+                     "place": [{"label": "Place", "content": "Demo Republic"}]},
+        "indexedStructured": {"date": ["2010s"], "place": ["Demo Republic"], "object_type": ["Paper Money"],
+                              "name": ["Demo Bank"]}}}
 
 
 def si(*rows):
@@ -67,16 +71,20 @@ def si(*rows):
 
 
 def eu_item(title="Demo Republic 50 dollars 2010", rights="http://creativecommons.org/licenses/by-sa/4.0/",
-            record="/2048/demo_50"):
+            record="/2048/demo_50", creator=True):
+    """An item as the verified Europeana Search API v2 schema has it (profile=rich, 19 Dec 2026)."""
     return {"id": record, "title": [title], "edmPreview": ["https://api.europeana.eu/thumbnail/v2/url.json?x=1"],
-            "rights": [rights], "dcCreator": ["Demo Museum"], "year": ["2010"], "dcDescription": ["From Europeana."],
+            "edmIsShownBy": ["https://museum.example/full.jpg"], "edmIsShownAt": ["https://museum.example/item/1"],
+            "rights": [rights], "edmDataProvider": ["Demo Museum"], "country": ["Demo Republic"],
+            "year": ["2010"], "dcDescription": ["From Europeana."],
+            **({"dcCreator": ["A. Engraver"]} if creator else {}),
             "link": f"https://api.europeana.eu/record/v2{record}.json?wskey=SECRET-KEY-123",
             "guid": f"https://www.europeana.eu/item{record}?utm_source=api&wskey=SECRET-KEY-123"}
 
 
 # --- Smithsonian Open Access ----------------------------------------------------------------------------------------
 def test_smithsonian_numismatic_collection_first_then_all_of_the_smithsonian():
-    session = Session(si(), si(si_row(), si_row(title="Other", access="Usage conditions apply")))
+    session = Session(si(), si(si_row(), si_row(title="Other", media_access="Usage conditions apply")))
     source = SmithsonianSource("SI-KEY-123456", session=session)
     [found] = source.search("Demo Republic banknote 2010")
     first, second = (g["params"] for g in session.gets)
@@ -89,13 +97,18 @@ def test_smithsonian_numismatic_collection_first_then_all_of_the_smithsonian():
     facts = found.facts
     assert (facts.source, facts.years, facts.material, facts.dimensions, facts.notes) == (
         "Smithsonian", "2010", "cotton paper", "151 x 76 mm", "A note of the demo series.")
+    assert source.status("Demo Republic banknote 2010") == {"hits": 2, "records": 1}
     source.search("demo republic BANKNOTE 2010")
     assert len(session.gets) == 2  # cached for a day
+    assert source.status("demo republic banknote 2010")["cached"] is True
 
 
-def test_smithsonian_keeps_only_cc0_records_and_pictures():
-    session = Session(si(si_row(access="Usage conditions apply"), si_row(media_access="Usage conditions apply")))
-    assert SmithsonianSource("k", session=session).search("q") == []
+def test_smithsonian_keeps_only_cc0_pictures_and_reads_the_guid_without_a_record_link():
+    marked = si_row()
+    marked["content"]["descriptiveNonRepeating"]["metadata_usage"] = {"access": "Usage conditions apply"}
+    session = Session(si(marked, si_row(media_access="Usage conditions apply"), si_row(link="guid")))
+    [found] = SmithsonianSource("k", session=session).search("q")
+    assert found.picture.page == "https://collections.si.edu/search/detail/edanmdm:nmah_1"
 
 
 # --- Europeana ------------------------------------------------------------------------------------------------------
@@ -107,9 +120,17 @@ def test_europeana_open_pictures_with_their_licence_and_a_public_page_never_the_
     params = session.gets[0]["params"]
     assert params["wskey"] == "EU-KEY-123456" and params["reusability"] == "open" and params["media"] == "true"
     assert found.picture.page == "https://www.europeana.eu/item/2048/demo_50"
-    assert found.picture.licence == "CC BY-SA 4.0" and found.picture.author == "Demo Museum"
+    assert params["profile"] == "rich"
+    assert found.picture.licence == "CC BY-SA 4.0" and found.picture.author == "A. Engraver"
     assert found.facts.source == "Europeana" and found.facts.licence == "CC0" and found.facts.years == "2010"
     assert "SECRET-KEY-123" not in found.model_dump_json()  # the record's API link carries the key: never kept
+
+
+def test_europeana_credits_the_providing_museum_without_a_creator():
+    session = Session({"success": True, "totalResults": 1, "items": [eu_item(creator=False)]})
+    source = EuropeanaSource("k", session=session)
+    [found] = source.search("q")
+    assert found.picture.author == "Demo Museum" and source.status("q") == {"hits": 1, "records": 1}
 
 
 def test_a_link_that_is_not_a_web_link_never_reaches_a_page():
@@ -351,3 +372,53 @@ def test_the_lazy_enrichment_saves_the_museum_records_too(chat):
     rows = {r.numista_id: r for r in chat.store.of_chat(chat.id)}
     assert [f.source for f in rows["N#D2"].open_sources] == ["Smithsonian"]
     assert [p.source for p in rows["N#D2"].pictures] == ["smithsonian"]
+
+
+# --- Diagnostics: the developer log shows what each source did (never a key or a keyed URL) ----------------------
+def test_an_error_is_recorded_by_its_kind_for_the_developer_log():
+    source = SmithsonianSource("SI-KEY-123456", session=Session(429))
+    assert source.search("q") == [] and source.status("q") == {"hits": 0, "records": 0, "error": "HTTP 429"}
+
+
+class FailingSource(FakeSource):
+    """A configured source that answered with an error (as an adapter reports it)."""
+
+    def status(self, query):
+        return {"hits": 0, "records": 0, "error": "Timeout"}
+
+
+def test_the_picture_search_reports_each_source_and_the_developer_log_exports_it(chat):
+    from app.agent import devlog
+
+    chat.pictures.files = []
+    smithsonian = FakeSource("smithsonian", [find("smithsonian", "Demo Republic 20 dollars 2003", years="2003")])
+    smithsonian.status = lambda query: {"hits": 7, "records": 1}
+    chat.graph_deps.open_sources = [smithsonian, FailingSource("europeana", []), FakeSource("openverse", [], False)]
+    describe(chat)
+    report = chat.state()["picture_search"]
+    assert report["active"] == ["smithsonian", "europeana", "openverse"]
+    asked = len(smithsonian.queries)
+    assert report["sources"]["smithsonian"] == {"queries": asked, "hits": 7 * asked, "records": 1, "matched": 1,
+                                                "pictures_for": 1, "linked": 1, "rejected": 0}
+    assert set(report["sources"]["europeana"]["errors"]) == {"Timeout"}
+    text = devlog.to_json(chat.service.developer_log(chat.id))
+    exported = json.loads(text)
+    steps = [s for t in exported["turns"] for s in t["steps"]]
+    pictures = next(s["changes"]["picture_search"] for s in steps if "picture_search" in s.get("changes", {}))
+    assert pictures["active"] == report["active"] and pictures["sources"]["europeana"]["errors"]
+    refs = next(s["changes"]["results"] for s in reversed(steps) if "results" in s.get("changes", {}))
+    two = next(r for r in refs if r["numista_id"] == "N#D2")
+    assert two["pictures"] == ["smithsonian (unverified)"]
+    assert two["open_sources"] == [{"source": "Smithsonian", "url": "https://smithsonian.example/record/"
+                                    "Demo_Republic_20_dollars_2003", "facts": ["years"]}]
+
+
+def test_without_queries_each_active_source_says_why_it_was_not_asked(chat):
+    from app.services import budget
+    from app.services.enrichment import attach_pictures
+
+    chat.graph_deps.open_sources = [FakeSource("smithsonian", [])]
+    describe(chat)
+    with budget.opened(budget.TurnBudget(budget.BudgetLimits(picture_queries=0), user_id="user-1")):
+        update = attach_pictures(chat.graph_deps, chat.state(), chat.id, frozenset({"find_pictures"}))
+    assert update["picture_search"]["sources"] == {"smithsonian": {"skipped": "no queries"}}

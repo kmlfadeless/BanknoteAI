@@ -14,8 +14,10 @@ Numista's data.
 Every source: one short timeout, answers cached in memory for a day, and any error (network, 401, 429, an unexpected
 answer) gives no finds, never a failed search. Errors are logged by type only: a request URL may carry a key.
 
-The Smithsonian and Europeana parsers follow those APIs' published record structure; they read every field
-defensively (a missing or differently shaped field is skipped), and only fields named below are kept.
+The parsers follow the APIs' record structure (Smithsonian Open Access v1.0, Europeana Search API v2 with
+`profile=rich`, Openverse v1); they read every field defensively (a missing or differently shaped field is skipped),
+and only the fields named below are kept. `status(query)` says what the last search of a query returned (raw hits,
+usable records, the error's kind) for the developer log.
 """
 
 from __future__ import annotations
@@ -55,7 +57,8 @@ class OpenSource:
     def __init__(self, timeout: float = TIMEOUT, session: requests.Session | None = None, clock=time.monotonic):
         self._session = session or requests.Session()
         self._timeout, self._clock = timeout, clock
-        self._cache: dict[str, tuple[float, list[OpenFind]]] = {}
+        self._cache: dict[str, tuple[float, list[OpenFind], int]] = {}
+        self._status: dict[str, dict] = {}  # per query: the last search's hits, records, error (no key, no URL)
         self._lock = threading.Lock()
 
     def search(self, query: str) -> list[OpenFind]:
@@ -63,17 +66,27 @@ class OpenSource:
         with self._lock:
             cached = self._cache.get(key)
             if cached and self._clock() - cached[0] < CACHE_SECONDS:
+                self._status[key] = {"hits": cached[2], "records": len(cached[1]), "cached": True}
                 return cached[1]
         try:
-            found = self._search(query)
+            found, hits = self._search(query)
         except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
-            log.warning("%s search failed: %s", self.name, _problem(error))
+            problem = _problem(error)
+            log.warning("%s search failed: %s", self.name, problem)
+            with self._lock:
+                self._status[key] = {"hits": 0, "records": 0, "error": problem}
             return []  # not cached: tried again next time
         with self._lock:
             if len(self._cache) >= CACHE_SIZE:
                 self._cache.pop(next(iter(self._cache)))
-            self._cache[key] = (self._clock(), found)
+            self._cache[key] = (self._clock(), found, hits)
+            self._status[key] = {"hits": hits, "records": len(found)}
         return found
+
+    def status(self, query: str) -> dict:
+        """What the last search of this query returned: {"hits", "records", "error"?, "cached"?}."""
+        with self._lock:
+            return dict(self._status.get(query.lower(), {}))
 
     def _get(self, url: str, params: dict, headers: dict | None = None) -> dict:
         response = self._session.get(url, params=params, headers=headers, timeout=self._timeout)
@@ -83,7 +96,8 @@ class OpenSource:
             raise ValueError("unexpected answer")
         return body
 
-    def _search(self, query: str) -> list[OpenFind]:
+    def _search(self, query: str) -> tuple[list[OpenFind], int]:
+        """(the usable records, how many the source returned)."""
         raise NotImplementedError
 
 
@@ -107,31 +121,37 @@ class SmithsonianSource(OpenSource):
         super().__init__(**kwargs)
         self._key = api_key
 
-    def _search(self, query: str) -> list[OpenFind]:
+    def _search(self, query: str) -> tuple[list[OpenFind], int]:
         for q in (f"{query} AND unit_code:NMAH AND online_media_type:Images", f"{query} AND online_media_type:Images"):
             body = self._get(self.API, {"api_key": self._key, "q": q, "rows": ROWS, "start": 0})
-            rows = (body.get("response") or {}).get("rows") or []
+            rows = [r for r in (body.get("response") or {}).get("rows") or [] if isinstance(r, dict)]
             if rows:
-                return [f for f in (_smithsonian(row) for row in rows) if f]
-        return []
+                return [f for f in (_smithsonian(row) for row in rows) if f], len(rows)
+        return [], 0
 
 
 def _smithsonian(row: dict) -> OpenFind | None:
+    """`title`; `content.descriptiveNonRepeating`: `record_link` (or `guid`), `online_media.media[]` (`thumbnail`,
+    `content`, `usage.access`); `content.freetext` (`date`, `physicalDescription`, `notes`: label / content lists);
+    `content.indexedStructured.date`. Only a CC0 picture is used (and its record's facts kept)."""
     content = row.get("content") or {}
     plain = content.get("descriptiveNonRepeating") or {}
-    if (plain.get("metadata_usage") or {}).get("access") != "CC0":
-        return None  # only CC0 records: their pictures and facts may be saved
+    if (plain.get("metadata_usage") or {}).get("access") not in (None, "CC0"):
+        return None  # a record marked other than CC0: neither its picture nor its facts
     title = _text(row.get("title") or (plain.get("title") or {}).get("content"))
-    page = _link(plain.get("record_link"))
+    page = _link(plain.get("record_link")) or _link(plain.get("guid"))
     media = [m for m in ((plain.get("online_media") or {}).get("media") or [])
-             if isinstance(m, dict) and m.get("type") == "Images" and (m.get("usage") or {}).get("access") == "CC0"]
-    image = _link(media[0].get("thumbnail") or media[0].get("content")) if media else ""
+             if isinstance(m, dict) and m.get("type") in (None, "Images")
+             and (m.get("usage") or {}).get("access") == "CC0"]
+    image = next((_link(m.get("thumbnail")) or _link(m.get("content")) for m in media
+                  if _link(m.get("thumbnail")) or _link(m.get("content"))), "")
     if not (title and page and image):
         return None
     free = content.get("freetext") or {}
-    physical = free.get("physicalDescription") or []
-    material = _labelled(physical, ("medium", "material"))
-    dimensions = _labelled(physical, ("dimensions",))
+    physical = [e for e in free.get("physicalDescription") or [] if isinstance(e, dict)]
+    measured = [e for e in physical if re.search(r"dimension|measure|size", str(e.get("label", "")), re.I)]
+    material = _labelled([e for e in physical if e not in measured], ())
+    dimensions = _labelled(measured, ())
     years = _labelled(free.get("date") or [], ()) or ", ".join(
         str(y) for y in ((content.get("indexedStructured") or {}).get("date") or []) if y)
     notes = _labelled(free.get("notes") or [], ())
@@ -169,14 +189,18 @@ class EuropeanaSource(OpenSource):
         super().__init__(**kwargs)
         self._key = api_key
 
-    def _search(self, query: str) -> list[OpenFind]:
+    def _search(self, query: str) -> tuple[list[OpenFind], int]:
         body = self._get(self.API, {"wskey": self._key, "query": query, "reusability": "open", "media": "true",
-                                    "rows": ROWS, "profile": "standard"})
+                                    "rows": ROWS, "profile": "rich"})
         if body.get("success") is False:
             raise ValueError("unsuccessful answer")
-        return [f for f in (self._find(item) for item in body.get("items") or [] if isinstance(item, dict)) if f]
+        items = [item for item in body.get("items") or [] if isinstance(item, dict)]
+        return [f for f in (self._find(item) for item in items) if f], len(items)
 
     def _find(self, item: dict) -> OpenFind | None:
+        """`id` (the public page: PAGE + id; `link` and `guid` may carry the key: never read), `title`,
+        `edmPreview` / `edmIsShownBy`, `rights`, `dcCreator` / `dataProvider` / `edmDataProvider`, `year`,
+        `dcDescription`, `dcFormat` (lists of strings, sometimes language maps)."""
         record = _text(item.get("id"))
         if not re.fullmatch(r"/[\w\-./]+", record):
             return None
@@ -190,7 +214,8 @@ class EuropeanaSource(OpenSource):
             licence += f" {version.group(1)}"
         if not (title and image and licence):
             return None
-        author = _first(item.get("dcCreator")) or _first(item.get("dataProvider"))
+        author = _first(item.get("dcCreator")) or _first(item.get("dataProvider")) or _first(
+            item.get("edmDataProvider"))
         picture = Picture(file=title, image=image, page=page, author=author[:200], licence=licence,
                           side=_side(title), source="europeana")
         facts = OpenSourceFact(source="Europeana", url=page, licence="CC0", title=title[:200],
@@ -236,11 +261,12 @@ class OpenversePictures(OpenSource):
             self._token = (token, self._clock() + max(60.0, lifetime - 60))
             return token
 
-    def _search(self, query: str) -> list[OpenFind]:
+    def _search(self, query: str) -> tuple[list[OpenFind], int]:
         token = self._bearer()
         body = self._get(self.API, {"q": query[:200], "license_type": "commercial,modification", "page_size": ROWS},
                          headers={"Authorization": f"Bearer {token}"} if token else None)
-        return [f for f in (_openverse(r) for r in body.get("results") or [] if isinstance(r, dict)) if f]
+        results = [r for r in body.get("results") or [] if isinstance(r, dict)]
+        return [f for f in (_openverse(r) for r in results) if f], len(results)
 
 
 def _openverse(result: dict) -> OpenFind | None:

@@ -58,8 +58,10 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
         if verdict:
             checked[ref.numista_id] = verdict
     report = {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}
-    if deps.open_sources and queries:
-        report["sources"] = _cascade(deps, chat_id, shown, queries, turn)
+    if deps.open_sources:  # the developer log shows which fallback sources were on and what each one did
+        report["active"] = [source.name for source in deps.open_sources]
+        report["sources"] = _cascade(deps, chat_id, shown, queries, turn) if queries else {
+            source.name: {"skipped": "no queries"} for source in deps.open_sources}
     return {"results": [r.model_dump() for r in refs], "picture_search": report}
 
 
@@ -84,7 +86,8 @@ def _match(deps, chat_id: str, ref: ResultRef, found: list[Picture]) -> tuple[li
 def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], turn) -> dict:
     """The fallback sources in their order: a museum source for every shown item (its record links), Openverse only
     while a shown item still has no picture. At most OPEN_SOURCE_QUERIES searches each, within the turn's
-    `open_source_queries`."""
+    `open_source_queries`. Per source, for the developer log: its searches, raw hits, usable records, the items
+    matched (pictures given, records linked, pictures rejected) and the errors' kinds (never a key or a URL)."""
     report: dict[str, dict] = {}
     for source in deps.open_sources:
         targets = shown if source.has_facts else [r for r in shown if not r.pictures]
@@ -102,15 +105,16 @@ def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], tur
         if not asked:
             report[source.name] = {"skipped": "budget"}
             continue
-        finds = _search(source, asked)
+        finds, status = _search(source, asked)
         by_image = {f.picture.image: f for f in finds}
         found = [f.picture for f in finds]
-        given, linked, rejected = 0, 0, 0
+        given, linked, rejected, matched = 0, 0, 0, 0
         for ref in targets:
             kept, _, gone = _match(deps, chat_id, ref, found)
             rejected += gone
             if not kept:
                 continue
+            matched += 1
             if not ref.pictures:  # an earlier source's pictures are never replaced
                 ref.pictures = kept
                 given += 1
@@ -118,13 +122,14 @@ def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], tur
                          None)
             if facts is not None and _add_facts(ref, facts):
                 linked += 1
-        report[source.name] = {"queries": len(asked), "records": len(finds), "pictures_for": given,
-                               "linked": linked, "rejected": rejected}
+        report[source.name] = {"queries": len(asked), **status, "records": len(finds), "matched": matched,
+                               "pictures_for": given, "linked": linked, "rejected": rejected}
     return report
 
 
-def _search(source, queries: list[str]) -> list:
-    """The queries in parallel; each record once (by its picture link), in the order found."""
+def _search(source, queries: list[str]) -> tuple[list, dict]:
+    """The queries in parallel; each record once (by its picture link), in the order found. And what the source
+    said: raw hits over all queries, the errors' kinds, how many answers came from its cache."""
     with ThreadPoolExecutor(max_workers=min(len(queries), pictures.PARALLEL)) as pool:
         results = list(pool.map(source.search, queries))
     seen, merged = set(), []
@@ -133,7 +138,14 @@ def _search(source, queries: list[str]) -> list:
             if find.picture.image not in seen:
                 seen.add(find.picture.image)
                 merged.append(find)
-    return merged
+    states = [source.status(q) for q in queries] if hasattr(source, "status") else []
+    status: dict = {"hits": sum(s.get("hits", 0) for s in states)} if states else {}
+    errors = [s["error"] for s in states if s.get("error")]
+    if errors:
+        status["errors"] = errors
+    if any(s.get("cached") for s in states):
+        status["cached"] = sum(1 for s in states if s.get("cached"))
+    return merged, status
 
 
 def _add_facts(ref: ResultRef, facts: OpenSourceFact) -> bool:

@@ -43,7 +43,7 @@ STATE_FIELDS = (
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
 )
 REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verification", "theme_status",
-              "shared_hypothesis", "identification", "revision")
+              "shared_hypothesis", "identification", "revision", "pictures", "open_sources")
 RESULT_FIELDS = ("search_no", "number", "numista_id", "url", "kind", "title", "years", "visible", "chosen",
                  "created_at")
 DROPPED_KEYS = {"score", "side_mismatch", "matched_sides"}  # transient catalog-derived values: misleading here
@@ -60,7 +60,10 @@ NESTED: dict[str, dict] = {
                                       "plan", "found_by", "left_out", "page_coverage", "error", "skipped",
                                       "overview", "years")} | {"queries": _QUERY, "agent": _AGENT},
     "search_decision": dict.fromkeys(("by", "outcome", "code", "reason", "fallback", "fallback_rule")),
-    "picture_search": dict.fromkeys(("skipped", "queries", "files", "checked", "rejected")),
+    "picture_search": dict.fromkeys(("skipped", "queries", "files", "checked", "rejected", "active"))
+    | {"sources": {name: dict.fromkeys(("skipped", "queries", "hits", "records", "matched", "pictures_for", "linked",
+                                        "rejected", "errors", "cached"))
+                   for name in ("smithsonian", "europeana", "openverse")}},
     "naming": dict.fromkeys(("unnamed", "named", "asked_llm", "llm_notes")),
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
@@ -140,7 +143,7 @@ def _shape(key: str, value: Any) -> Any:
     if key in NESTED:
         return _allow(value, NESTED[key])
     if key == "results" and isinstance(value, list):
-        return [{k: r.get(k) for k in REF_FIELDS if k in r} for r in value if isinstance(r, dict)]
+        return [{k: _ref_value(k, r[k]) for k in REF_FIELDS if k in r} for r in value if isinstance(r, dict)]
     if key == "catalog_hits" and isinstance(value, list):
         found_by: dict[str, int] = {}
         for hit in value:
@@ -152,6 +155,18 @@ def _shape(key: str, value: Any) -> Any:
         return {"requests": len(value), "hits": sum(len(v) for v in value.values())}
     if key == "searched_keys" and isinstance(value, list):
         return {"count": len(value)}
+    return value
+
+
+def _ref_value(key: str, value: Any) -> Any:
+    """A result's pictures and museum records, short: where each came from (open data, never Numista's)."""
+    if key == "pictures" and isinstance(value, list):
+        return [f"{p.get('source') or 'commons'} ({p.get('check') or 'unchecked'})" for p in value
+                if isinstance(p, dict)]
+    if key == "open_sources" and isinstance(value, list):
+        return [{"source": f.get("source"), "url": f.get("url"),
+                 "facts": [n for n in ("years", "material", "dimensions", "notes") if f.get(n)]}
+                for f in value if isinstance(f, dict)]
     return value
 
 
