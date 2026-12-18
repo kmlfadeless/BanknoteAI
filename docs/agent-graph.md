@@ -368,14 +368,12 @@ Older chats may still show item cards (`render.card_view`): drawn as they were, 
 A banknote type is identified by its **Pick number**, a coin type by its **KM number**, and both by the **Numista
 ID (N#)**. A serial number identifies one single note, not the type.
 
-## Tools (`app/agent/tools.py`)
+## Tools (`app/tools/`)
 
-| Tool | Used by | Does |
-|---|---|---|
-| `find_country(text, year_from, year_to)` | `merge_criteria`, `search_catalog` | the local country finder |
-| `get_identification(number)` | question agent | our own LLM identification of a listed item |
-
-The catalog itself is not a tool. Its data must not be traced or reach the LLM.
+All tools are in a typed registry with per-user switches and plugins; see [tools.md](tools.md). The graph calls
+local tools directly (`find_country`, the reference index). When a turn has several ways to search, a
+tool-calling search step (`app/tools/search_agent.py`) lets the model choose its tools, with at most one catalog
+lookup per turn. Catalog records never reach a model.
 
 ## Question-answering agent and its middleware
 
@@ -397,7 +395,7 @@ the question is about, and a kept question.
 |---|---|
 | buttons, text in another script, fixed replies | none |
 | any other message | 1 (analyzer) |
-| search | +1 (identification), +1 (notes list) only if a shown item has no name; Numista: usually 1 request, +1 per item whose More details are opened |
+| search | +1 (identification), +1 to 4 (search step, only when there are several ways to search), +1 (notes list) only if a shown item has no name; Numista: at most 1 search request per turn, details and figures on their own buttons |
 | clarifying question / "what else do you remember?" | +1 |
 | question about the item(s) | +1 to 5 (agent) |
 
@@ -437,6 +435,6 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 
 ## Next
 
-- Production: pass `OPENROUTER_API_KEY`, `NUMISTA_API_KEY`, the LangSmith key and the database to the server (an
-  infrastructure repo change: a PostgreSQL container next to the app, with its password generated on the server).
-- Identification by photo.
+- Production: pass the keys and the database to the server (an infrastructure repo change) and check the model ids
+  in `LLM_MODEL_CHOICES` against the provider.
+- Identification by photo: the interfaces are ready and switched off ([images.md](images.md)).
