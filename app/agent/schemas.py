@@ -69,6 +69,9 @@ class CriteriaUpdate(BaseModel):
                                         "explicitly drops ('forget the cows' -> ['cow'])")
     excluded_features: list[str] = Field(default_factory=list, description="themes that must NOT be shown "
                                          "('trains but not electric trains' -> ['electric train'])")
+    answers_last_question: Literal["unknown", "unrestricted"] | None = Field(
+        None, description="the message answers OUR LAST QUESTION without naming the field: 'I don't know' -> "
+        "unknown; 'any', 'no preference', 'nothing specific' -> unrestricted")
 
 
 class SearchCriteria(BaseModel):
@@ -127,9 +130,6 @@ class SearchCriteria(BaseModel):
         if era == "unknown" and self.era == "old":  # "Old", then "I don't know the years": still old
             return self.model_copy()
         return self.model_copy(update={"era": era})
-
-    def has_period(self) -> bool:
-        return bool(self.year_from or self.year_to or self.era)
 
     def has_place(self) -> bool:
         return bool(self.countries or self.regions or self.place_text)
@@ -211,6 +211,10 @@ class Identification(BaseModel):
                                                   "empty if it is still issued")
     pick: str | None = Field(None, description='Pick number of a banknote, e.g. "P-222"')
     km: str | None = Field(None, description='KM number of a coin, e.g. "KM#129"')
+    unit: str | None = Field(None, description='the unit of the face value as printed, e.g. "kopek", "ruble", '
+                             '"cent", "paise"; a smaller unit (kopeks) is never the main one (rubles)')
+    unit_aliases: list[str] = Field(default_factory=list, max_length=4,
+                                    description="other spellings of that same unit, e.g. ['kapeek', 'kapeyka']")
     description: str = Field(description="one or two sentences about the item")
     obverse: str | None = Field(None, description="what is on the front")
     reverse: str | None = Field(None, description="what is on the back")

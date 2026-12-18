@@ -58,3 +58,94 @@ def face_value(text: str | None) -> float | None:
     if not candidates:
         return None
     return min(candidates)[1]
+
+
+# --- Printed units ---------------------------------------------------------------------------------------------------
+# A small table of common units and their spellings (not a currency database). A unit missing here is compared by
+# spelling only, and an unknown unit is missing evidence, never a contradiction.
+UNITS = {
+    "kopek": "kopek kopeks kopeck kopecks kopeyka kopeyki kopeek kopiyka kopiyky kopiyok kapeek kapeyek kapeika "
+             "kapeyka kapeiki",
+    "ruble": "ruble rubles rouble roubles rubel rubley rublei rubli",
+    "hryvnia": "hryvnia hryvnias hryvnya hryven hryvni",
+    "karbovanets": "karbovanets karbovantsi karbovantsiv",
+    "cent": "cent cents",
+    "dollar": "dollar dollars",
+    "euro": "euro euros",
+    "pfennig": "pfennig pfennige pfennigs",
+    "mark": "mark marks deutsche reichsmark reichsmarks rentenmark",
+    "markka": "markka markkaa",
+    "paisa": "paisa paise pice",
+    "rupee": "rupee rupees",
+    "penny": "penny pence pennies",
+    "pound": "pound pounds",
+    "shilling": "shilling shillings",
+    "schilling": "schilling",
+    "groschen": "groschen",
+    "franc": "franc francs franken",
+    "centime": "centime centimes rappen",
+    "lira": "lira lire liras",
+    "krone": "krone kroner kronor krona kronur",
+    "ore": "ore øre öre",
+    "yen": "yen",
+    "yuan": "yuan",
+    "jiao": "jiao",
+    "fen": "fen",
+}
+_CANONICAL = {spelling: unit for unit, spellings in UNITS.items() for spelling in spellings.split()}
+_NUMBER = re.compile(r"[\d½¼¾⅓⅔⅛][\d,.'’   /½¼¾]*")
+_FILLERS = {"thousand", "million", "billion", "trillion", "milliard", "new", "of", "the"}
+
+
+def unit_of(text: str | None) -> str | None:
+    """The printed unit after the first number: "50 Kapeek" -> "kapeek", "1/2 Penny" -> "penny"; None if none."""
+    match = _NUMBER.search(text or "")
+    if not match:
+        return None
+    for word in re.findall(r"[^\W\d_]+", (text or "")[match.end():].lower()):
+        if word not in _FILLERS:
+            return word
+    return None
+
+
+def _close(a: str, b: str) -> bool:
+    """Minor spelling or plural variation of an unknown unit ("kapeek" / "kapeyek", "lats" / "lati")."""
+    a, b = a.rstrip("s"), b.rstrip("s")
+    return a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b[:4]) and b.startswith(a[:4])))
+
+
+def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str] = ()) -> bool | None:
+    """True / False when the printed units can be compared, None when one is missing or unknown (missing evidence).
+    Two units from the table are compared by the table only: a model-suggested alias never overrides it."""
+    if not a or not b:
+        return None
+    known_a, known_b = _CANONICAL.get(a.lower()), _CANONICAL.get(b.lower())
+    if known_a and known_b:
+        return known_a == known_b
+    if any(_close(c.lower(), b.lower()) or (known_b and _CANONICAL.get(c.lower()) == known_b)
+           for c in (a, *aliases) if c):
+        return True
+    return None
+
+
+def unit_of_record(denomination: str | None, title: str | None) -> str | None:
+    """A catalog record's unit: from its face value text, else from its title when the title has the same amount
+    (a summary's value is a bare number: "50"; its title says "50 Kapeek")."""
+    unit = unit_of(denomination)
+    if unit is None and title and face_value(title) is not None and face_value(title) == face_value(denomination):
+        unit = unit_of(title)
+    return unit
+
+
+def compare_denominations(ours: str | None, theirs: str | None, aliases: tuple[str, ...] | list[str] = (),
+                          our_unit: str | None = None, their_unit: str | None = None) -> str | None:
+    """ours (customer / hypothesis) against theirs (a catalog record): "match" (amount and unit agree), "amount"
+    (the same amount, a unit missing on one side), "conflict" (another amount, or incompatible units), or None
+    (an amount is missing: nothing to compare)."""
+    a, b = face_value(ours), face_value(theirs)
+    if a is None or b is None:
+        return None
+    if a != b:
+        return "conflict"
+    unit = same_unit(our_unit or unit_of(ours), their_unit or unit_of(theirs), aliases)
+    return "match" if unit else "conflict" if unit is False else "amount"

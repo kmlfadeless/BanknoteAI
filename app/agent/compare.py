@@ -9,14 +9,17 @@ For every catalog item: which of the LLM identifications it agrees with, and how
 |--------------------------------------------|--------|
 | same Pick number (banknote) / KM (coin)    | 3      |
 | same country (or a predecessor/successor)  | 2 (1)  |
-| same face value                            | 1.5    |
+| same face value (amount and unit)          | 1.5    |
+| same amount, a unit unknown                | 1      |
 | same currency                              | 0.5    |
 | years overlap                              | 1      |
 | words of the side descriptions in common   | up to 2|
 
-A different face value rules a link out (a 5 rubles note is never "the 1 ruble note" the LLM meant).
-An agreement of AGREEMENT_THRESHOLD or more links the item to the identification; it adds to the item's own match
-with the customer's description, so items that both fit the description and what the LLM expects come first.
+A different face value rules a link out (a 5 rubles note is never "the 1 ruble note" the LLM meant), and so does an
+incompatible unit (50 kopeks are not 50 rubles): app/domain/denomination.compare_denominations, the same rule the
+ranking applies.
+An agreement of AGREEMENT_THRESHOLD or more links the item to the identification. Ranking itself is done by
+app/domain/ranking.py (which applies the same face value rule).
 """
 
 from __future__ import annotations
@@ -28,11 +31,10 @@ from typing import Protocol
 from app.agent import countries
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails
-from app.domain.denomination import face_value  # noqa: F401  (re-exported: older imports)
+from app.domain.denomination import compare_denominations, unit_of_record
 from app.domain.ranking import normalize_number
 
 AGREEMENT_THRESHOLD = 3.0
-AGREEMENT_WEIGHT = 0.5  # how much the agreement adds to the description match when ranking
 
 
 @dataclass
@@ -41,9 +43,6 @@ class Comparison:
     identification: int | None  # index into the identifications, None: agrees with none of them
     agreement: float
     reasons: list[str] = field(default_factory=list)  # our own words, no catalog text
-
-    def rank_score(self, description_score: float) -> float:
-        return description_score + AGREEMENT_WEIGHT * self.agreement
 
 
 class Comparator(Protocol):
@@ -87,12 +86,14 @@ class LocalComparator:
         elif not ours.countries and not code and words(identification.country) & words(item.country):
             score += 2  # neither is in our country list (a fantasy or little-known issuer): compared by name
             reasons.append("same country")
-        value_a, value_b = face_value(identification.denomination), face_value(item.denomination)
-        if value_a is not None and value_b is not None and value_a != value_b:
+        value = compare_denominations(identification.denomination, item.denomination, identification.unit_aliases,
+                                      our_unit=identification.unit,
+                                      their_unit=unit_of_record(item.denomination, item.title))
+        if value == "conflict":
             return 0.0, ["different face value"]
-        if value_a is not None and value_a == value_b:
-            score += 1.5
-            reasons.append("same face value")
+        if value:
+            score += 1.5 if value == "match" else 1
+            reasons.append("same face value" if value == "match" else "same amount")
         if identification.currency and words(identification.currency) & words(f"{item.currency} {item.title}"):
             score += 0.5
             reasons.append("same currency")

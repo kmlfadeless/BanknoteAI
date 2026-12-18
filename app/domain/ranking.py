@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.domain.denomination import face_value
+from app.domain.denomination import same_unit
 
 
 class Code(StrEnum):
@@ -90,6 +90,7 @@ class Customer:
     regions: list[str] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)
     value: float | None = None
+    unit: str | None = None  # the printed unit, if the customer named one ("50 kopeks")
     currency_words: set[str] = field(default_factory=set)
     year_from: int | None = None
     year_to: int | None = None
@@ -110,6 +111,8 @@ class Hypothesis:
     year_to: int | None
     number: str | None  # normalized, suffix kept: "222a"
     depicts: set[str] = field(default_factory=set)  # words of its own design description (our model's)
+    unit: str | None = None
+    unit_aliases: tuple[str, ...] = ()  # suggestions only: never override a known incompatible unit
 
 
 @dataclass
@@ -125,6 +128,7 @@ class Record:
     currency_words: set[str]
     sides: dict[str, set[str]] | None  # None: summary, sides unknown
     verified_number: str | None  # from the full record only
+    unit: str | None = None  # its printed unit; None: unknown (missing evidence, not a contradiction)
 
 
 @dataclass
@@ -196,7 +200,7 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
     if customer.value is not None:
         if record.value is None:
             evidence.append(Code.VALUE_UNKNOWN)
-        elif record.value == customer.value:
+        elif record.value == customer.value and same_unit(customer.unit, record.unit) is not False:
             evidence.append(Code.VALUE_MATCH)
             points += weights.value
         else:
@@ -259,13 +263,16 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
         if not customer.countries and record.country and record.country in hypothesis.countries:
             h_points += weights.hypothesis_field
             h_codes.append(Code.HYPOTHESIS_COUNTRY)
-        if customer.value is None and hypothesis.value is not None and record.value is not None:
-            if hypothesis.value == record.value:
-                h_points += weights.hypothesis_field
-                h_codes.append(Code.HYPOTHESIS_VALUE)
-            else:
+        if hypothesis.value is not None and record.value is not None:
+            # Equal amounts are not the same face value: 50 kopeks are not 50 rubles. An unknown unit is no
+            # contradiction. The customer's own amount is counted once (above), the hypothesis adds its unit.
+            unit = same_unit(hypothesis.unit, record.unit, hypothesis.unit_aliases)
+            if hypothesis.value != record.value or unit is False:
                 h_codes.append(Code.HYPOTHESIS_VALUE_CONFLICT)
                 h_points -= weights.hypothesis_field
+            elif customer.value is None or (customer.unit is None and unit):
+                h_points += weights.hypothesis_field
+                h_codes.append(Code.HYPOTHESIS_VALUE)
         if not (customer.year_from or customer.year_to) and _overlaps(record.years, hypothesis.year_from,
                                                                       hypothesis.year_to):
             h_points += weights.hypothesis_field
