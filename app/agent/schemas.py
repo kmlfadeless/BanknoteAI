@@ -197,6 +197,18 @@ class Identification(BaseModel):
         return self.year_to or (this_year if self.year_from else None)
 
 
+class NoteName(BaseModel):
+    """One banknote / coin of a currency, from our LLM's own knowledge: names the catalog items it agrees with
+    (local comparison), so the saved Found list has a name of our own, never Numista's title."""
+
+    title: str = Field(description='short name with value and year, e.g. "100 Karbovantsiv 1992"')
+    denomination: str = Field(description='face value as printed, e.g. "100 Karbovantsiv"')
+    year_from: int | None = Field(None, description="first year of issue (the year printed on it)")
+    year_to: int | None = Field(None, description="last year of issue; the same as year_from for a single year")
+    pick: str | None = Field(None, description='Pick number of a banknote, e.g. "P-108"')
+    km: str | None = Field(None, description='KM number of a coin, e.g. "KM#7"')
+
+
 class CurrencyOverview(BaseModel):
     """The currency the customer asks about, from our LLM's own knowledge: where and when it was used, and how
     catalogs name it (to keep only its items from the country's list)."""
@@ -208,6 +220,14 @@ class CurrencyOverview(BaseModel):
                                      "'Karbovantsiv']")
     year_from: int | None = Field(None, description="first year its banknotes or coins were issued")
     year_to: int | None = Field(None, description="last year they were issued; empty if still issued")
+    notes: list[NoteName] = Field(default_factory=list, description="every banknote or coin of this currency in "
+                                  "those years: each face value and each issue year, lowest value first")
+
+    def identifications(self) -> list[Identification]:
+        """The notes as identifications, for the local comparison with catalog items."""
+        return [Identification(title=n.title, country=self.country, denomination=n.denomination,
+                               currency=self.currency, year_from=n.year_from, year_to=n.year_to or n.year_from,
+                               pick=n.pick, km=n.km, description="") for n in self.notes]
 
 
 class Identifications(BaseModel):
@@ -215,6 +235,18 @@ class Identifications(BaseModel):
 
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------
+class Picture(BaseModel):
+    """A picture from Wikimedia Commons (free licence): may be saved, shown with its author and licence. Never
+    Numista's pictures (those live only in the short-term memory)."""
+
+    file: str  # "File:Zimbabwe $10 billion 2008 Obverse.jpg"
+    image: str  # a thumbnail link (upload.wikimedia.org)
+    page: str  # the file's page on Commons: author, licence, full size
+    author: str = ""
+    licence: str = ""
+    side: Literal["obverse", "reverse", ""] = ""
+
+
 class ResultRef(BaseModel):
     """One search result as the graph state keeps it: no Numista data, only its ID and our own data."""
 
@@ -232,6 +264,7 @@ class ResultRef(BaseModel):
     reasons: list[str] = Field(default_factory=list)  # e.g. "same Pick", "same country"
     matched_sides: list[str] = Field(default_factory=list)
     found_by: str = ""  # "catalogue number", "country and years" or "description" (app/agent/lookup.py)
+    pictures: list[Picture] = Field(default_factory=list)  # from Wikimedia Commons (app/agent/pictures.py)
 
 
 class FoundItem(BaseModel):
@@ -242,6 +275,7 @@ class FoundItem(BaseModel):
     title: str | None = None  # from the LLM identification; None: only the N# is shown
     years: str | None = None
     description: str | None = None
+    pictures: list[Picture] = Field(default_factory=list)  # Wikimedia Commons only; none: "No image"
 
 
 class FoundEntry(BaseModel):
@@ -298,3 +332,4 @@ class ItemDetails(ItemSummary):
     dimensions: str | None = None
     image_urls: list[str] = Field(default_factory=list)
     source_url: str | None = None
+    more: list[list[str]] = Field(default_factory=list)  # [label, value]: "More details" on the card

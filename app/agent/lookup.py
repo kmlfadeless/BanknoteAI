@@ -1,11 +1,11 @@
 """From our LLM's candidates to catalog items, with as few Numista requests as possible (local code, no LLM).
 
 0. Candidates whose years are far from the customer's period are left out (no request).
-1. Every candidate with a Pick (banknote) or KM (coin) number: one exact lookup by country and number (the same
-   country and number only once).
-2. Candidates without a number, and candidates whose number found nothing that fits if they rank above everything
-   found so far (the LLM's most likely one was not confirmed): one lookup per country and period for all of them
-   together (1, 3 and 5 rubles 1961: one request), matched to the candidates locally.
+1. ONE request per country for all its candidates together: the country's items of the candidates' years (a page of
+   50), matched to the candidates locally (face value, years, country). Usually this is the only request.
+2. A Pick (banknote) or KM (coin) number lookup, one request each, only for a candidate the page did not confirm
+   with its years, and only if the page was full (the country has more items in those years) or the candidate is
+   more likely than everything found so far. The same number is asked once.
 3. Only if neither finds anything (or the LLM named nothing): a search by the customer's description.
 
 Every item found for a candidate is confirmed by the local comparison (app/agent/compare.py): same face value,
@@ -27,6 +27,7 @@ from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCrite
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
 BY_NUMBER, BY_COUNTRY, BY_DESCRIPTION = "catalogue number", "country and years", "description"
+BROWSE_PAGE = 50  # Numista's page: a full page means the country has more items in those years
 
 # (text, year_from, year_to) -> our country codes: the local country finder.
 Resolve = Callable[[str, int | None, int | None], list[str]]
@@ -42,47 +43,62 @@ class Hit:
 def find_items(catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
                criteria: SearchCriteria, resolve: Resolve, trace: list[dict], limit: int = 24) -> list[Hit]:
     hits: dict[str, Hit] = {}
-    without_number: list[tuple[int, list[str]]] = []
-    unconfirmed: list[tuple[int, list[str]]] = []
-    asked: dict[tuple, list[ItemDetails]] = {}
+    open_candidates: list[tuple[int, list[str]]] = []
     for index, candidate in enumerate(candidates[:MAX_CANDIDATES]):
         if not _fits_period(candidate, criteria):
             trace.append({"skipped": candidate.title, "reason": "outside the customer's period"})
             continue
-        codes = resolve(candidate.country, candidate.year_from, candidate.year_to) or criteria.countries
+        open_candidates.append((index, resolve(candidate.country, candidate.year_from, candidate.year_to)
+                                or criteria.countries))
+
+    # 1. One request per country, for all its candidates together; matched locally.
+    groups: dict[tuple, list[tuple[int, list[str]]]] = {}
+    for index, codes in open_candidates:
+        groups.setdefault(_group(candidates[index], codes), []).append((index, codes))
+    full_pages: set[tuple] = set()  # the country has more items in those years than one page shows
+    sure: set[int] = set()  # candidates confirmed with their years (or Pick number), not only the face value
+    for key, members in groups.items():
+        indexes = [index for index, _ in members]
+        year_from, year_to = _years(criteria, [candidates[i] for i in indexes])
+        page = catalog.browse(kind, members[0][1], candidates[indexes[0]].country, year_from, year_to, trace)
+        if len(page) >= BROWSE_PAGE:
+            full_pages.add(key)
+        for item in page:
+            [comparison] = comparator.compare([candidates[i] for i in indexes], [item])
+            if comparison.identification is None:
+                continue
+            index = indexes[comparison.identification]
+            hits.setdefault(item.id, Hit(item, BY_COUNTRY, index))
+            if {"years overlap", "same Pick number", "same KM number"} & set(comparison.reasons):
+                sure.add(index)
+
+    # 2. Pick / KM numbers: only for candidates the page did not confirm, if the page was cut off (full) or the
+    #    candidate is more likely than everything found so far. The same number is asked once.
+    first_found = min((h.identification for h in hits.values()), default=MAX_CANDIDATES)
+    asked: dict[tuple, list[ItemDetails]] = {}
+    for index, codes in open_candidates:
+        candidate = candidates[index]
         number = candidate.pick if kind == "banknote" else candidate.km
-        if not catalog_number(number):
-            without_number.append((index, codes))
+        if index in sure or not catalog_number(number):
+            continue
+        if _group(candidate, codes) not in full_pages and index > first_found:
             continue
         key = (tuple(codes), candidate.country.lower() if not codes else "", catalog_number(number))
         if key not in asked:
             asked[key] = catalog.find_by_number(kind, codes, candidate.country, number, trace)
-        confirmed = [item for item in asked[key] if _confirms(comparator, candidate, item)]
-        for item in confirmed:
-            hits.setdefault(item.id, Hit(item, BY_NUMBER, index))
-        if not confirmed:
-            unconfirmed.append((index, codes))
-    first_confirmed = min((h.identification for h in hits.values()), default=MAX_CANDIDATES)
-    open_candidates = sorted(without_number + [(i, c) for i, c in unconfirmed if not hits or i < first_confirmed])
+        for item in asked[key]:
+            if _confirms(comparator, candidate, item):
+                hits.setdefault(item.id, Hit(item, BY_NUMBER, index))
 
-    # The rest: one request per country, for all its candidates together.
-    groups: dict[tuple, list[tuple[int, list[str]]]] = {}
-    for index, codes in open_candidates:
-        key = tuple(codes[:1]) or (candidates[index].country.lower(),)
-        groups.setdefault(key, []).append((index, codes))
-    for members in groups.values():
-        indexes = [index for index, _ in members]
-        year_from, year_to = _years(criteria, [candidates[i] for i in indexes])
-        first = candidates[indexes[0]]
-        for item in catalog.browse(kind, members[0][1], first.country, year_from, year_to, trace):
-            best = _best(comparator, [candidates[i] for i in indexes], item)
-            if best is not None and item.id not in hits:
-                hits[item.id] = Hit(item, BY_COUNTRY, indexes[best])
-
+    # 3. Only if nothing was found (or the LLM named nothing): a search by the customer's description.
     if not hits:
         for item in catalog.search(kind, criteria, limit, trace):
             hits.setdefault(item.id, Hit(item, BY_DESCRIPTION, None))
     return list(hits.values())
+
+
+def _group(candidate: Identification, codes: list[str]) -> tuple:
+    return tuple(codes[:1]) or (candidate.country.lower(),)
 
 
 def _fits_period(candidate: Identification, criteria: SearchCriteria, this_year: int | None = None) -> bool:

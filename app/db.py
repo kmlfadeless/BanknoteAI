@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS search_results (      -- every result shown in a chat
     title          text,                          -- from our LLM identification
     years          text,
     description    text,
+    pictures       jsonb NOT NULL DEFAULT '[]', -- Wikimedia Commons pictures (link, author, licence), never Numista's
     visible        boolean NOT NULL DEFAULT false, -- part of the chat's current outcome: shown in Found
     chosen         boolean NOT NULL DEFAULT false, -- chosen by the customer
     created_at     timestamptz NOT NULL DEFAULT now(),
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS search_results (      -- every result shown in a chat
     PRIMARY KEY (chat_id, search_no, number)
 );
 CREATE INDEX IF NOT EXISTS search_results_found ON search_results (user_id) WHERE visible;
+ALTER TABLE search_results ADD COLUMN IF NOT EXISTS pictures jsonb NOT NULL DEFAULT '[]';
 """
 
 
@@ -177,10 +179,11 @@ class PostgresResultsStore:
             with conn.cursor() as cursor:
                 cursor.executemany(
                     """INSERT INTO search_results (chat_id, search_no, number, user_id, kind, item_id, numista_id, url,
-                                                   score, side_mismatch, title, years, description, visible, chosen)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                                   score, side_mismatch, title, years, description, pictures, visible, chosen)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     [(r.chat_id, r.search_no, r.number, r.user_id, r.kind, r.item_id, r.numista_id, r.url, r.score,
-                      r.side_mismatch, r.title, r.years, r.description, r.visible, r.chosen) for r in rows],
+                      r.side_mismatch, r.title, r.years, r.description, Jsonb([p.model_dump() for p in r.pictures]),
+                      r.visible, r.chosen) for r in rows],
                 )
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:

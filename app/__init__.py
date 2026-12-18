@@ -30,6 +30,7 @@ def create_app(config_class: type = Config) -> Flask:
             model=app.config["LLM_MODEL"],
             base_url=app.config["LLM_BASE_URL"],
             numista_api_key=app.config["NUMISTA_API_KEY"], database_url=app.config["DATABASE_URL"],
+            commons_user_agent=app.config["COMMONS_USER_AGENT"],
         )
 
     @app.context_processor

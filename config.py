@@ -28,6 +28,10 @@ class Config:
     # Catalog: Numista API (free key from numista.com). No key = made-up demo items.
     NUMISTA_API_KEY = os.environ.get("NUMISTA_API_KEY", "")
 
+    # Wikimedia Commons pictures (no key). Its API etiquette asks for a User-Agent with the app's name and a contact,
+    # e.g. "BanknoteAI/1.0 (https://example.org; admin@example.org)"; empty = a generic one (throttled sooner).
+    COMMONS_USER_AGENT = os.environ.get("COMMONS_USER_AGENT", "")
+
     # Accounts that may download a chat's developer log (comma separated emails).
     DEVELOPER_EMAILS = {e.strip().lower() for e in os.environ.get("DEVELOPER_EMAILS", "").split(",") if e.strip()}
 

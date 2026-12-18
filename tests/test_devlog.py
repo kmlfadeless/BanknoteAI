@@ -25,8 +25,9 @@ def test_the_log_shows_every_turn_and_the_steps_that_ran(chat):
                                                      "demo republic dollars", "number 2", "it had an eagle"]
     search = log["turns"][3]
     nodes = [s["node"] for s in search["steps"]]
-    assert nodes[:5] == ["analyze_input", "merge_criteria", "identify_item", "search_catalog",
-                         "compare_results"] and nodes[-1] == "present_results"
+    # After the Numista lookup: our names, then the Commons pictures (one after the other).
+    assert nodes[:7] == ["analyze_input", "merge_criteria", "identify_item", "search_catalog", "compare_results",
+                         "name_items", "find_pictures"] and nodes[-1] == "present_results"
     changes = {s["node"]: s.get("changes", {}) for s in search["steps"]}
     assert changes["analyze_input"]["analysis"]["intent"] == "describe"
     assert changes["merge_criteria"]["criteria"]["place_text"] == "Demo Republic"
@@ -41,8 +42,7 @@ def test_the_log_shows_every_turn_and_the_steps_that_ran(chat):
 
 def test_the_log_holds_no_catalog_data(chat):
     chat_with_a_search(chat)
-    chat.say("number 1", intent="select", selected_numbers=[1])  # a card: catalog data on screen
-    shown = json.dumps(chat.service.history(chat.id), ensure_ascii=False)
+    shown = json.dumps(chat.service.details(chat.id, 1), ensure_ascii=False)  # "More details" on screen
     text = devlog.to_json(chat.service.developer_log(chat.id))
     assert any(t in shown for t in CATALOG_ONLY)
     assert not any(t in text for t in CATALOG_ONLY)

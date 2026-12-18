@@ -11,3 +11,4 @@ langsmith==0.17.0
 langgraph-checkpoint-postgres==3.3.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
+Pillow==12.1.0

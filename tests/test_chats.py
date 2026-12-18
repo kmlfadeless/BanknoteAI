@@ -125,3 +125,45 @@ def test_every_chat_in_the_list_has_a_delete_cross_with_its_found_count(chat, cl
     page = client.get(f"/chat/{other}").get_data(as_text=True)
     assert page.count('class="chat-delete"') == 2
     assert f'data-delete-url="/api/chat/{chat.id}/delete" data-found="3"' in page
+
+
+def test_found_shows_the_count_of_items_and_an_x_per_item(chat, client):
+    describe(chat)  # a list of 3, nothing chosen
+    page = client.get("/found").get_data(as_text=True)
+    assert "3 banknotes" in page and "candidates" not in page
+    assert page.count('class="remove-x"') == 3 and "Remove all" in page
+    chat.service.remove_from_found("user-1", chat.id, "N#D1")
+    chat.service.remove_from_found("user-1", chat.id, "N#D2")
+    page = client.get("/found").get_data(as_text=True)
+    assert '<span class="tag">banknote</span>' in page and "Remove all" not in page and "remove-x" in page
+
+
+def test_progress_names_the_steps_of_a_running_request_and_nothing_else(chat, client):
+    from app.agent.progress import Tracker
+
+    seen = []
+    tracker = chat.service.progress
+    original = tracker.note
+    tracker.note = lambda chat_id, node: (original(chat_id, node), seen.append(tracker.of(chat_id)))
+    describe(chat)
+    steps = seen[-1]["steps"]
+    assert seen[-1]["running"] and steps[:2] == ["Reading your message", "Noting the details"]
+    assert "Working out which banknote it could be" in steps
+    # A finished step says what it found, in counts: no catalog text.
+    found = [s for s in steps if s.startswith("Found ")]
+    assert found and found[0].endswith("banknotes in the Numista catalog")
+    assert any(s.endswith("fit your description") for s in steps)
+    assert client.get(f"/api/chat/{chat.id}/progress").get_json() == {"running": False, "steps": [], "seconds": 0}
+    assert Tracker().of("other") == {"running": False, "steps": [], "seconds": 0}
+
+
+def test_progress_results_are_counts():
+    from app.agent.progress import _result
+
+    assert _result("search_catalog", {"catalog_hits": [{}] * 12}, "banknote") == \
+        "Found 12 banknotes in the Numista catalog"
+    assert _result("search_catalog", {"catalog_hits": []}, "coin") == "Nothing found in the Numista catalog"
+    assert _result("compare_results", {"results": [{}]}, "coin") == "1 coin fits your description"
+    pictures = {"results": [{"pictures": [{}]}, {"pictures": []}, {}]}
+    assert _result("find_pictures", pictures, "banknote") == "Pictures found for 1 of 3 banknotes"
+    assert _result("name_items", {"results": [{}]}, "banknote") is None

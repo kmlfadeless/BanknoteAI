@@ -155,31 +155,53 @@ def choose_period(chat_id):
     return _run(lambda: service.choose_period(session["user"]["id"], chat_id, _json_field("period")))
 
 
-@bp.route("/api/chat/<chat_id>/card", methods=["POST"])
+@bp.route("/api/chat/<chat_id>/mine", methods=["POST"])
 @login_required
-def answer_card(chat_id):
-    """The buttons under the card: {"number": 2} ("this is mine") or {"number": 0} ("not this one")."""
+def mark_mine(chat_id):
+    """"This is mine" under a listed item ({"number": 2}): Found keeps only that item."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
     number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
-    return _run(lambda: service.answer_card(session["user"]["id"], chat_id, number))
+    return _run(lambda: service.mark_mine(session["user"]["id"], chat_id, number))
 
 
-@bp.route("/api/chat/<chat_id>/choose", methods=["POST"])
+@bp.route("/api/chat/<chat_id>/details", methods=["POST"])
 @login_required
-def choose_results(chat_id):
-    """The result list: items ticked, then "Choose" ({"numbers": [1, 3]})."""
+def item_details(chat_id):
+    """"More details" opened under a listed item ({"number": 2}): one catalog request the first time."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
-    numbers = (request.get_json(silent=True) or {}).get("numbers") if request.is_json else None
-    return _run(lambda: service.choose_results(session["user"]["id"], chat_id,
-                                               numbers if isinstance(numbers, list) else []))
+    number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
+    return _run(lambda: service.details(chat_id, number))
+
+
+@bp.route("/api/chat/<chat_id>/progress")
+@login_required
+def progress(chat_id):
+    """What the running request is doing (the waiting animation asks about once a second)."""
+    service = _service()
+    if service is None or not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    return jsonify(service.progress.of(chat_id))
+
+
+@bp.route("/api/chat/<chat_id>/figures", methods=["POST"])
+@login_required
+def printing_figures(chat_id):
+    """"Printing figures" under a card's "More details" ({"number": 1}): one catalog request, only on this click."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(session["user"]["id"], chat_id):
+        abort(404)
+    number = (request.get_json(silent=True) or {}).get("number") if request.is_json else None
+    return _run(lambda: service.printing_figures(chat_id, number))
 
 
 def _json_field(name: str) -> str:

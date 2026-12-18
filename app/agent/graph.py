@@ -11,7 +11,8 @@ item ids; replies keep only references (app/agent/render.py).
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import date
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -20,7 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
-from app.agent import countries, lookup, overview, prompts, render
+from app.agent import countries, lookup, overview, pictures, prompts, render
 from app.agent.catalog import Catalog, CatalogError, match_item, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain
@@ -29,9 +30,11 @@ from app.agent.middleware import QAContext
 from app.agent.periods import find_period, search_years
 from app.agent.results import ResultsStore
 from app.agent.schemas import (
+    CurrencyOverview,
     Identification,
     InputAnalysis,
     ItemDetails,
+    Picture,
     ResultRef,
     SearchCriteria,
 )
@@ -44,6 +47,7 @@ from app.agent.state import (
 )
 
 SEARCH_LIMIT = MAX_RESULTS_SHOWN * 3  # more than shown: "too many" asks for details first
+AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
 
 
 @dataclass
@@ -55,6 +59,10 @@ class Dependencies:
     catalog: Catalog
     memory: ShortTermMemory
     comparator: Comparator
+    # Wikimedia Commons pictures vs Numista's (app/agent/picture_check.py): (pictures, Numista picture links) ->
+    # (the pictures that look alike, a verdict for the log). The default keeps them all (tests, no network).
+    pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] = field(
+        default=lambda found, numista: (found, ""))
 
 
 # --- Helpers -------------------------------------------------------------------------------------------------
@@ -82,25 +90,16 @@ def _last_customer_text(state: SearchState) -> str:
     return next((str(m.content) for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
 
 
-def _shown(state: SearchState) -> dict[int, ResultRef]:
+def shown(state: SearchState) -> dict[int, ResultRef]:
     """The result list as shown: list number -> reference. Numbers stay the same for the whole result."""
     shown = state.get("results", []) if state.get("overview") else state.get("results", [])[:MAX_RESULTS_SHOWN]
     refs = [ResultRef(**r) for r in shown]  # a currency overview shows its whole list
     return {ref.number: ref for ref in refs}
 
 
-def _chosen(state: SearchState) -> dict[int, ResultRef]:
-    selected = state.get("selected_item_ids", [])
-    return {n: ref for n, ref in _shown(state).items() if ref.id in selected}
-
-
 def _on_screen(state: SearchState) -> dict[int, ResultRef]:
-    """What numbers in the customer's message refer to: the chosen items, or else the whole list."""
-    if state.get("phase") == "selected":
-        return _chosen(state)
-    if state.get("phase") == "results":
-        return _shown(state)
-    return {}
+    """What numbers in the customer's message refer to: the items of the list."""
+    return shown(state) if state.get("phase") in AFTER_RESULTS else {}
 
 
 def _with_match(fetched: ItemDetails, known: ItemDetails | None) -> ItemDetails:
@@ -197,16 +196,17 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         result = {"criteria": criteria.model_dump()}
         if state["phase"] == "choose_period":  # typed instead of clicking: the answer to the period question
             result["phase"] = "describe"
-        if state["phase"] in ("results", "selected"):  # more details after a result: a fresh choice follows
+        if state["phase"] in AFTER_RESULTS:  # more details after a result: a fresh list follows
             result |= {"selected_item_ids": [], "pending_question": None}
         return result
 
     def reject_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """Leaves out the items named, or the chosen ones. "None of these" about the whole list rejects nothing:
+        """Leaves out the items named, or the ones marked "mine". "None of these" about the whole list rejects nothing:
         the new details decide (the customer may be wrong about an item that matches them)."""
         screen = _on_screen(state)
         named = [screen[n].id for n in _analysis(state).selected_numbers if n in screen]
-        rejected = named or (list(state.get("selected_item_ids", [])) if state["phase"] == "selected" else [])
+        alone = [ref.id for ref in screen.values()] if len(screen) == 1 else []  # "not this one": the only result
+        rejected = named or list(state.get("selected_item_ids", [])) or alone  # or the one(s) marked "mine"
         deps.store.hide(runtime.context.chat_id, rejected)
         return {"rejected_item_ids": [*state.get("rejected_item_ids", []), *rejected],
                 "selected_item_ids": [], "pending_question": None}
@@ -294,14 +294,63 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             ))
         return {"results": [r.model_dump() for r in refs], "results_saved": False, "overview": False}
 
-    def currency_overview(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """A currency in general: all its banknotes / coins in one list (app/agent/overview.py). Our LLM names the
-        currency, its country and years; ONE Numista request gets the country's items of those years; program
-        logic keeps the currency's items and sorts them by face value. Saved, but only items the customer chooses
-        go to Found."""
-        kind, chat_id = state["item_kind"], runtime.context.chat_id
+    def name_items(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """Every shown item gets a name of our own (saved in Found instead of Numista's title): an item the LLM
+        identification does not cover is compared locally with our LLM's list of the currency's notes. The overview
+        has that list already; a search asks our LLM for it only if some shown item has no name (no catalog data
+        goes to the LLM: only the customer's criteria)."""
+        refs = [ResultRef(**r) for r in state.get("results", [])]
+        shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
+        unnamed = [ref for ref in shown if ref.identification is None]
+        if not unnamed:
+            return {"naming": {"unnamed": 0}}
+        plan = state.get("overview_plan") if state.get("overview") else None
+        asked_llm = not (plan and plan.get("info"))
+        info = deps.brain.overview(state["item_kind"], _criteria(state)) if asked_llm else CurrencyOverview(**plan["info"])
+        notes = info.identifications() if info else []
+        named = 0
+        for ref in unnamed:
+            item = deps.memory.get(runtime.context.chat_id, ref.id)
+            if item is None or not notes:
+                continue
+            [comparison] = deps.comparator.compare(notes, [item])
+            if comparison.identification is not None:
+                ref.identification = notes[comparison.identification]
+                named += 1
+        return {"results": [r.model_dump() for r in refs],
+                "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}}
+
+    def find_pictures(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """After the Numista lookup: Wikimedia Commons pictures for the shown items (the `find_pictures` tool),
+        searched with our own data only (the items' names from our LLM, the currency's names), matched to the items
+        locally by their file names and then compared with Numista's pictures (in memory only): a picture that
+        looks different is not used (app/agent/pictures.py)."""
+        refs = [ResultRef(**r) for r in state.get("results", [])]
+        shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
+        plan = state.get("overview_plan") if state.get("overview") else None
+        info = CurrencyOverview(**plan["info"]) if plan and plan.get("info") else None
+        named = list({r.identification.title: r.identification for r in shown if r.identification}.values())
+        queries = pictures.queries(state["item_kind"], named, _criteria(state), info)
+        found = [Picture(**p) for p in deps.tools["find_pictures"].invoke({"queries": queries})] if queries else []
+        checked: dict[str, str] = {}
+        for ref in shown:
+            item = deps.memory.get(runtime.context.chat_id, ref.id)
+            if item is None:
+                continue
+            fitting = pictures.fitting(item, found)
+            kept, verdict = deps.pictures_check(fitting, item.image_urls) if fitting else ([], "")
+            ref.pictures = pictures.front_and_back(kept)
+            if verdict:
+                checked[ref.numista_id] = verdict
+        return {"results": [r.model_dump() for r in refs],
+                "picture_search": {"queries": queries, "files": len(found), "checked": checked}}
+
+    def name_currency(state: SearchState) -> dict:
+        """A currency in general: all its banknotes / coins in one list (app/agent/overview.py). Here our LLM names
+        the currency, its country, years and notes; then ONE Numista request (`browse_currency`), the names and the
+        pictures (`name_items`, `find_pictures`) and the list (`present_overview`)."""
         criteria = _criteria(state)
-        info = deps.brain.overview(kind, criteria)
+        info = deps.brain.overview(state["item_kind"], criteria)
         this_year = date.today().year
         if criteria.year_from or criteria.year_to or criteria.era in ("current", "old"):
             year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
@@ -312,37 +361,59 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         country = (info.country if info else "") or criteria.place_text or ""
         codes = criteria.countries or (country_codes(country, year_from, year_to) if country else [])
         if not (codes or country):
-            return _say(prompts.OVERVIEW_NEED_PLACE)
+            return {**_say(prompts.OVERVIEW_NEED_PLACE), "overview_plan": None}
+        return {"overview_plan": {"info": info.model_dump() if info else None, "country": country, "codes": codes,
+                                  "years": [year_from, year_to]}}
+
+    def browse_currency(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The one Numista request of an overview; program logic keeps the currency's items, sorted by face value.
+        The data goes to the short-term memory; the state gets the item ids (as the new result list) only."""
+        plan, kind, criteria = state["overview_plan"], state["item_kind"], _criteria(state)
+        info = CurrencyOverview(**plan["info"]) if plan["info"] else None
+        year_from, year_to = plan["years"]
         trace: list[dict] = []
-        last_search = {"overview": info.model_dump() if info else None, "countries": codes,
-                       "years": [year_from, year_to], "queries": trace}
+        last_search = {"overview": plan["info"], "countries": plan["codes"], "years": plan["years"], "queries": trace}
         try:
-            items = deps.catalog.browse(kind, codes, country, year_from, year_to, trace)  # the one request
+            items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
         except CatalogError as error:
-            return {**_say(prompts.SEARCH_FAILED), "last_search": last_search | {"error": type(error).__name__}}
+            return {"search_failed": True, "last_search": last_search | {"error": type(error).__name__}}
         names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
                  *([criteria.currency] if criteria.currency else [])]
         rejected = set(state.get("rejected_item_ids", []))
         kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
         last_search |= {"requests": len([q for q in trace if "hits" in q]), "found": len(items), "kept": len(kept)}
         if not kept:
-            return {**_say(prompts.OVERVIEW_NOTHING.format(kinds_lower=f"{kind}s")), "last_search": last_search}
-        deps.memory.put(chat_id, kept)
+            return {"search_failed": False, "last_search": last_search, "catalog_hits": []}
+        deps.memory.put(runtime.context.chat_id, kept)
         refs = []
         for number, item in enumerate(kept, 1):
             numista_id = item.catalog_ids.numista or item.id
             refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
                                   url=numista_url(numista_id, item.kind), found_by="currency overview"))
-        deps.store.add(chat_id, runtime.context.user_id, kind, refs, visible=False)
+        return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
+                "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True}
+
+    def report_no_overview(state: SearchState) -> dict:
+        return _say(prompts.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
+
+    def present_overview(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The overview's list: every value (not limited to MAX_RESULTS_SHOWN), all of it in Found: the customer
+        asked about the collection, so no "This is mine" buttons (saying so in the chat still narrows Found)."""
+        plan, kind, chat_id = state["overview_plan"], state["item_kind"], runtime.context.chat_id
+        refs = [ResultRef(**r) for r in state["results"]]
+        deps.store.add(chat_id, runtime.context.user_id, kind, refs)  # the whole collection goes to Found
+        info = CurrencyOverview(**plan["info"]) if plan["info"] else None
+        year_from, year_to = plan["years"]
         intro = prompts.OVERVIEW_INTRO.format(
-            kinds=f"{kind.capitalize()}s", currency=(info.currency if info else criteria.currency) or "currency",
-            country=country or ", ".join(codes), years=overview.years_text(year_from, year_to))
+            kinds=f"{kind.capitalize()}s",
+            currency=(info.currency if info else _criteria(state).currency) or "currency",
+            country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to))
         footer = prompts.OVERVIEW_FOOTER.format(kinds_lower=f"{kind}s")
-        if len(items) >= overview.PAGE_SIZE:
-            footer += " " + prompts.OVERVIEW_PARTIAL.format(count=len(items))
-        return {"messages": [render.results_message(refs, kind, intro, footer)], "phase": "results",
-                "results": [r.model_dump() for r in refs], "results_saved": True, "selected_item_ids": [],
-                "overview": True, "identifications": [], "catalog_hits": [], "last_search": last_search}
+        if state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE:
+            footer += " " + prompts.OVERVIEW_PARTIAL.format(count=state["last_search"]["found"])
+        message = render.results_message(refs, kind, intro, footer, mine_buttons=False)
+        return {"messages": [message], "phase": "results",
+                "results_saved": True, "selected_item_ids": [], "identifications": [], "catalog_hits": []}
 
     def report_search_error(state: SearchState) -> dict:
         return _say(prompts.SEARCH_FAILED)
@@ -351,62 +422,27 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {**_say(prompts.NO_RESULTS.format(kind=state["item_kind"])), "phase": "describe"}
 
     def present_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        refs = list(_shown(state).values())
+        """The list: every item with its details folded ("More details", fetched when opened). The whole list is
+        the answer and goes to Found; "This is mine" (a button or a message) narrows Found to that item."""
+        refs = list(shown(state).values())
         save_results(state, runtime, refs)
         return {"messages": [render.results_message(refs, state["item_kind"])], "phase": "results",
                 "selected_item_ids": [], "results_saved": True}
 
-    def answer_card(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """A click under the card: "Yes, this is mine" (its number) or "No, not this one" (0). Program logic, no
-        LLM: the same paths as the customer saying so ("finish", or "reject": what else do you remember?)."""
-        number = state.get("card_answer") or 0
-        chosen = _chosen(state)
-        if number in chosen:
-            deps.store.choose(runtime.context.chat_id, [chosen[number].id])  # only this one stays in Found
-            answer = InputAnalysis(intent="finish")
-            return {"analysis": answer.model_dump(), "card_answer": None, "card_confirmed": True,
-                    "selected_item_ids": [chosen[number].id]}
-        return {"analysis": InputAnalysis(intent="reject").model_dump(), "card_answer": None}
-
-    def pick_items(state: SearchState) -> dict:
-        """Ticked in the result list and "Choose" clicked: program logic, no LLM. Same path as "number 2"."""
-        picked = InputAnalysis(intent="select", selected_numbers=list(state.get("picked_numbers") or []))
-        return {"analysis": picked.model_dump(), "picked_numbers": None}
-
-    def select_items(state: SearchState) -> dict:
-        shown = _shown(state)
-        numbers = _analysis(state).selected_numbers if len(shown) > 1 else [1]  # a single result needs no choice
-        chosen = [shown[n].id for n in dict.fromkeys(numbers) if n in shown]
-        if not chosen:
-            return _say(prompts.CHOOSE_FROM_LIST.format(numbers=", ".join(map(str, shown))))
-        return {"selected_item_ids": chosen}
-
-    def describe_items(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """Cards of the chosen items. Items known only from the search list (or no longer in the short-term
-        memory) are fetched from the catalog into the memory first."""
-        chosen = list(_chosen(state).values())
-        chat_id = runtime.context.chat_id
-        for ref in chosen:
-            item = deps.memory.get(chat_id, ref.id)
-            if item is None or not item.short_description:
-                try:
-                    fetched = deps.catalog.get(ref.id)
-                except CatalogError:
-                    fetched = None  # the card shows our own data and the N# link
-                if fetched is not None:
-                    deps.memory.put(chat_id, [_with_match(fetched, item)])
-        if not state.get("results_saved"):  # the single result went straight to its card: no list was saved
-            save_results(state, runtime, chosen)
-        deps.store.choose(chat_id, [ref.id for ref in chosen])
-        # Chosen from the list by the customer: that is the answer. Shown without a choice (the search found exactly
-        # one item): "Yes, this is my banknote" / "No, not this one" ask for it.
-        chosen_by_customer = bool(state.get("analysis")) and _analysis(state).intent == "select"
-        return {"messages": [render.cards_message(chosen, state["item_kind"], ask=not chosen_by_customer)],
-                "phase": "selected", "results_saved": True, "card_confirmed": chosen_by_customer}
-
-    def ask_which_item(state: SearchState) -> dict:
-        lines = [prompts.WHICH_ITEM] + [render.own_line(ref) for ref in _chosen(state).values()]
-        return {**_say("\n".join(lines)), "pending_question": _last_customer_text(state)}
+    def mark_mine(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """"This is mine": a button (program logic, no LLM) or a message ("number 3 is mine"). Found keeps only
+        those items of the list; the list stays, the conversation goes on."""
+        listed = shown(state)
+        numbers = [state["mine_number"]] if state.get("mine_number") else _analysis(state).selected_numbers
+        if len(listed) == 1 and not numbers:
+            numbers = list(listed)  # "this is it" about the only item
+        mine = [listed[n] for n in dict.fromkeys(numbers) if n in listed]
+        if not mine:
+            return {**_say(prompts.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
+        deps.store.choose(runtime.context.chat_id, [ref.id for ref in mine])
+        names = ", ".join(render.own_name(ref) for ref in mine)
+        return {**_say(prompts.MINE_SAVED.format(names=names, kind=state["item_kind"])), "mine_number": None,
+                "selected_item_ids": [ref.id for ref in mine]}
 
     def answer_question(state: SearchState) -> dict:
         """The question-answering agent gets only our own data: numbers, N# and our LLM identification."""
@@ -446,10 +482,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "set_method"
         if state.get("phase") == "choose_period" and state.get("period_choice"):
             return "set_period"
-        if state.get("phase") == "results" and state.get("picked_numbers"):
-            return "pick_items"
-        if state.get("phase") == "selected" and state.get("card_answer") is not None:
-            return "answer_card"
+        if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
+            return "mark_mine"  # the "This is mine" button
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
 
     def route_after_analysis(state: SearchState) -> str:
@@ -467,13 +501,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                  "describe": "merge_criteria", "overview": "merge_criteria"}  # more details after a result: search again
         if analysis.intent in fixed:
             return fixed[analysis.intent]
-        if phase == "results":
-            return "select_items" if analysis.intent == "select" else "answer_question"
-        # selected: a question (or the answer to "which one do you mean?")
-        if state.get("pending_question") and analysis.selected_numbers:
-            return "answer_question"
-        unclear = not analysis.selected_numbers and not analysis.refers_to_all
-        return "ask_which_item" if len(_chosen(state)) > 1 and unclear else "answer_question"
+        # After a list: "this one is mine", or a question about the items (also "tell me more about number 3").
+        return "mark_mine" if analysis.intent == "select" else "answer_question"
 
     def route_after_reject(state: SearchState) -> str:
         return "merge_criteria" if _analysis(state).criteria_update else "ask_more_details"
@@ -481,9 +510,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def route_after_merge(state: SearchState) -> str:
         criteria = _criteria(state)
         if state.get("analysis") and _analysis(state).intent == "overview":  # a currency in general: no period question
-            return "currency_overview"
-        if not state.get("period_asked") and not criteria.has_period() and state.get("phase") != "results" \
-                and state.get("phase") != "selected":
+            return "name_currency"
+        if not state.get("period_asked") and not criteria.has_period() \
+                and state.get("phase") not in AFTER_RESULTS:
             return "ask_period"
         return route_to_search(state)
 
@@ -501,50 +530,58 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return "compare_results" if state.get("catalog_hits") else "report_no_results"
 
     def route_after_compare(state: SearchState) -> str:
+        """Too many to show: more details first (no names or pictures searched for a list nobody sees)."""
         count = len(state["results"])
-        if count == 1:
-            return "select_items"  # the exact item, no alternatives: straight to its card
         if count > MAX_RESULTS_SHOWN and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS:
             return "ask_clarification"
-        return "present_results"
+        return "name_items"
 
-    def route_after_select(state: SearchState) -> str:
-        return "describe_items" if state.get("selected_item_ids") else END
+    def route_after_pictures(state: SearchState) -> str:
+        return "present_overview" if state.get("overview") else "present_results"
+
+    def route_after_naming(state: SearchState) -> str:
+        return "browse_currency" if state.get("overview_plan") else END
+
+    def route_after_browse(state: SearchState) -> str:
+        if state.get("search_failed"):
+            return "report_search_error"
+        return "name_items" if state.get("catalog_hits") else "report_no_overview"
 
     # --- Graph -----------------------------------------------------------------------------------------------
     graph = StateGraph(SearchState, context_schema=ChatContext)
     replies = (ask_item_kind, ask_method, ask_description, ask_period, ask_years, reply_not_english,
                reply_off_topic, ask_clarification,
-               ask_more_details, report_search_error, report_no_results, present_results, describe_items,
-               currency_overview,
-               ask_which_item, answer_question, suggest_new_chat, finish)
+               ask_more_details, report_search_error, report_no_results, present_results, mark_mine,
+               present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
     steps = (set_item_kind, set_method, set_period, analyze_input, defect_notice, merge_criteria, reject_results, identify_item,
-             search_catalog, compare_results, pick_items, answer_card, select_items)
+             search_catalog, compare_results, name_items, find_pictures, name_currency, browse_currency)
     for node in (*steps, *replies):
         graph.add_node(node.__name__, node)
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
-                      "select_items", "ask_which_item", "answer_question", "suggest_new_chat", "finish"]
+                      "mark_mine", "answer_question", "suggest_new_chat", "finish"]
     graph.add_conditional_edges(
         START, route_start,
-        ["ask_item_kind", "set_item_kind", "set_method", "set_period", "pick_items", "answer_card", "analyze_input",
-         "reply_not_english"])
+        ["ask_item_kind", "set_item_kind", "set_method", "set_period", "mark_mine", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", "ask_method")
-    graph.add_edge("pick_items", "select_items")
-    graph.add_conditional_edges("answer_card", route_after_analysis, ["finish", "reject_results"])
     graph.add_edge("set_method", "ask_description")
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
     graph.add_conditional_edges("reject_results", route_after_reject, ["merge_criteria", "ask_more_details"])
-    graph.add_conditional_edges("merge_criteria", route_after_merge, ["ask_period", "currency_overview", "identify_item",
+    graph.add_conditional_edges("merge_criteria", route_after_merge, ["ask_period", "name_currency", "identify_item",
                                                                       "ask_clarification"])
     graph.add_conditional_edges("set_period", route_after_period, ["ask_years", "identify_item", "ask_clarification"])
     graph.add_edge("identify_item", "search_catalog")
     graph.add_conditional_edges("search_catalog", route_after_search,
                                 ["report_search_error", "report_no_results", "compare_results"])
-    graph.add_conditional_edges("compare_results", route_after_compare,
-                                ["select_items", "ask_clarification", "present_results"])
-    graph.add_conditional_edges("select_items", route_after_select, ["describe_items", END])
+    graph.add_conditional_edges("compare_results", route_after_compare, ["ask_clarification", "name_items"])
+    # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
+    graph.add_edge("name_items", "find_pictures")
+    graph.add_conditional_edges("find_pictures", route_after_pictures,
+                                ["present_overview", "present_results"])
+    graph.add_conditional_edges("name_currency", route_after_naming, ["browse_currency", END])
+    graph.add_conditional_edges("browse_currency", route_after_browse,
+                                ["report_search_error", "name_items", "report_no_overview"])
     for node in replies:
         graph.add_edge(node.__name__, END)
     return graph.compile(checkpointer=checkpointer, name="banknote_search")

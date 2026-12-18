@@ -42,6 +42,10 @@ class Catalog(Protocol):
     def get(self, item_id: str) -> ItemDetails | None:
         """Full details, for a card."""
 
+    def figures(self, item_id: str) -> str | None:
+        """How many were printed (banknotes) or minted (coins) per year: one request, only when the customer asks
+        for them on a card ("Printing figures")."""
+
 
 def catalog_number(value: str | None) -> str | None:
     """"P-222a", "P#222", "Pick 222" -> "222a"; "KM# 129.1" -> "129.1"."""
@@ -157,7 +161,7 @@ class DemoCatalog:
         results = []
         for item in self._items.values():
             if item.kind == kind and (match := match_item(item, criteria)).score > 0:
-                results.append(item.model_copy(update={"match": match}, deep=True))
+                results.append(item.model_copy(update={"match": match, "mintage": None}, deep=True))  # like Numista
         if trace is not None:
             trace.append({"catalog": "demo", "description search": True, "hits": len(results)})
         return best_matches(results, limit)
@@ -173,8 +177,12 @@ class DemoCatalog:
                              deep=True) for i in self._items.values() if i.kind == kind and in_country(i)]
 
     def get(self, item_id: str) -> ItemDetails | None:
+        item = self._items.get(item_id)  # like Numista: the printing figures are asked separately
+        return item.model_copy(update={"mintage": None}, deep=True) if item else None
+
+    def figures(self, item_id: str) -> str | None:
         item = self._items.get(item_id)
-        return item.model_copy(deep=True) if item else None
+        return item.mintage if item else None
 
 
 _DEMO_ITEMS = [

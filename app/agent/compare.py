@@ -50,7 +50,7 @@ class Comparator(Protocol):
 
 
 _GROUPED = re.compile(r"\d{1,3}(?:([,.'\u2019 \u00a0\u202f])\d{3})(?:\1\d{3})*(?!\d)")
-_MULTIPLIERS = {"thousand": 1e3, "million": 1e6, "mln": 1e6, "billion": 1e9, "milliard": 1e9, "trillion": 1e12}
+MULTIPLIERS = {"thousand": 1e3, "million": 1e6, "mln": 1e6, "billion": 1e9, "milliard": 1e9, "trillion": 1e12}
 
 
 def face_value(value: str | None) -> float | None:
@@ -64,7 +64,7 @@ def face_value(value: str | None) -> float | None:
     else:
         return None
     word = re.match(r"\s*([a-z]+)", text[end:].lower())
-    return number * _MULTIPLIERS.get(word.group(1) if word else "", 1)
+    return number * MULTIPLIERS.get(word.group(1) if word else "", 1)
 
 
 class LocalComparator:

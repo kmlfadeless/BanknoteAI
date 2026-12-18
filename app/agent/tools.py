@@ -2,6 +2,8 @@
 
 * `find_country`: the local country finder (app/agent/countries.py), used by the graph before any LLM reading.
 * `get_identification`: for the question-answering agent: our own LLM identification of a listed item.
+* `find_pictures`: Wikimedia Commons file search (app/agent/pictures.py) for queries built from our own data;
+  returns free-licence pictures (link, author, licence). Runs in the graph parallel to the Numista request.
 
 Catalog (Numista) data never goes through a tool: tool calls are traced and tool results are sent to the LLM.
 """
@@ -11,7 +13,8 @@ from __future__ import annotations
 from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
 
-from app.agent import countries
+from app.agent import countries, pictures
+from app.agent.pictures import PictureSource
 
 
 class ItemNotFoundError(LookupError):
@@ -35,8 +38,18 @@ def get_identification(number: int, runtime: ToolRuntime) -> dict:
     return facts[number]
 
 
-def make_tools() -> dict[str, BaseTool]:
-    return {t.name: t for t in (find_country, get_identification)}
+def make_tools(picture_source: PictureSource | None = None) -> dict[str, BaseTool]:
+    """picture_source: Wikimedia Commons (app/agent/pictures.py); None: no pictures are searched (tests, demo)."""
+
+    @tool
+    def find_pictures(queries: list[str]) -> list[dict]:
+        """Free-licence pictures from Wikimedia Commons for short search phrases ("Ukraine banknote 1995"): file
+        name, picture link, file page, author, licence. The queries run in parallel."""
+        if picture_source is None:
+            return []
+        return [p.model_dump() for p in pictures.search_all(picture_source, queries)]
+
+    return {t.name: t for t in (find_country, get_identification, find_pictures)}
 
 
 # Tools the question-answering agent may use (no new searches: a new search needs a new chat).

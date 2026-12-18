@@ -16,17 +16,20 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent import devlog, render
-from app.agent.catalog import Catalog, DemoCatalog
+from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
-from app.agent.graph import Dependencies, build_graph
+from app.agent.graph import AFTER_RESULTS, Dependencies, build_graph, shown
 from app.agent.llm import LlmBrain, create_chat_model
 from app.agent.memory import ShortTermMemory
 from app.agent.numista import NumistaCatalog
 from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
-from app.agent.schemas import FoundEntry
+from app.agent.schemas import FoundEntry, ResultRef
 from app.agent.state import ChatContext
+from app.agent.picture_check import PictureCheck
+from app.agent.pictures import CommonsPictures
+from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 
 MAX_MESSAGE_LENGTH = 2000
@@ -50,13 +53,16 @@ class ChatService:
     and messages also go to the chat store, and every result shown to the results store (with visibility: the Found list) (PostgreSQL, or memory without a
     database). The app still runs one gunicorn worker: the short-term memory of Numista data is per process."""
 
-    def __init__(self, graph, store: ResultsStore, memory: ShortTermMemory, chats: ChatStore) -> None:
+    def __init__(self, graph, store: ResultsStore, memory: ShortTermMemory, chats: ChatStore,
+                 catalog: Catalog | None = None) -> None:
         self._graph = graph
+        self._catalog = catalog  # only for the printing figures, asked from a card
         self._store = store
         self._memory = memory
         self._chats = chats
         self.settings: dict = {}  # model and catalog, for the developer log
         self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+        self.progress = Tracker()  # what a running request is doing: the waiting animation
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         self._chats.remember_user(user_id, name, email)
@@ -119,7 +125,7 @@ class ChatService:
         messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
-                "found_count": self.found_count(chat_id), "card_confirmed": bool(state.get("card_confirmed"))}
+                "found_count": self.found_count(chat_id), "mine": _mine(state)}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
         """A click on "Banknote" or "Coin". Program logic: no LLM call."""
@@ -144,30 +150,58 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(PERIODS[period])], "period_choice": period},
                          lambda phase: phase == "choose_period", "The chat is not asking about the period right now.")
 
-    def choose_results(self, user_id: str, chat_id: str, numbers: list) -> dict:
-        """Items ticked in the result list and "Choose" clicked. Program logic: no LLM call."""
-        picked = sorted({n for n in numbers if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 99})
-        if not picked:
-            raise ChatStateError("Tick at least one item.")
-        text = "Chosen: " + ", ".join(map(str, picked))
-        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)], "picked_numbers": picked},
-                         lambda phase: phase == "results", "This list is no longer open for choosing.")
-
-    def answer_card(self, user_id: str, chat_id: str, number: object) -> dict:
-        """The buttons under the card: "Yes, this is mine" (the card's number) or "No, not this one" (0). Program
-        logic: no LLM call."""
-        if not isinstance(number, int) or isinstance(number, bool) or number < 0:
-            raise ChatStateError("Choose one of the buttons.")
+    def mark_mine(self, user_id: str, chat_id: str, number: object) -> dict:
+        """"This is mine" under a listed item: Found keeps only that item. Program logic: no LLM call."""
+        number = _number(number)
         state = self._state(chat_id)
-        if state.get("card_confirmed"):
-            raise ChatStateError("You have already confirmed it.")
-        kind, several = state.get("item_kind") or "item", len(state.get("selected_item_ids") or []) > 1
-        if number:
-            text = f"Yes, number {number} is my {kind}" if several else f"Yes, this is my {kind}"
-        else:
-            text = "No, none of these" if several else "No, not this one"
-        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)], "card_answer": number},
-                         lambda phase: phase == "selected", "There is no card to confirm right now.")
+        if self._listed(state, number) is None:
+            raise ChatStateError("That item is not in the list any more.")
+        kind = state.get("item_kind") or "item"
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Number {number} is my {kind}")],
+                                            "mine_number": number},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
+
+    def details(self, chat_id: str, number: object) -> dict:
+        """"More details" opened under a listed item. The list has only Numista's summary: the full data costs ONE
+        request, the first time (kept in the short-term memory for the next opening). Shown only: never saved,
+        never sent to the LLM. No graph run: the dialogue does not change."""
+        ref = self._listed(self._state(chat_id), _number(number))
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        item = self._memory.get(chat_id, ref.id)
+        if (item is None or not item.short_description) and self._catalog is not None:
+            try:
+                fetched = self._catalog.get(ref.id)
+            except CatalogError:
+                fetched = None  # our own data and the N# link
+            if fetched is not None:
+                item = fetched.model_copy(update={"match": item.match}) if item else fetched
+                self._memory.put(chat_id, [item])
+        return render.details(ref, item)
+
+    def printing_figures(self, chat_id: str, number: object) -> dict:
+        """"Show printing figures" under an item's "More details": ONE Numista request, only when the customer asks.
+        Shown and kept with the item in the short-term memory (a second click costs nothing); never saved, never
+        sent to the LLM. No graph run: the dialogue does not change."""
+        ref = self._listed(self._state(chat_id), _number(number))
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        item = self._memory.get(chat_id, ref.id)
+        if item is None:
+            raise ChatStateError("The catalog details are no longer here: they are kept for an hour.")
+        if item.mintage is None and self._catalog is not None:
+            try:
+                figures = self._catalog.figures(ref.id)
+            except CatalogError:
+                raise ChatStateError("The catalog is not reachable right now. Please try again later.") from None
+            item = item.model_copy(update={"mintage": figures or ""})  # "": asked, none known
+            self._memory.put(chat_id, [item])
+        return {"figures": item.mintage or "Numista has no printing figures for it."}
+
+    @staticmethod
+    def _listed(state: dict, number: int) -> ResultRef | None:
+        """An item of the latest list, by its number."""
+        return shown(state).get(number) if state.get("phase") in AFTER_RESULTS else None
 
     def send(self, user_id: str, chat_id: str, text: str) -> dict:
         text = text.strip()[:MAX_MESSAGE_LENGTH]
@@ -196,19 +230,23 @@ class ChatService:
             if not allowed(state.get("phase")):
                 raise ChatStateError(refusal)
             before = len(state.get("messages", []))
-            result = self._graph.invoke(
-                payload,
-                self._config(chat_id) | self._trace_config(chat_id),
-                context=ChatContext(user_id=user_id, chat_id=chat_id),
-            )
+            self.progress.start(chat_id, payload.get("item_kind") or state.get("item_kind"))
+            try:
+                result = self._graph.invoke(
+                    payload,
+                    self._config(chat_id) | self._trace_config(chat_id)
+                    | {"callbacks": [self.progress.handler(chat_id)]},
+                    context=ChatContext(user_id=user_id, chat_id=chat_id),
+                )
+            finally:
+                self.progress.finish(chat_id)
             # Saved in our own words (message.content): Numista data is only added when shown (_as_dict).
             saved = [("user" if isinstance(m, HumanMessage) else "assistant", str(m.content))
                      for m in result["messages"][before:] if isinstance(m, (HumanMessage, AIMessage))]
             self._chats.record(chat_id, result, saved, title)
         new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
-                "kind": result.get("item_kind"), "found_count": self.found_count(chat_id),
-                "card_confirmed": bool(result.get("card_confirmed")),
+                "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
                 "chat_title": display_title(*self._title_of(user_id, chat_id))}
 
     def _title_of(self, user_id: str, chat_id: str) -> tuple[str | None, str | None]:
@@ -239,11 +277,11 @@ class ChatService:
 
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
-                        database_url: str = "") -> ChatService:
+                        database_url: str = "", commons_user_agent: str = "") -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list and the graph checkpoints; otherwise memory."""
     chat_model = create_chat_model(api_key, model, base_url)
     catalog: Catalog = NumistaCatalog(numista_api_key) if numista_api_key else DemoCatalog()
-    tools = make_tools()
+    tools = make_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
     if database_url:
         from langgraph.checkpoint.postgres import PostgresSaver
@@ -260,8 +298,20 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         checkpointer, store, chats = InMemorySaver(), InMemoryResultsStore(), InMemoryChatStore()
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, tools), catalog=catalog, memory=memory,
-                        comparator=LocalComparator())
-    service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats)
+                        comparator=LocalComparator(), pictures_check=PictureCheck())
+    service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats, catalog)
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}
     return service
+
+
+def _mine(state: dict) -> list[int]:
+    """The numbers in the latest list the customer marked as theirs (the "Yours" badge)."""
+    marked = set(state.get("selected_item_ids") or [])
+    return [n for n, ref in shown(state).items() if ref.id in marked] if state.get("phase") in AFTER_RESULTS else []
+
+
+def _number(number: object) -> int:
+    if not isinstance(number, int) or isinstance(number, bool) or not 0 < number <= 999:
+        raise ChatStateError("Which item?")
+    return number
