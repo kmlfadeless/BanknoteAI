@@ -4,7 +4,8 @@ from dotenv import load_dotenv
 
 # Loads .env when present (local / PyCharm). In Docker and production the
 # variables are already in the environment, and existing values are not overridden.
-load_dotenv()
+if os.environ.get("BANKNOTEAI_NO_DOTENV") != "1":  # the offline test harness never reads the .env
+    load_dotenv()
 
 
 class Config:

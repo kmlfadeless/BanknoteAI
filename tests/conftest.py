@@ -1,7 +1,35 @@
 import os
+import socket
+from urllib.parse import urlparse
 
-# Tests never send traces to LangSmith (docker compose passes the .env, which may turn tracing on).
+# --- Offline guard (before anything from the app is imported) ------------------------------------------------------
+# The tests never use real credentials, never read the .env, never trace and never reach the internet. The only
+# connections allowed are local ones and the throwaway test database (scripts/test-offline.sh).
+os.environ["BANKNOTEAI_NO_DOTENV"] = "1"
+for _name in ("NUMISTA_API_KEY", "OPENROUTER_API_KEY", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "GOOGLE_CLIENT_SECRET"):
+    os.environ[_name] = ""
 os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+os.environ["HF_HUB_OFFLINE"] = "1"
+
+_ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1", urlparse(os.environ.get("DATABASE_URL", "")).hostname or "localhost"}
+
+
+class OutboundNetworkBlocked(RuntimeError):
+    pass
+
+
+_real_connect = socket.socket.connect
+
+
+def _guarded_connect(self, address):
+    host = address[0] if isinstance(address, tuple) else None
+    if host is not None and host not in _ALLOWED_HOSTS:
+        raise OutboundNetworkBlocked(f"tests may not connect to {host}")
+    return _real_connect(self, address)
+
+
+socket.socket.connect = _guarded_connect
 
 from collections import deque
 
