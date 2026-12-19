@@ -40,5 +40,5 @@ stored." What is kept is the typed reading (`photo_readings` in the developer lo
   `identification`, `summary`.
 - `app/domain/images.py`: limits, `analyzer_for` (the vision analyzer when recognition is on), the older
   observation interfaces (`ImageAnalysisResult`, `Reading`) used by `app/domain/observations.py`.
-- Tool `analyze_photo`: the customer's switch ("Identification by photo" in the search settings). Program logic
-  only: never offered to a model.
+- Tool `analyze_photo`: the switch for search by photo (on for everyone; no longer on the settings page). Program
+  logic only: never offered to a model.

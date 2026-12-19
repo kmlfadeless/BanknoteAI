@@ -10,8 +10,8 @@ Every capability is a `ToolSpec`. Each spec has:
 
 `ToolRegistry`:
 - `register(spec)` rejects duplicate names.
-- `enabled(user_switches, runtime)` gives the tools on for this customer: switched off by the customer, unavailable
-  (e.g. image analysis), or removed by local-only mode.
+- `enabled(user_switches, runtime)` gives the tools that are on: not unavailable in this deployment and not removed
+  by local-only mode. The app passes no customer switches (see below).
 - `check(name, context)` is the permission check. It runs **again on every call**, so a tool switched off during
   a run is refused at its next call.
 - `call(name, args, context)` validates the arguments, checks permission, charges `tool_calls` to the turn budget
@@ -37,18 +37,20 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `browse_currency` | catalog | graph only | a currency overview page |
 | `get_identification` | local | yes (QA) | our own identification of a listed item |
 | `compare_identifications` | local | yes (QA) | differences between listed items, our data only |
-| `analyze_photo` | model | unavailable | see [images.md](images.md) |
+| `analyze_photo` | model | never | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
 | `find_pictures` | external | graph only | Wikimedia Commons pictures |
 | `convert_calendar_year` | local | yes | plugin |
 
-The tool groups are `SEARCH_AGENT_TOOLS` and `QA_TOOLS`. The settings page (`/settings/search`) lists the tools
-by group with on/off switches. The choices are stored per user (`user_tool_settings`).
+The tool groups are `SEARCH_AGENT_TOOLS` and `QA_TOOLS`. The tools are no longer switched on or off by customers:
+the Search settings page now has only the AI model and "Save my photos". The registry still supports per-user
+switches and a local-only mode (no catalog requests), but the app ignores switches saved earlier
+(`ToolSettings(customer_switches=False)`), so the deployment's defaults apply to everyone.
 
-A switch also applies where the graph uses the same knowledge directly, without a tool call: with
-`search_theme_knowledge` off there are no reference hypotheses and no motif notes in replies; with
-`search_issuer_knowledge` off there are no issuer notes and no "which issuer?" question from our notes
-(`app/services/search_flow.py`). Fundamental internal operations (country finder, ranking, unit comparison,
-redaction, quota) are code, not tools, and cannot be switched off.
+When switched off (in tests or by a future setting), a switch also applies where the graph uses the same knowledge
+directly, without a tool call: with `search_theme_knowledge` off there are no reference hypotheses and no motif
+notes in replies; with `search_issuer_knowledge` off there are no issuer notes and no "which issuer?" question from
+our notes (`app/services/search_flow.py`). Fundamental internal operations (country finder, ranking, unit
+comparison, redaction, quota) are code, not tools, and cannot be switched off.
 
 ## Tool-calling search step (`app/tools/search_agent.py`)
 
