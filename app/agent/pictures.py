@@ -158,8 +158,20 @@ def queries(kind: ItemKind, identifications: list[Identification], criteria: Sea
             found.append(f"{value} {noun}")
         if place:
             found.append(" ".join(str(v) for v in (place, noun, criteria.year_from) if v))
-    unique = list(dict.fromkeys(q.strip() for q in found if q.strip()))
+    unique = list(dict.fromkeys(q for q in (_once(q) for q in found) if q))
     return unique[:MAX_QUERIES]
+
+
+def _once(query: str) -> str:
+    """Each word once, case ignored, in its first place: a face value that already names its unit plus the
+    currency gave "100 hryvnia hryvnia banknote", which Commons matched to nothing (live, 19 Dec 2026)."""
+    seen: set[str] = set()
+    words = []
+    for word in query.split():
+        if word.casefold() not in seen:
+            seen.add(word.casefold())
+            words.append(word)
+    return " ".join(words)
 
 
 def _value_words(denomination: str | None) -> str:
