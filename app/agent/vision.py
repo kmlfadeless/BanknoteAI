@@ -1,0 +1,255 @@
+"""Identification by photo: one structured vision call per customer photo, then the same search as a description.
+
+Flow (app/agent/service.py `submit_photos`): the page sends one or two photos; each is checked and re-encoded here
+(`prepare`), read by our vision model into a `PhotoReading` (one call per photo, within the turn's `photo_reads`
+budget), and the readings become what a description gives: the customer's facts (`criteria_update`) and our
+hypotheses (`identifications`), searched by the existing pipeline (graph node `read_photos`).
+
+Two photos: normally the front and back of one item (`groups` keeps them together unless they clearly disagree:
+another country, face value or kind); two different items become two hypotheses of ONE search, shown in one list.
+
+Privacy: the bytes exist only in memory during the request. They are re-encoded (EXIF, including any location,
+removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
+sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call). What is kept
+is the typed reading: our model's words about the photo.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import logging
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.agent import countries, prompts
+from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
+from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS
+
+log = logging.getLogger(__name__)
+
+MAX_SIDE = 1280  # pixels: enough to read a note's text, few image tokens
+FORMATS = {"JPEG", "PNG", "WEBP"}
+
+
+class PhotoRejected(ValueError):
+    """A file that is not a photo we accept (the message is shown to the customer)."""
+
+
+def prepare(data: bytes) -> str:
+    """The photo as a base64 JPEG for the vision call: checked (JPEG, PNG or WebP by content, at most 8 MB and 24
+    megapixels), turned upright, shrunk and re-encoded, which drops EXIF and any other metadata."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    if not data:
+        raise PhotoRejected("An empty file was sent.")
+    if len(data) > MAX_BYTES:
+        raise PhotoRejected("Each photo may be at most 8 MB.")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in FORMATS:
+                raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
+            if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
+                raise PhotoRejected("A photo may have at most 24 megapixels.")
+            upright = ImageOps.exif_transpose(image)
+            upright.thumbnail((MAX_SIDE, MAX_SIDE))
+            out = io.BytesIO()
+            upright.convert("RGB").save(out, "JPEG", quality=85)
+    except PhotoRejected:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise PhotoRejected("This file could not be read as a photo.") from None
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def _cut(limit: int, length: int = 120):
+    def clean(value):
+        items = value if isinstance(value, list) else []
+        texts = (" ".join(str(v).split())[:length] for v in items if isinstance(v, (str, int, float)))
+        return [t for t in texts if t][:limit]
+    return clean
+
+
+class PhotoReading(BaseModel):
+    """What one photo shows. Only what is visible or recognised; leave a field empty when unsure."""
+
+    shows_item: bool = Field(False, description="a banknote or coin is clearly visible")
+    kind: Literal["banknote", "coin", "other"] = "other"
+    side: Literal["obverse", "reverse", "unknown"] = "unknown"
+    country: str | None = None
+    denomination: ValueText = Field(None, description='face value with its unit as printed, e.g. "1000 hryvnia"')
+    currency: str | None = None
+    unit: str | None = None
+    year_from: Year = None
+    year_to: Year = None
+    pick: str | None = Field(None, description="Pick or KM number, only if you know it")
+    title: str | None = Field(None, description='the item if you recognise it, e.g. "1000 Hryvnia 2019, Ukraine"')
+    inscriptions: list[str] = Field(default_factory=list, description="main printed words, verbatim, at most 6")
+    features: list[str] = Field(default_factory=list, description="what is shown, a few words each, at most 6")
+    colors: list[str] = Field(default_factory=list, description="at most 4")
+    confidence: Literal["high", "medium", "low"] = "low"
+    problem: str | None = Field(None, description="why it cannot be read: blurred, too dark, cropped, ...")
+
+    _lists = field_validator("inscriptions", "features", mode="before")(_cut(6))
+    _colors = field_validator("colors", mode="before")(_cut(4, 30))
+
+    @field_validator("country", "currency", "unit", "pick", "title", "problem", mode="before")
+    @classmethod
+    def _short(cls, value):
+        return " ".join(str(value).split())[:120] or None if isinstance(value, (str, int, float)) else None
+
+    @model_validator(mode="after")
+    def _from_title(self):
+        """Seen live: about one answer in two names the item only in its title ("1000 Hryven 2019, Ukraine") and
+        leaves country and face value empty. They are taken from the title when it says them plainly: a known
+        country after the last comma, a number and its unit at the start."""
+        if not self.title:
+            return self
+        if not self.country and ", " in self.title:
+            tail = self.title.rsplit(", ", 1)[1]
+            if countries.find_places(tail).countries:
+                self.country = tail
+        if not self.denomination and (match := re.match(r"\s*(\d[\d\s.,']*\s*[^\W\d_]+)", self.title)):
+            self.denomination = match.group(1).strip()
+        return self
+
+    def usable(self, kind: str) -> bool:
+        """A visible item of this chat's kind ("other": the model did not say; only the other kind is refused)
+        with something to search by."""
+        return self.shows_item and self.kind in (kind, "other") and bool(self.country or self.denomination
+                                                                          or self.title)
+
+    def why_not(self, kind: str) -> str:
+        if self.shows_item and self.kind not in (kind, "other"):
+            return f"it shows a {self.kind}, and this chat is about a {kind}"
+        if not self.shows_item:
+            return self.problem or f"no {kind} is clearly visible"
+        return self.problem or "too little could be read"
+
+
+class VisionAnalyzer:
+    """Reads a photo with the vision model of this run (role "vision": the customer's model if it can read images,
+    else the default). One call per photo; never traced (the photo would be in the trace)."""
+
+    name = "vision"
+
+    def __init__(self, model) -> None:
+        self._source = model
+
+    def available(self) -> bool:
+        return True
+
+    def read(self, photo_b64: str, kind: str, config: dict | None = None) -> PhotoReading:
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from langsmith import tracing_context
+
+        from app.agent.llm import compact_schema
+
+        model = self._source.for_role("vision") if hasattr(self._source, "for_role") else self._source
+        reader = model.with_structured_output(compact_schema(PhotoReading))
+        messages = [SystemMessage(prompts.PHOTO_SYSTEM.format(kind=kind)),
+                    HumanMessage(content=[{"type": "text", "text": f"The customer's photo of a {kind}:"},
+                                          {"type": "image_url",
+                                           "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"}}])]
+        with tracing_context(enabled=False):
+            answer = reader.invoke(messages, config=config)
+        return PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+
+
+# --- From readings to the search ---------------------------------------------------------------------------------
+def _value(denomination: str | None) -> str:
+    match = re.search(r"\d[\d\s.,']*", denomination or "")
+    return re.sub(r"\D", "", match.group(0)) if match else ""
+
+
+def _places(country: str | None) -> set[str]:
+    return set(countries.find_places(country).countries) if country else set()
+
+
+def same_item(a: PhotoReading, b: PhotoReading) -> bool:
+    """Front and back of one item unless they clearly disagree (another country or face value)."""
+    value_a, value_b = _value(a.denomination), _value(b.denomination)
+    if value_a and value_b and value_a != value_b:
+        return False
+    places_a, places_b = _places(a.country), _places(b.country)
+    if places_a and places_b:
+        return bool(places_a & places_b)
+    return not (a.country and b.country and a.country.lower() != b.country.lower())
+
+
+def groups(readings: list[PhotoReading], kind: str) -> list[list[PhotoReading]]:
+    """The usable readings by item: one group (one or two photos of one item) or two (two different items)."""
+    usable = [r for r in readings[:MAX_IMAGES] if r.usable(kind)]
+    if len(usable) == 2 and same_item(*usable):
+        return [usable]
+    return [[r] for r in usable]
+
+
+def _first(group: list[PhotoReading], name: str):
+    """A field from the most confident photo that has it."""
+    order = {"high": 0, "medium": 1, "low": 2}
+    return next((getattr(r, name) for r in sorted(group, key=lambda r: order[r.confidence]) if getattr(r, name)), None)
+
+
+def _sides(group: list[PhotoReading]) -> list[SideDescription]:
+    return [SideDescription(claimed_side=r.side, features=r.features, colors=r.colors, inscriptions=r.inscriptions)
+            for r in group if r.features or r.colors or r.inscriptions]
+
+
+def criteria_update(found: list[list[PhotoReading]]) -> CriteriaUpdate:
+    """What the photos show, as if the customer had said it. Two different items: only their countries (each item's
+    own details are in its hypothesis, never mixed into one description). Never a catalogue number: a Pick or KM
+    number is not printed on the item, so it is our model's guess, not the customer's number. It stays on the
+    hypothesis (`identification`), where the lookup tries it only after the country-and-years page; as the
+    customer's number it would be searched first and alone (live, 19 Dec 2026: a wrong "P-21" for 100 hryvnia
+    1918)."""
+    if len(found) == 1:
+        group = found[0]
+        year_from, year_to = _first(group, "year_from"), _first(group, "year_to")
+        return CriteriaUpdate(place=_first(group, "country"), denomination=_first(group, "denomination"),
+                              currency=_first(group, "currency"), year_from=year_from,
+                              year_to=year_to if year_to and year_from and year_to >= year_from else None,
+                              sides=_sides(group))
+    places = [_first(g, "country") for g in found]
+    return CriteriaUpdate(place=" or ".join(dict.fromkeys(places)) if all(places) else None)
+
+
+def identification(group: list[PhotoReading]) -> Identification | None:
+    """Our hypothesis for one item, straight from its photo(s): no further LLM call. None without a country."""
+    country = _first(group, "country")
+    if not country:
+        return None
+    value, currency = _first(group, "denomination"), _first(group, "currency")
+    year_from, year_to = _first(group, "year_from"), _first(group, "year_to")
+    title = _first(group, "title") or ", ".join(t for t in (" ".join(t for t in (value, currency) if t), country) if t)
+    side_text = {r.side: ", ".join(r.features[:3]) for r in group if r.features}
+    return Identification(title=title, country=country, denomination=value, currency=currency,
+                          year_from=year_from, year_to=year_to if year_to and year_from and year_to >= year_from
+                          else year_from, pick=_first(group, "pick"), unit=_first(group, "unit"),
+                          description="Read from the customer's photo.", obverse=side_text.get("obverse") or None,
+                          reverse=side_text.get("reverse") or None)
+
+
+SIDE_WORDS = {"obverse": "front", "reverse": "back", "unknown": ""}
+
+
+def summary(readings: list[PhotoReading], kind: str) -> str:
+    """The customer's turn as saved in the chat: what each photo was read as (our words, never the photo)."""
+    lines = []
+    for number, reading in enumerate(readings, 1):
+        side = SIDE_WORDS[reading.side]
+        head = f"Photo {number}" + (f" ({side})" if side else "")
+        if not reading.usable(kind):
+            lines.append(f"{head}: not used ({reading.why_not(kind)}).")
+            continue
+        years = "–".join(str(y) for y in dict.fromkeys((reading.year_from, reading.year_to)) if y)
+        facts = ", ".join(t for t in (reading.denomination, reading.country, years) if t)
+        parts = [f"{head}: {facts if reading.denomination or reading.country else reading.title or facts}."]
+        if reading.features:
+            parts.append(f"Shows: {', '.join(reading.features)}.")
+        if reading.inscriptions:
+            parts.append(f"Text: {' / '.join(reading.inscriptions[:4])}.")
+        lines.append(" ".join(parts))
+    return "\n".join(lines)

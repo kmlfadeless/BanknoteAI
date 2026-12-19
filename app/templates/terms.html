@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Terms of Service · {{ app_name }}{% endblock %}
 {% block content %}
+<article class="legal">
 <h1>Terms of Service</h1>
 <p class="updated">Last updated: {{ legal_updated }}</p>
 
@@ -29,17 +30,28 @@ keeping access to your Google account secure.</p>
 <p>We may suspend or close accounts that break these rules.</p>
 
 <h2>4. AI-generated content</h2>
-<p>Responses are produced by AI models and can be incomplete, outdated or wrong. They are for general
+<p>Responses are produced by AI models{% if ai_models | length > 1 %} ({% for model in ai_models %}{{ model.label
+}}{% if model.default %}, the default{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}: you choose in Search
+settings){% endif %} and can be incomplete, outdated or wrong. An identification read from a photo can be wrong too,
+for example with a blurred or partial photo. They are for general
 information only and are not financial, legal or other professional advice. Check important information
 yourself before relying on it.</p>
 
 <h2>5. Your content</h2>
 <p>You keep ownership of what you submit. You give us permission to process it as needed to run and
-improve the app, as described in our <a href="{{ url_for('main.privacy') }}">Privacy Policy</a>.</p>
+improve the app, as described in our <a href="{{ url_for('main.privacy') }}">Privacy Policy</a>. Upload only photos
+you have the right to share: they are sent to our AI provider to be read for the search, and are stored only if you
+switch on Save my photos.</p>
 
-<h2>6. Third-party services</h2>
-<p>The app relies on third-party services such as Google sign-in, AI model providers and Contabo hosting.
-Their own terms apply to your use of them, and we are not responsible for their availability.</p>
+<h2>6. Third-party services and content</h2>
+<p>The app relies on third-party services such as Google sign-in, AI model providers (through OpenRouter) and
+Contabo hosting. Their own terms apply to your use of them, and we are not responsible for their availability.</p>
+<p>Catalogue data comes from <a href="https://en.numista.com/">Numista</a>. Pictures and museum records shown with a
+result come from <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>,
+<a href="https://www.si.edu/openaccess">Smithsonian Open Access</a> and
+<a href="https://www.europeana.eu/">Europeana</a>. Each picture is shown with its source, author and licence (for
+example CC0 or a Creative Commons licence); if you reuse one, follow its licence. These sources decide what they
+publish, and we do not guarantee that a picture or record shows the exact item you have.</p>
 
 <h2>7. No warranty</h2>
 <p>The app is provided “as is” and “as available”, without warranties of any kind, to the extent the law
@@ -51,7 +63,8 @@ data, profits or business, that result from your use of the app. Nothing in thes
 that cannot be limited by law.</p>
 
 <h2>9. Ending your use</h2>
-<p>You can stop using the app at any time and ask us to delete your data. We may stop providing the app,
+<p>You can stop using the app at any time. In Search settings you can clear all data in your account or remove
+your account; you can also ask us to delete your data. We may stop providing the app,
 or your access to it, at any time.</p>
 
 <h2>10. Changes to these terms</h2>
@@ -60,4 +73,5 @@ using the app after a change, you accept the new terms.</p>
 
 <h2>11. Contact</h2>
 <p>Questions about these terms can be sent to <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</p>
+</article>
 {% endblock %}

@@ -1,0 +1,286 @@
+"""PostgreSQL stores and checkpoints, against the compose database (skipped without DATABASE_URL). Every test run
+works in its own schema, which is dropped afterwards."""
+
+import json
+import os
+import uuid
+
+import pytest
+
+from app.agent.catalog import DemoCatalog
+from app.agent.compare import LocalComparator
+from app.agent.graph import Dependencies, build_graph
+from app.agent.memory import ShortTermMemory
+from app.agent.service import ChatService
+from app.agent.tools import make_tools
+from tests.conftest import FakeQAAgent, ScriptedBrain
+from app.db import PostgresResultsStore
+from tests.test_graph import CATALOG_ONLY, DETAILED, LIST
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="no DATABASE_URL")
+
+
+@pytest.fixture
+def pool():
+    import psycopg
+
+    from app.db import apply_schema, create_pool
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    pool = create_pool(DATABASE_URL, options=f"-c search_path={schema}")
+    apply_schema(pool)
+    yield pool
+    pool.close()
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def make_service(pool, brain, memory):
+    """A fresh service on the same database: what the app gets after a restart."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    from app.db import PostgresChatStore, PostgresResultsStore
+
+    checkpointer = PostgresSaver(pool)
+    checkpointer.setup()
+    store = PostgresResultsStore(pool)
+    deps = Dependencies(brain=brain, tools=make_tools(), store=store, qa_agent=FakeQAAgent(), catalog=DemoCatalog(),
+                        memory=memory, comparator=LocalComparator())
+    return ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, PostgresChatStore(pool))
+
+
+def test_a_chat_is_saved_per_customer_and_survives_a_restart(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    service.remember_user("user-1", "Ann", "ann@example.org")
+    chat_id = service.new_chat("user-1")
+    service.choose_kind("user-1", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=LIST)
+    service.send("user-1", chat_id, "Demo Republic dollars")
+    brain.queue(intent="select", selected_numbers=[2])
+    service.send("user-1", chat_id, "number 2 is mine")
+
+    restarted = make_service(pool, ScriptedBrain(), ShortTermMemory())  # new process: empty short-term memory
+    assert restarted.owns("user-1", chat_id) and not restarted.owns("user-2", chat_id)
+    view = restarted.view(chat_id)
+    assert view["phase"] == "results" and view["kind"] == "banknote"
+    assert [m["role"] for m in view["messages"]] == ["assistant", "user", "assistant", "user", "assistant", "user",
+                                                     "assistant"]
+    assert "N#D2" in view["messages"][-1]["text"]
+    [entry] = restarted.found("user-1")
+    assert [i.numista_id for i in entry.items] == ["N#D2"] and restarted.found("user-2") == []
+
+    with pool.connection() as conn:
+        chat = conn.execute("SELECT * FROM chats WHERE id = %s", (chat_id,)).fetchone()
+        assert (chat["user_id"], chat["item_kind"], chat["method"]) == ("user-1", "banknote", "description")
+        assert chat["criteria"]["place_text"] == "Demo Republic"
+        assert conn.execute("SELECT name FROM users WHERE id = 'user-1'").fetchone()["name"] == "Ann"
+        assert conn.execute("SELECT count(*) AS n FROM messages WHERE chat_id = %s", (chat_id,)).fetchone()["n"] == 7
+        results = conn.execute("SELECT number, visible, chosen FROM search_results WHERE chat_id = %s ORDER BY number",
+                               (chat_id,)).fetchall()
+        assert [(r["number"], r["visible"], r["chosen"]) for r in results] == [
+            (1, False, False), (2, True, True), (3, False, False)]  # all kept, only the chosen one in Found
+
+
+def test_results_visibility_on_postgres(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    chat_id = service.new_chat("user-1")
+    service.choose_kind("user-1", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=LIST)
+    service.send("user-1", chat_id, "Demo Republic dollars")
+    [entry] = service.found("user-1")
+    assert len(entry.items) == 3 and not entry.exact  # a list without a choice is the outcome
+    brain.queue(intent="describe", criteria_update=DETAILED)
+    service.send("user-1", chat_id, "red, with an eagle")  # narrower: one card
+    store = PostgresResultsStore(pool)
+    assert [(r.search_no, r.visible) for r in store.of_chat(chat_id)] == [(1, False)] * 3 + [(2, True)]
+    assert [i.numista_id for i in service.found("user-1")[0].items] == ["N#D2"]
+    brain.queue(intent="reject")
+    service.send("user-1", chat_id, "that's not it")
+    assert service.found("user-1") == [] and len(store.of_chat(chat_id)) == 4
+
+
+def test_no_catalog_data_is_written_to_any_table(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    chat_id = service.new_chat("user-1")
+    service.choose_kind("user-1", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=LIST)
+    service.send("user-1", chat_id, "Demo Republic dollars")
+    brain.queue(intent="select", selected_numbers=[1, 2, 3])
+    service.send("user-1", chat_id, "all of them are mine")
+    shown = json.dumps([service.details(chat_id, n) for n in (1, 2, 3)], ensure_ascii=False)  # "More details"
+    assert all(text in shown for text in CATALOG_ONLY)  # the customer sees it
+
+    with pool.connection() as conn:
+        tables = [r["table_name"] for r in conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()").fetchall()]
+        assert {"checkpoints", "checkpoint_blobs", "checkpoint_writes", "chats", "messages", "search_results"} <= set(tables)
+        for table in tables:
+            # Checkpoint blobs are binary (msgpack): searched as bytes, too.
+            for row in conn.execute(f"SELECT * FROM {table}").fetchall():
+                for value in row.values():
+                    data = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False, default=str).encode()
+                    for text in CATALOG_ONLY:
+                        assert text.encode() not in data, (table, text)
+
+
+def _rows_of(pool, chat_id):
+    with pool.connection() as conn:
+        return {table: conn.execute(f"SELECT count(*) AS n FROM {table} WHERE {column} = %s", (chat_id,)).fetchone()["n"]
+                for table, column in (("chats", "id"), ("messages", "chat_id"), ("search_results", "chat_id"),
+                                      ("checkpoints", "thread_id"), ("checkpoint_writes", "thread_id"))}
+
+
+def test_deleting_a_chat_on_postgres(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    kept, gone = [], []
+    for target in (kept, gone):
+        chat_id = service.new_chat("user-1")
+        service.choose_kind("user-1", chat_id, "banknote")
+        brain.queue(intent="describe", criteria_update=LIST)
+        service.send("user-1", chat_id, "Demo Republic dollars")
+        target.append(chat_id)
+    [kept], [gone] = kept, gone
+    assert [c["id"] for c in service.chats("user-1")] == [gone, kept]
+    assert service.chats("user-1")[0]["title"] == "Demo Republic dollars"
+
+    service.delete_chat("user-1", gone, keep_found=False)
+    assert set(_rows_of(pool, gone).values()) == {0}  # nothing of it is left, checkpoints included
+
+    service.delete_chat("user-1", kept, keep_found=True)
+    assert _rows_of(pool, kept) == {"chats": 1, "messages": 0, "search_results": 3, "checkpoints": 0,
+                                    "checkpoint_writes": 0}  # only the stub and the items in Found
+    [entry] = service.found("user-1")
+    assert entry.chat_deleted and entry.title == "Demo Republic dollars" and service.chats("user-1") == []
+    service.remove_from_found("user-1", kept, "N#D1")
+    assert [i.numista_id for i in service.found("user-1")[0].items] == ["N#D2", "N#D3"]
+    service.remove_from_found("user-1", kept)
+    assert set(_rows_of(pool, kept).values()) == {0} and service.found("user-1") == []
+
+
+def test_the_request_counter_is_shared_and_refuses_before_sending(pool):
+    from datetime import UTC, datetime
+
+    from app.services.quota import PostgresQuota, QuotaPolicy, QuotaRefused
+
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO users (id, email) VALUES ('q-user', 'q@example.org') ON CONFLICT DO NOTHING")
+    now = lambda: datetime(2026, 12, 18, tzinfo=UTC)  # noqa: E731
+    quota = PostgresQuota(pool, QuotaPolicy(monthly_limit=103, safety_reserve=100, user_daily_limit=2), now=now)
+    quota.reserve("q-user", "search")
+    quota.reserve("q-user", "details")
+    with pytest.raises(QuotaRefused) as error:  # the customer's daily limit
+        quota.reserve("q-user", "search")
+    assert error.value.reason == "user_daily"
+    quota.reserve(None, "metadata")
+    with pytest.raises(QuotaRefused) as error:  # the app's monthly allowance (limit minus reserve)
+        quota.reserve(None, "metadata")
+    assert error.value.reason == "monthly"
+    status = PostgresQuota(pool, quota.policy, now=now).status()  # another process sees the same counts
+    assert status["used_by_app"] == 3 and status["remaining"] == 0
+    assert status["by_family"] == {"search": 1, "details": 1, "metadata": 1}
+
+
+def test_the_counter_fails_closed_when_the_database_is_gone():
+    from app.services.quota import PostgresQuota, QuotaRefused
+
+    class Broken:
+        def connection(self):
+            raise OSError("down")
+
+    with pytest.raises(QuotaRefused) as error:
+        PostgresQuota(Broken()).reserve("u", "search")
+    assert error.value.reason == "store_unavailable"
+
+
+def test_tool_switches_are_saved_per_customer(pool):
+    from app.tools.settings import PostgresToolSettings
+
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO users (id, email) VALUES ('s-user', 's@example.org') ON CONFLICT DO NOTHING")
+    store = PostgresToolSettings(pool)
+    store.save("s-user", {"search_catalog": False, "find_pictures": False})
+    store.save("s-user", {"find_pictures": True})
+    assert store.choices("s-user") == {"search_catalog": False, "find_pictures": True}
+
+
+def test_museum_records_and_open_pictures_are_saved_on_postgres(pool):
+    """The fallback sources' data (app/integrations/open_sources.py): saved with the result and in Found."""
+    from app.agent.schemas import OpenSourceFact, Picture
+
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    chat_id = service.new_chat("user-1")
+    service.choose_kind("user-1", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=DETAILED)
+    service.send("user-1", chat_id, "red, with an eagle")
+    store = PostgresResultsStore(pool)
+    [row] = store.of_chat(chat_id)
+    assert row.open_sources == []  # the column exists, empty by default
+    picture = Picture(file="Demo Republic 20 dollars 2003", image="https://ids.si.edu/ids/thumb/1",
+                      page="https://collections.si.edu/1", licence="CC0", source="smithsonian")
+    record = OpenSourceFact(source="Smithsonian", url="https://collections.si.edu/1", years="2003",
+                            material="cotton paper", dimensions="146 x 73 mm")
+    store.set_pictures(chat_id, {row.item_id: [picture]}, {row.item_id: [record]})
+    [item] = service.found("user-1")[0].items
+    assert item.pictures == [picture] and item.open_sources == [record]
+    assert item.pictures[0].source_name == "Smithsonian Open Access"
+
+
+def test_saved_photos_on_postgres_belong_to_their_chat_and_owner(pool):
+    from app.services.photos import PostgresPhotoStore, StoredPhoto
+
+    service = make_service(pool, ScriptedBrain(), ShortTermMemory())
+    chat_id = service.new_chat("user-1")
+    photos = PostgresPhotoStore(pool)
+    photos.save(StoredPhoto("ph_test", chat_id, "user-1", b"\xff\xd8 jpeg bytes"))
+    assert photos.get("user-1", chat_id, "ph_test") == b"\xff\xd8 jpeg bytes"
+    assert photos.get("user-2", chat_id, "ph_test") is None and photos.get("user-1", "other", "ph_test") is None
+    photos.delete_chat(chat_id)
+    assert photos.get("user-1", chat_id, "ph_test") is None
+    photos.save(StoredPhoto("ph_two", chat_id, "user-1", b"\xff\xd8 two"))
+    assert [p["id"] for p in photos.of_user("user-1")] == ["ph_two"] and photos.ids_of_chat(chat_id) == {"ph_two"}
+    assert not photos.delete("user-2", "ph_two") and photos.delete("user-1", "ph_two")
+    assert photos.of_user("user-1") == []
+
+
+def test_removing_an_account_on_postgres_leaves_nothing_of_it(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    service.remember_user("gone-user", "Gone", "gone@example.org")
+    chat_id = service.new_chat("gone-user")
+    service.choose_kind("gone-user", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=LIST)
+    service.send("gone-user", chat_id, "Demo Republic dollars")
+    service.preferences.set("gone-user", "store_photos", "1")
+    service.remove_account("gone-user")
+    with pool.connection() as conn:
+        for table in ("users WHERE id", "chats WHERE user_id", "search_results WHERE user_id",
+                      "user_preferences WHERE user_id", "chat_usage WHERE user_id"):
+            assert conn.execute(f"SELECT count(*) AS n FROM {table} = %s", ("gone-user",)).fetchone()["n"] == 0
+    assert service.chats("user-1") is not None  # the others' data is untouched
+
+
+def test_the_daily_ai_model_limit_is_shared_through_the_database(pool):
+    from datetime import UTC, datetime
+
+    from app.services.quota import PostgresModelAllowance, QuotaRefused
+
+    now = lambda: datetime(2026, 12, 19, 12, tzinfo=UTC)  # noqa: E731
+    first = PostgresModelAllowance(pool, 5, now=now)
+    first.check("pg-ann")
+    first.add("pg-ann", 3)
+    PostgresModelAllowance(pool, 5, now=now).add("pg-ann", 2)  # another process adds to the same count
+    with pytest.raises(QuotaRefused, match="today's limit of AI answers"):
+        first.check("pg-ann")
+    first.check("pg-bob")
+    with pool.connection() as conn:  # only the counts: provider, customer, day, number
+        row = conn.execute("SELECT used FROM api_quota_user WHERE provider = 'openrouter' AND user_id = 'pg-ann'") \
+            .fetchone()
+    assert row["used"] == 5

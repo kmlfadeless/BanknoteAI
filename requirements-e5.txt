@@ -1,0 +1,5 @@
+# Optional: multilingual-e5-small embeddings for the knowledge retriever (KNOWLEDGE_EMBEDDINGS=e5).
+# Installed only by `docker build --build-arg WITH_E5=1`; CPU wheels of torch (no GPU on the server).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+sentence-transformers>=3,<6

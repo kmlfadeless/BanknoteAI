@@ -1,0 +1,214 @@
+"""The shared monthly catalog (Numista) allowance: reserved atomically BEFORE every HTTP attempt.
+
+Counted: every attempt that leaves the process, whatever its outcome (success, 404, error, timeout, 429). Not
+counted: tool calls, cache hits, trace entries. Only aggregate numbers are stored (provider, period, counts): no
+catalog content, no customer text.
+
+Configuration (see docs/operations.md):
+* NUMISTA_MONTHLY_LIMIT: the plan's allowance per period (default 2000).
+* NUMISTA_SAFETY_RESERVE: kept back for the owner (default 100): the app stops at limit - reserve.
+* NUMISTA_USAGE_OFFSET: "YYYY-MM:N": N requests made in that period OUTSIDE this app's counting (the dashboard
+  showed more than we counted). Applies to that period only, so it never becomes a recurring offset, and it
+  replaces (never adds to) an earlier offset for the same period.
+* NUMISTA_USER_DAILY_LIMIT: requests one customer may cause per UTC day (default 40).
+The period is the calendar month in UTC (an assumption: check the provider's reset rule).
+
+`InMemoryQuota` is for local runs and tests (per process). `PostgresQuota` is for deployments: one row per
+(provider, period), updated with a single conditional UPDATE, so concurrent threads, processes and restarts
+share one count. If the store cannot be reached, real traffic is refused (fail closed).
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Protocol
+
+PROVIDER = "numista"
+
+
+class QuotaRefused(RuntimeError):
+    """No allowance for this attempt. `reason`: monthly, user_daily, store_unavailable, rate_limited."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class QuotaPolicy:
+    monthly_limit: int = 2000
+    safety_reserve: int = 100
+    user_daily_limit: int = 40
+    offset_period: str | None = None
+    offset: int = 0
+
+    @classmethod
+    def from_settings(cls, monthly_limit: str | int | None, reserve: str | int | None, user_daily: str | int | None,
+                      usage_offset: str | None) -> QuotaPolicy:
+        period, offset = None, 0
+        if usage_offset:
+            period, _, count = usage_offset.partition(":")
+            if not (len(period) == 7 and period[4] == "-" and count.strip().isdigit()):
+                raise ValueError("NUMISTA_USAGE_OFFSET must look like 2026-12:300")
+            offset = int(count)
+        return cls(monthly_limit=int(monthly_limit or 2000), safety_reserve=int(reserve or 100),
+                   user_daily_limit=int(user_daily or 40), offset_period=period, offset=offset)
+
+    def usable(self, period: str) -> int:
+        """What this app may still use in the period, before counting its own requests."""
+        external = self.offset if period == self.offset_period else 0
+        return max(0, self.monthly_limit - self.safety_reserve - external)
+
+
+def period_of(now: datetime) -> str:
+    return now.astimezone(UTC).strftime("%Y-%m")
+
+
+def day_of(now: datetime) -> str:
+    return now.astimezone(UTC).strftime("%Y-%m-%d")
+
+
+class Quota(Protocol):
+    def reserve(self, user_id: str | None, family: str) -> None:
+        """Count one attempt, or raise QuotaRefused. Called before the request is sent."""
+
+    def status(self) -> dict:
+        """Counts for the developer view: period, used by the app, usable, remaining."""
+
+
+class InMemoryQuota:
+    def __init__(self, policy: QuotaPolicy | None = None, now=lambda: datetime.now(UTC)) -> None:
+        self.policy = policy or QuotaPolicy()
+        self._now = now
+        self._lock = threading.Lock()
+        self._used: dict[str, int] = {}
+        self._users: dict[tuple[str, str], int] = {}
+        self.by_family: dict[str, int] = {}
+
+    def reserve(self, user_id: str | None, family: str) -> None:
+        now = self._now()
+        period, day = period_of(now), day_of(now)
+        with self._lock:
+            if self._used.get(period, 0) + 1 > self.policy.usable(period):
+                raise QuotaRefused("monthly", "The catalog's monthly allowance for this app is used up.")
+            if user_id and self._users.get((user_id, day), 0) + 1 > self.policy.user_daily_limit:
+                raise QuotaRefused("user_daily", "You have reached today's limit of catalog lookups.")
+            self._used[period] = self._used.get(period, 0) + 1
+            if user_id:
+                self._users[(user_id, day)] = self._users.get((user_id, day), 0) + 1
+            self.by_family[family] = self.by_family.get(family, 0) + 1
+
+    def status(self) -> dict:
+        period = period_of(self._now())
+        used = self._used.get(period, 0)
+        usable = self.policy.usable(period)
+        return {"period": period, "used_by_app": used, "usable": usable, "remaining": max(0, usable - used),
+                "by_family": dict(self.by_family), "store": "memory"}
+
+
+class PostgresQuota:
+    """Aggregate counters only (tables api_quota, api_quota_user: app/db.py)."""
+
+    def __init__(self, pool, policy: QuotaPolicy | None = None, now=lambda: datetime.now(UTC)) -> None:
+        self._pool = pool
+        self.policy = policy or QuotaPolicy()
+        self._now = now
+
+    def reserve(self, user_id: str | None, family: str) -> None:
+        now = self._now()
+        period, day = period_of(now), day_of(now)
+        usable = self.policy.usable(period)
+        try:
+            with self._pool.connection() as conn, conn.transaction():
+                conn.execute("INSERT INTO api_quota (provider, period, used) VALUES (%s, %s, 0) "
+                             "ON CONFLICT DO NOTHING", (PROVIDER, period))
+                row = conn.execute(
+                    "UPDATE api_quota SET used = used + 1, updated_at = now() "
+                    "WHERE provider = %s AND period = %s AND used + 1 <= %s RETURNING used",
+                    (PROVIDER, period, usable)).fetchone()
+                if row is None:
+                    raise QuotaRefused("monthly", "The catalog's monthly allowance for this app is used up.")
+                if user_id:
+                    conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES (%s, %s, %s, 0) "
+                                 "ON CONFLICT DO NOTHING", (PROVIDER, user_id, day))
+                    user_row = conn.execute(
+                        "UPDATE api_quota_user SET used = used + 1 WHERE provider = %s AND user_id = %s "
+                        "AND day = %s AND used + 1 <= %s RETURNING used",
+                        (PROVIDER, user_id, day, self.policy.user_daily_limit)).fetchone()
+                    if user_row is None:  # the whole transaction (also the monthly count) is rolled back
+                        raise QuotaRefused("user_daily", "You have reached today's limit of catalog lookups.")
+                conn.execute("INSERT INTO api_quota_family (provider, period, family, used) VALUES (%s, %s, %s, 1) "
+                             "ON CONFLICT (provider, period, family) DO UPDATE SET used = api_quota_family.used + 1",
+                             (PROVIDER, period, family))
+        except QuotaRefused:
+            raise
+        except Exception as error:  # the count cannot be trusted: no real traffic
+            raise QuotaRefused("store_unavailable",
+                               "Catalog lookups are paused: the request counter is not available.") from error
+
+    def status(self) -> dict:
+        period = period_of(self._now())
+        usable = self.policy.usable(period)
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute("SELECT used FROM api_quota WHERE provider = %s AND period = %s",
+                                   (PROVIDER, period)).fetchone()
+                families = conn.execute("SELECT family, used FROM api_quota_family WHERE provider = %s "
+                                        "AND period = %s", (PROVIDER, period)).fetchall()
+        except Exception:
+            return {"period": period, "store": "postgres", "error": "unavailable"}
+        used = row["used"] if row else 0
+        return {"period": period, "used_by_app": used, "usable": usable, "remaining": max(0, usable - used),
+                "by_family": {f["family"]: f["used"] for f in families}, "store": "postgres"}
+
+
+# --- AI model calls per customer and UTC day (the OpenRouter key). Checked before an action, counted after it with
+#     the calls it made (an action may go a few calls over). Same table as the catalog's per-customer counts.
+MODEL_PROVIDER = "openrouter"
+MODEL_LIMIT_MESSAGE = "You have reached today's limit of AI answers. Please come back tomorrow."
+
+
+class InMemoryModelAllowance:
+    def __init__(self, daily_limit: int = 150, now=lambda: datetime.now(UTC)) -> None:
+        self.daily_limit = daily_limit
+        self._now = now
+        self._lock = threading.Lock()
+        self._used: dict[tuple[str, str], int] = {}
+
+    def check(self, user_id: str) -> None:
+        with self._lock:
+            if self._used.get((user_id, day_of(self._now())), 0) >= self.daily_limit:
+                raise QuotaRefused("model_daily", MODEL_LIMIT_MESSAGE)
+
+    def add(self, user_id: str, calls: int) -> None:
+        if calls > 0:
+            key = (user_id, day_of(self._now()))
+            with self._lock:
+                self._used[key] = self._used.get(key, 0) + calls
+
+
+class PostgresModelAllowance:
+    def __init__(self, pool, daily_limit: int = 150, now=lambda: datetime.now(UTC)) -> None:
+        self._pool = pool
+        self.daily_limit = daily_limit
+        self._now = now
+
+    def check(self, user_id: str) -> None:
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute("SELECT used FROM api_quota_user WHERE provider = %s AND user_id = %s AND day = %s",
+                                   (MODEL_PROVIDER, user_id, day_of(self._now()))).fetchone()
+        except Exception as error:  # the count cannot be trusted: no model calls (fail closed)
+            raise QuotaRefused("store_unavailable", "The assistant is paused: its usage counter is not available.") \
+                from error
+        if row and row["used"] >= self.daily_limit:
+            raise QuotaRefused("model_daily", MODEL_LIMIT_MESSAGE)
+
+    def add(self, user_id: str, calls: int) -> None:
+        if calls > 0:
+            with self._pool.connection() as conn:
+                conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES (%s, %s, %s, %s) "
+                             "ON CONFLICT (provider, user_id, day) DO UPDATE SET used = api_quota_user.used + %s",
+                             (MODEL_PROVIDER, user_id, day_of(self._now()), calls, calls))

@@ -1,0 +1,199 @@
+"""From the customer's criteria and our model's hypotheses to catalog items: ONE catalog request per turn.
+
+Planning is local and free (no request): every sensible lookup becomes a `Plan`, ranked by how much one request
+is likely to cover:
+1. a catalogue number the CUSTOMER gave, with a known country (direct lookup);
+2. one page of a country's items in the right years, for ALL hypotheses of that country at once (grouped by issuer
+   and compatible years): usually the most informative single request;
+3. a catalogue number our model suggested (a hypothesis: only for a candidate no page covers);
+4. a search by the customer's description.
+Only the first plan is executed (one /types request; metadata lists are separate, cached, and budgeted). The others
+are kept as `deferred` plans: the customer can explicitly ask for "one more search" (exactly one more request).
+There is no automatic second query, per-candidate lookup, base-number retry, second country or pagination.
+
+Items found are summaries. Local code links them to the hypotheses (app/agent/compare.py) and ranks them by
+independent evidence (app/services/evaluation.py).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import date
+
+from app.agent import countries
+from app.agent.catalog import Catalog, catalog_number
+from app.agent.compare import Comparator
+from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
+from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
+
+MAX_CANDIDATES = 5
+PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
+BY_NUMBER, BY_COUNTRY, BY_DESCRIPTION = "catalogue number", "country and years", "description"
+BROWSE_PAGE = 50  # Numista's page size
+
+# (text, year_from, year_to) -> our country codes: the local country finder.
+Resolve = Callable[[str, int | None, int | None], list[str]]
+
+
+@dataclass
+class Hit:
+    item: ItemDetails  # Numista data: short-term memory only
+    found_by: str
+    identification: int | None  # index of the hypothesis it belongs to
+
+
+@dataclass
+class Plan:
+    """One possible catalog request, in our own data only (our country codes, years, numbers)."""
+
+    method: str  # BY_NUMBER | BY_COUNTRY | BY_DESCRIPTION
+    source: str  # customer | hypothesis | description
+    codes: list[str] = field(default_factory=list)
+    country: str = ""  # the place in words (hypothesis / customer), when no code is known
+    year_from: int | None = None
+    year_to: int | None = None
+    number: str | None = None
+    members: list[int] = field(default_factory=list)  # hypothesis indexes it covers
+
+    def key(self) -> tuple:
+        return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
+                self.year_to, self.number)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: SearchCriteria,
+                  resolve: Resolve, trace: list[dict]) -> list[Plan]:
+    """All sensible single-request lookups, best first, without duplicates. No request is sent."""
+    plans: list[Plan] = []
+    open_candidates: list[tuple[int, list[str]]] = []
+    for index, candidate in enumerate(candidates[:MAX_CANDIDATES]):
+        if not fits_period(candidate, criteria):
+            trace.append({"skipped": candidate.title, "reason": "outside the customer's period"})
+            continue
+        codes = resolve(candidate.country, candidate.year_from, candidate.year_to) or criteria.countries
+        codes = [c for c in codes if c not in criteria.excluded_countries]
+        if codes and criteria.countries and not set(codes) & set(criteria.countries) \
+                and _related(codes, criteria.countries):
+            # The customer named an issuer (e.g. a historical state) and our model named its predecessor or
+            # successor: the customer's issuer is looked up first, the model's with it; never only the model's.
+            trace.append({"issuer": candidate.title, "customer": criteria.countries, "model": codes})
+            codes = list(dict.fromkeys([*criteria.countries, *codes]))
+        if not codes and criteria.excluded_countries and resolve(candidate.country, None, None):
+            trace.append({"skipped": candidate.title, "reason": "a country the customer ruled out"})
+            continue
+        open_candidates.append((index, codes))
+
+    # 1. The customer's own catalogue number, with a country.
+    number = catalog_number(criteria.catalog_number)
+    if number and (criteria.countries or open_candidates):
+        codes = criteria.countries or open_candidates[0][1]
+        plans.append(Plan(BY_NUMBER, "customer", codes=list(codes), number=number,
+                          year_from=criteria.year_from, year_to=criteria.year_to))
+
+    # 2. One page per country for all its hypotheses; the country with most hypotheses (then the likeliest) first.
+    groups: dict[tuple, list[tuple[int, list[str]]]] = {}
+    for index, codes in open_candidates:
+        groups.setdefault(_group(candidates[index], codes), []).append((index, codes))
+    ranked_groups = sorted(groups.values(), key=lambda members: (-len(members), members[0][0]))
+    for members in ranked_groups:
+        indexes = [index for index, _ in members]
+        year_from, year_to = _years(criteria, [candidates[i] for i in indexes])
+        plans.append(Plan(BY_COUNTRY, "hypothesis", codes=list(members[0][1]), country=candidates[indexes[0]].country,
+                          year_from=year_from, year_to=year_to, members=indexes))
+
+    # 3. Our model's numbers: hypotheses, one request each, only as explicit further options.
+    for index, codes in open_candidates:
+        candidate = candidates[index]
+        suggested = catalog_number(candidate.pick if kind == "banknote" else candidate.km)
+        if suggested:
+            plans.append(Plan(BY_NUMBER, "hypothesis", codes=list(codes), country=candidate.country, number=suggested,
+                              year_from=candidate.year_from, year_to=candidate.year_to, members=[index]))
+
+    # 4. The customer's description: the last resort, always possible.
+    plans.append(Plan(BY_DESCRIPTION, "description", codes=list(criteria.countries)))
+
+    unique: dict[tuple, Plan] = {}
+    for plan in plans:
+        unique.setdefault(plan.key(), plan)
+    return list(unique.values())
+
+
+def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
+            criteria: SearchCriteria, trace: list[dict], limit: int = 24) -> list[Hit]:
+    """Exactly one catalog lookup (the catalog adapter sends at most one /types request per call)."""
+    trace.append({"plan": plan.method, "source": plan.source, "countries": plan.codes, "years": [plan.year_from,
+                                                                                               plan.year_to],
+                  **({"number": plan.number} if plan.number else {})})
+    indexes = [i for i in plan.members if i < len(candidates)]  # plans saved before the hypotheses changed
+    members = [candidates[i] for i in indexes]
+    if plan.method == BY_DESCRIPTION:
+        return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace)]
+    if plan.method == BY_NUMBER:
+        found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
+        return _linked(found, BY_NUMBER, indexes, members, comparator, criteria)
+    page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace)
+    return _linked(page, BY_COUNTRY, indexes, members, comparator, criteria)
+
+
+def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members: list[Identification],
+            comparator: Comparator, criteria: SearchCriteria) -> list[Hit]:
+    """Every item of the page, each linked to the plan's hypothesis it agrees with (local comparison) or to none.
+    Nothing is dropped here: a record that does not fit a (possibly wrong) hypothesis is still a candidate; the
+    ranking and the presentation policy decide what is shown (app/services/presentation.py)."""
+    hits = []
+    for item in items:
+        link = None
+        if members:
+            [comparison] = comparator.compare(members, [item])
+            if comparison.identification is not None:
+                link = indexes[comparison.identification]
+        hits.append(Hit(item, found_by, link))
+    return hits
+
+
+def _related(codes: list[str], others: list[str]) -> bool:
+    """Is one of `codes` a predecessor or successor of one of `others` (our country data)?"""
+    linked = {r for c in [*codes, *others] if (entry := countries.country(c)) for r in entry.related}
+    return bool(linked & set(codes) or linked & set(others))
+
+
+def _group(candidate: Identification, codes: list[str]) -> tuple:
+    return tuple(codes[:1]) or (candidate.country.lower(),)
+
+
+def fits_period(candidate: Identification, criteria: SearchCriteria, this_year: int | None = None) -> bool:
+    """The customer's years (with some tolerance), or else the era: "Modern" leaves out series that stopped being
+    issued long ago (a 1935 dollar, though still legal tender), "Old" those first issued in recent decades."""
+    if not (candidate.year_from or candidate.year_to):
+        return True
+    this_year = this_year or date.today().year
+    if not (criteria.year_from or criteria.year_to):
+        if criteria.era == "current":  # no end year: still issued
+            return candidate.year_to is None or candidate.year_to >= this_year - CURRENT_SPAN
+        if criteria.era == "old":
+            return (candidate.year_from or candidate.year_to) <= this_year - OLD_AGE + PERIOD_TOLERANCE
+        return True
+    low, high = search_years(criteria.year_from, criteria.year_to, None, this_year)  # one end only: open
+    c_low, c_high = candidate.year_from or candidate.year_to, candidate.last_year(this_year)  # no end: still issued
+    return c_low <= high + PERIOD_TOLERANCE and c_high >= low - PERIOD_TOLERANCE
+
+
+def _years(criteria: SearchCriteria, candidates: list[Identification],
+           this_year: int | None = None) -> tuple[int | None, int | None]:
+    """The years to browse: the candidates' own span (with some tolerance) within the customer's period; the
+    customer's period alone when the candidates have no years or fall outside it ("until 1996" and candidates of
+    1994-1995: 1989-1996, not 1946-1996); the candidates' span when the customer gave no period."""
+    this_year = this_year or date.today().year
+    customer = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
+    starts = [c.year_from or c.year_to for c in candidates if c.year_from or c.year_to]
+    ends = [c.last_year(this_year) or c.year_from for c in candidates if c.year_from or c.year_to]
+    if not starts:
+        return customer
+    low, high = min(starts) - PERIOD_TOLERANCE, min(max(ends) + PERIOD_TOLERANCE, this_year)
+    if customer[0] is None:
+        return low, high
+    low, high = max(low, customer[0]), min(high, customer[1])
+    return (low, high) if low <= high else customer

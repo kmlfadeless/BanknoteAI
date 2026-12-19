@@ -1,0 +1,240 @@
+"""The LLM calls of the graph's own nodes, behind one small interface so tests can replace them.
+
+Nothing from the catalog (Numista) is ever passed in here: the LLM provider only gets the customer's messages, our
+own texts and the criteria collected from the customer.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Protocol
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableLambda
+from langchain_core.utils.function_calling import convert_to_openai_function
+from openai import LengthFinishReasonError
+from pydantic import BaseModel
+
+from app.agent import countries, prompts
+from app.agent.schemas import (CurrencyOverview, FirstDescription, Identification, Identifications, InputAnalysis,
+                               SearchCriteria)
+
+log = logging.getLogger(__name__)
+
+HISTORY_FOR_ANALYSIS = 4  # last messages the analyzer sees (it also gets what we know so far, as data)
+HISTORY_CHARS = 200  # each earlier message is cut to this (our long replies say little the analyzer needs)
+DESCRIPTION_CHARS = 1500  # the customer's own words given to the identification (latest kept)
+
+
+class Brain(Protocol):
+    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
+                objective: dict | None = None) -> InputAnalysis:
+        """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked)."""
+
+    def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str: ...
+
+    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
+                 description: str = "") -> list[Identification]:
+        """The LLM's own ranked hypotheses of what the item is (no catalog data involved), from the structured
+        criteria (the customer's facts) and the customer's own words (description: their messages, corrections
+        included); for a thematic search, items that show the theme (objective: SearchObjective.summary())."""
+
+    def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
+        """The currency the customer asks about in general (no catalog data involved)."""
+
+
+def describe_criteria(criteria: SearchCriteria) -> str:
+    """The criteria for a prompt, with country names instead of codes."""
+    data = criteria.model_dump(exclude_defaults=True)
+    for name in ("countries", "related_countries", "regions"):
+        if name in data:
+            data[name] = [countries.name_of(code) for code in data[name]]
+    return json.dumps(data, ensure_ascii=False)
+
+
+def finish_details(completion) -> dict:
+    """Why and where a completion stopped, from the provider's answer (the `completion` an OpenAI-client
+    LengthFinishReasonError carries): our numbers and the provider's codes only, never the text."""
+    details: dict = {}
+    try:
+        choice = completion.choices[0]
+        extra = getattr(choice, "model_extra", None) or {}
+        details |= {"finish_reason": choice.finish_reason, "native_finish_reason": extra.get("native_finish_reason"),
+                    "content_chars": len(choice.message.content or "")}
+        usage = completion.usage
+        if usage is not None:
+            reasoning = getattr(usage.completion_tokens_details, "reasoning_tokens", None) \
+                if usage.completion_tokens_details else None
+            details |= {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+                        "reasoning_tokens": reasoning, "cost": (usage.model_extra or {}).get("cost")}
+        details["provider"] = (completion.model_extra or {}).get("provider")
+    except (AttributeError, IndexError, TypeError):
+        pass
+    return details
+
+
+def compact_schema(schema: type[BaseModel]) -> dict:
+    """The JSON schema the model is sent, without what costs tokens and says nothing: no defaults, no titles, no
+    class docstrings (written for developers), and an optional field is simply not required, not "anyOf null".
+    A field marked ALWAYS (app/agent/schemas.py) is required: answered "" or [] when not stated.
+    Field descriptions stay: they are written for the model."""
+    def walk(node, top=False):
+        if isinstance(node, dict):
+            if "properties" in node:  # its keys are field names (a field may be called "title"): all kept
+                always = [name for name, field in node["properties"].items() if field.get("x-always")]
+                node = {**node, "properties": {name: walk({k: v for k, v in field.items() if k != "x-always"})
+                                               for name, field in node["properties"].items()}}
+                if always:
+                    node["required"] = list(dict.fromkeys([*node.get("required", []), *always]))
+            node = {k: v if k == "properties" else walk(v) for k, v in node.items() if k not in ("default", "title")
+                    and not (k == "description" and "properties" in node and not top)}
+            options = node.get("anyOf")
+            if options and {"type": "null"} in options and len(options) == 2:
+                [kept] = [o for o in options if o != {"type": "null"}]
+                node = {**{k: v for k, v in node.items() if k != "anyOf"}, **kept}
+            return node
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    function = convert_to_openai_function(schema)
+    return {"name": function["name"], "description": "", "parameters": walk(function["parameters"], top=True)}
+
+
+def is_first_description(phase: str, items: str, objective: dict) -> bool:
+    """Deterministic: the message is a first description when nothing is listed, no question is open and nothing is
+    known yet but the buttons' era. Then the compact extraction suffices; every later message gets the full one."""
+    details = set((objective.get("details") or {}).keys()) - {"era"}
+    return (phase in ("choose_era", "describe") and not items and not objective.get("asked")
+            and not objective.get("themes") and not details)
+
+
+class LlmBrain:
+    """`model`: one chat model, or a ModelPool (app/services/models.py) that gives each role the model chosen for
+    this run (the customer's allowed choice, else the role default)."""
+
+    def __init__(self, model) -> None:
+        self._source = model
+
+    def _for(self, role: str, schema=None):
+        model = self._source.for_role(role) if hasattr(self._source, "for_role") else self._source
+        if schema is None:
+            return model
+        # The model gets the compact schema; the answer is validated by the full Pydantic model here.
+        return model.with_structured_output(compact_schema(schema)) | RunnableLambda(
+            lambda answer: schema.model_validate(answer) if answer is not None else None)
+
+    @property
+    def _model(self):
+        return self._for("clarification")
+
+    @property
+    def _analyzer(self):
+        return self._for("analysis", InputAnalysis)
+
+    @property
+    def _first_reader(self):
+        return self._for("analysis", FirstDescription)
+
+    @property
+    def _identifier(self):
+        return self._for("identification", Identifications)
+
+    @property
+    def _overview(self):
+        return self._for("overview", CurrencyOverview)
+
+    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
+                objective: dict | None = None) -> InputAnalysis:
+        objective = objective or {}
+        if is_first_description(phase, items, objective) and messages:
+            # Nothing to relate the message to yet: a compact extraction of the last message only.
+            system = SystemMessage(prompts.FIRST_DESCRIPTION_SYSTEM.format(kind=kind or "banknote or coin",
+                                                                           denomination_rule=prompts.DENOMINATION_RULE))
+            return self._first_reader.invoke([system, HumanMessage(str(messages[-1].content))]).to_analysis()
+        system = SystemMessage(prompts.ANALYZE_SYSTEM.format(
+            phase=phase, kind=kind or "not chosen yet", items=items or "none",
+            denomination_rule=prompts.DENOMINATION_RULE,
+            objective=json.dumps({k: v for k, v in objective.items() if k != "asked"}, ensure_ascii=False),
+            asked=", ".join(objective.get("asked") or []) or "nothing"))
+        history = [m if len(str(m.content)) <= HISTORY_CHARS or m is messages[-1]
+                   else m.model_copy(update={"content": str(m.content)[:HISTORY_CHARS] + " ..."})
+                   for m in messages[-HISTORY_FOR_ANALYSIS:]]
+        return self._analyzer.invoke([system, *history])
+
+    def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str:
+        system = SystemMessage(prompts.CLARIFY_SYSTEM.format(
+            kind=kind, reason=reason, criteria=describe_criteria(criteria),
+            missing=", ".join(criteria.missing()) or "anything that makes it more specific",
+        ))
+        return str(self._model.invoke([system, HumanMessage("Write the question.")]).content)
+
+    def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
+                 description: str = "") -> list[Identification]:
+        system = prompts.IDENTIFY_SYSTEM.format(kind=kind, number="Pick" if kind == "banknote" else "KM",
+                                                example="P-222" if kind == "banknote" else "KM#129")
+        if objective and objective.get("mode") == "thematic_search" and objective.get("themes"):
+            excluded = objective.get("excluded_themes") or []
+            system += prompts.IDENTIFY_THEMATIC.format(
+                kind=kind, themes=" and ".join(objective["themes"]),
+                exclusions=f" (but not {', '.join(excluded)})" if excluded else "")
+        facts = HumanMessage(f"Facts the customer gave: {describe_criteria(criteria)}\n"
+                             f"The customer's own words (latest last): {description[-DESCRIPTION_CHARS:] or '-'}")
+        # One bounded recovery: an answer cut off at the output limit is asked for once more, smaller. Never more.
+        for attempt, extra in enumerate(("", prompts.IDENTIFY_SHORTER)):
+            try:
+                result = self._identifier.invoke([SystemMessage(system + extra), facts])
+            except LengthFinishReasonError as error:
+                log.warning("identification cut off at the output limit (attempt %d): %s", attempt + 1,
+                            finish_details(error.completion))
+                continue
+            except Exception as error:  # the search still works without it, only the ranking is weaker
+                log.warning("identification failed: %s", type(error).__name__)
+                return []
+            return [i.model_copy(update={"source": "model"}) for i in result.items[:5]]
+        return []
+
+
+    def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
+        """The currency the customer asks about (country, name in catalog titles, years): our LLM's own knowledge."""
+        said = HumanMessage(f"What the customer said: {describe_criteria(criteria)}")
+        # One bounded recovery, as for the identification: an answer cut off at the output limit (a model looping in
+        # JSON mode) is asked for once more, shorter. Never more.
+        for attempt, extra in enumerate(("", prompts.OVERVIEW_SHORTER)):
+            try:
+                return self._overview.invoke([SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind) + extra), said])
+            except LengthFinishReasonError as error:
+                log.warning("currency overview cut off at the output limit (attempt %d): %s", attempt + 1,
+                            finish_details(error.completion))
+                continue
+            except Exception as error:
+                log.warning("currency overview failed: %s", type(error).__name__)
+                return None
+        return None
+
+
+# The most output tokens one call may produce (hidden reasoning included). Without a limit a runaway answer ran to the
+# provider's own maximum (65,521 tokens, $0.25 for one call, live run of 2026-12-18). In the extended live reports of
+# 2026-12-18 the longest normal answer was 961 tokens (50-950 typical); every answer near the former 8,000 limit was a
+# model looping in JSON mode, which a lower limit only cuts off sooner (then one shorter retry, LlmBrain).
+MAX_OUTPUT_TOKENS = 2000
+
+
+def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int = 2,
+                      callbacks: list | None = None, reasoning_effort: str = "low") -> BaseChatModel:
+    """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (here: Gemini).
+    reasoning_effort: OpenRouter's hidden reasoning budget (measured: most output tokens of the structured calls
+    were reasoning); empty = the provider's default. Live tests pass max_retries=0 and their request budget."""
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=max_retries, callbacks=callbacks,
+        max_tokens=MAX_OUTPUT_TOKENS,
+        # OpenRouter usage accounting: the call's cost comes back with its token counts (app/services/usage.py).
+        extra_body={"usage": {"include": True}}
+        | ({"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}),
+        # Optional OpenRouter attribution headers: the app's public name and address.
+        default_headers={"HTTP-Referer": "https://banknote.lozhkin.dev", "X-Title": "BanknoteAI"},
+    )

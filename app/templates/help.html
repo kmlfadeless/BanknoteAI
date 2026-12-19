@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}How it works · {{ app_name }}{% endblock %}
+{% block content %}
+<h1>How the search works</h1>
+
+<details class="settings-card" open>
+    <summary><strong>What to write</strong></summary>
+    <p>Describe what you see, in English. Anything helps: the country or the words printed on it (in any script),
+    the value, the years, colours and pictures on each side. For example:</p>
+    <ul>
+        <li>“Ukrainian 100 hryvnias from 2014”</li>
+        <li>“A Zimbabwe note with a huge number of dollars”</li>
+        <li>“Not Polish, probably Ukrainian, says Національний банк України, around the 1990s”</li>
+        <li>“German note from 1923, printed on one side only”</li>
+        <li>“It says Banco Nacional, a red note with a ship”</li>
+        <li>“P-119a from Ukraine” (a catalogue number you read in a catalog)</li>
+    </ul>
+</details>
+
+<details class="settings-card">
+    <summary><strong>How sure the answer is</strong></summary>
+    <p>The assistant first forms its own ideas of what the item could be. These are guesses, never facts. Then it
+    looks in the Numista catalog (once per message) and orders the catalog items by how well they fit what
+    <em>you</em> said: the place, the value, the years and the pictures. When several items fit equally well, or
+    none fits everything, it says so. Open <strong>More details</strong> to see the catalog's own record and compare
+    it with your item.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Where the information comes from</strong></summary>
+    <ul>
+        <li><strong>Numista</strong>: catalog records, shown with “Source: Numista · N#…” and a link. They are kept only
+        while you use the chat (about an hour) and never saved.</li>
+        <li><strong>Wikimedia Commons</strong>, and where it has none, <strong>Smithsonian Open Access</strong> and
+        <strong>Europeana</strong>: open-licence pictures with their source, author and licence. Their museum records
+        may add years, material and size, with a link.</li>
+        <li><strong>Our reference notes</strong>: short texts about issuers and currencies, each with its sources.</li>
+        <li><strong>The AI model</strong>: its general knowledge, always labelled as such.</li>
+    </ul>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Search settings and costs</strong></summary>
+    <p>In <a href="{{ url_for('chat.search_settings') }}">Search settings</a> you choose which AI model answers and
+    whether the photos you upload are saved with the chat (<strong>Save my photos</strong>, off by default). Catalog
+    lookups are limited (one per message, plus a daily limit); if something is not
+    found, the assistant offers <strong>One more search</strong> instead of searching again on its own. Each reply shows
+    what it cost: model calls, tokens and, when known, the price in US dollars.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Photos</strong></summary>
+    <p>After you choose the period, choose <strong>By photo</strong> and drop one or two photos on the chat, paste
+    them (Ctrl+V, one after the other or together), or choose the files: ideally the front and the back of one
+    item. Each photo is read by our AI model and searched like a description. Two photos of different items are searched together and shown in one list. Your photos are
+    analyzed by our AI provider and are not stored: the chat keeps only what was read from them, unless you switch
+    <strong>Save my photos</strong> on in Search settings.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>About this project</strong></summary>
+    <p>{{ app_name }} was created by <strong>Kostiantyn Lozhkin</strong> as a non-commercial study project. More
+    about the author: <a href="https://lozhkin.dev" target="_blank" rel="noopener">lozhkin.dev</a>.</p>
+</details>
+{% endblock %}

@@ -7,21 +7,61 @@ from config import Config
 def create_app(config_class: type = Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
+    if not app.config.get("SECRET_KEY"):
+        if not (app.debug or app.testing):  # a public default key would let anyone forge a session cookie
+            raise RuntimeError("FLASK_SECRET_KEY is not set")
+        app.config["SECRET_KEY"] = "dev-insecure-key"
 
     # In production the app runs behind a reverse proxy that terminates HTTPS.
     # This makes Flask build https:// URLs (needed for the Google callback URL).
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     from app.auth import bp as auth_bp, oauth
+    from app.chat import bp as chat_bp
     from app.routes import bp as main_bp
 
     oauth.init_app(app)
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
+    app.register_blueprint(chat_bp)
+
+    # Logs, exception tracebacks and LangSmith traces are redacted (app/services/redaction.py): before any request.
+    from app.services import redaction
+
+    redaction.install_logging(("", "gunicorn.error", "gunicorn.access", "werkzeug", app.logger.name))
+    redaction.install_tracing()
+
+    # The chat (LangGraph agent) needs an AI model key; without one the chat pages say it is not configured.
+    if app.config["OPENROUTER_API_KEY"]:
+        from app.agent.service import create_chat_service
+
+        app.extensions["chat_service"] = create_chat_service(
+            api_key=app.config["OPENROUTER_API_KEY"],
+            model=app.config["LLM_MODEL"],
+            base_url=app.config["LLM_BASE_URL"],
+            numista_api_key=app.config["NUMISTA_API_KEY"], database_url=app.config["DATABASE_URL"],
+            commons_user_agent=app.config["COMMONS_USER_AGENT"],
+            open_source_settings={k: app.config[k] for k in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY")},
+            quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
+                                                      "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET",
+                                                      "LLM_USER_DAILY_LIMIT")},
+            model_choices=app.config["LLM_MODEL_CHOICES"],
+        )
+
+    from app.services.models import parse_choices
+
+    makers = {"google": "Google", "anthropic": "Anthropic", "openai": "OpenAI", "mistralai": "Mistral AI",
+              "meta-llama": "Meta"}
+    default_model = app.config.get("LLM_MODEL", "")
+    # The AI models a customer may choose (the legal pages name them): from the configuration, the default first.
+    ai_models = sorted(({"label": c.label, "maker": makers.get(c.id.split("/")[0], c.id.split("/")[0]),
+                         "default": c.id == default_model}
+                        for c in parse_choices(app.config.get("LLM_MODEL_CHOICES"), default_model)),
+                       key=lambda m: not m["default"])
 
     @app.context_processor
     def inject_site_info():
         keys = ("APP_NAME", "OPERATOR_NAME", "CONTACT_EMAIL", "LEGAL_UPDATED")
-        return {k.lower(): app.config[k] for k in keys}
+        return {k.lower(): app.config[k] for k in keys} | {"ai_models": ai_models}
 
     return app

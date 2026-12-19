@@ -1,7 +1,34 @@
+ifeq ($(filter test test-integration test-llm test-llm-extended,$(MAKECMDGOALS)),)
 -include .env
+endif
 APP_PORT ?= 5000
 
-.PHONY: start stop restart logs build
+.PHONY: help start stop restart logs build test test-integration test-llm llm-budget llm-budget-reset test-image \
+	knowledge
+
+# List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
+help:
+	$(info Usage: make <command>)
+	$(info )
+	$(info App)
+	$(info - start             Build and start the app with Docker Compose (http://localhost:$(APP_PORT)))
+	$(info - stop              Stop the app)
+	$(info - restart           Stop, then start the app)
+	$(info - logs              Follow the app's logs)
+	$(info - build             Build the Docker images)
+	$(info )
+	$(info Tests (build the test image first))
+	$(info - test-image        Build the test image (banknoteai-test))
+	$(info - test              Offline unit tests: no .env, no internet)
+	$(info - test-integration  Offline integration tests: graph, chat service, web app, throwaway database)
+	$(info - test-llm          Live model tests through OpenRouter: explicit only, within the daily and per-run limits)
+	$(info - llm-budget        Live test budget: today's usage, remaining, limits, lifetime tokens and cost)
+	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
+	$(info )
+	$(info Data)
+	$(info - knowledge         Validate the reference data and build the retrieval index, offline)
+	$(info - help              Show this list)
+	@exit 0
 
 start:
 	docker compose up -d --build
@@ -17,3 +44,55 @@ logs:
 
 build:
 	docker compose build
+
+# Tests run offline: no .env, no internet, a throwaway database (scripts/test-offline.sh). Build the image first.
+test-image:
+	docker build -f tests/Dockerfile -t banknoteai-test .
+
+# Native Windows Make may start without Git Bash or Docker Desktop on PATH.
+ifeq ($(OS),Windows_NT)
+test test-integration test-llm llm-budget llm-budget-reset: export PATH := $(PATH);$(LOCALAPPDATA)\Programs\DockerDesktop\resources\bin;C:\Program Files\Git\bin
+endif
+
+# Isolated offline unit tests (no graph run, service, web app or database).
+test:
+	sh scripts/test-offline.sh -m "not integration and not llm"
+
+# The offline integration tests (graph, chat service, web app, a throwaway database).
+test-integration:
+	sh scripts/test-offline.sh -m integration
+
+# Live model tests through OpenRouter: only when invoked, within LIVE_LLM_DAILY_LIMIT and LIVE_LLM_RUN_LIMIT (never
+# in CI). Exit code 10: the budget stopped the run and nothing failed functionally.
+test-llm:
+	sh scripts/test-live.sh
+
+# The live test budget (tests/live/budget.py), offline in the test image: no key, no network. The limits come from
+# .env (included above). A reset renews today's allowance only on CONFIRM=yes and is recorded.
+LIVE_BUDGET_RUN = docker run --rm --network none -v "$(CURDIR):/app" -w /app -e BANKNOTEAI_NO_DOTENV=1 \
+	-e LIVE_LLM_DAILY_LIMIT=$(LIVE_LLM_DAILY_LIMIT) -e LIVE_LLM_RUN_LIMIT=$(LIVE_LLM_RUN_LIMIT) banknoteai-test \
+	python -m tests.live.budget
+
+# Git Bash would rewrite the container paths ("/app") into Windows paths; no effect elsewhere.
+llm-budget llm-budget-reset: export MSYS_NO_PATHCONV := 1
+
+llm-budget:
+	$(LIVE_BUDGET_RUN) show
+
+llm-budget-reset:
+	$(LIVE_BUDGET_RUN) reset --confirm "$(CONFIRM)"
+
+# Validate the reference data (app/knowledge/data) and build the retrieval index, offline (no .env, no network).
+knowledge:
+	docker run --rm --network none -v "$(CURDIR):/app" -v "$(CURDIR)/tests/empty.env:/app/.env:ro" -w /app \
+		-e BANKNOTEAI_NO_DOTENV=1 -e HF_HUB_OFFLINE=1 banknoteai-test python -m app.knowledge.build
+
+.PHONY: test-llm-extended
+EXTENDED_GROUPS := visual historical territories ambiguous denominations discovery dialogue
+ifeq ($(OS),Windows_NT)
+test-llm-extended: export PATH := $(PATH);$(LOCALAPPDATA)\Programs\DockerDesktop\resources\bin;C:\Program Files\Git\bin
+endif
+test-llm-extended:
+	$(if $(word 2,$(GROUP)),$(error Choose one GROUP))
+	$(if $(filter-out $(EXTENDED_GROUPS),$(GROUP)),$(error Unknown GROUP. Choose $(EXTENDED_GROUPS)))
+	sh scripts/test-live.sh -o python_files=cases.py -k "test_extended$(if $(strip $(GROUP)), and $(strip $(GROUP)))" --tb=no --show-capture=no

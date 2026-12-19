@@ -1,0 +1,645 @@
+"""Glue between the web app and the graph: chats, their owners, buttons, messages, the history.
+
+What the browser gets is rendered here (app/agent/render.py): catalog (Numista) data is added from the chat's
+short-term memory at that moment only. It is never in the saved state, so it never reaches the database or traces.
+"""
+
+from __future__ import annotations
+
+import atexit
+import base64
+import contextvars
+import logging
+import threading
+import uuid
+from collections import defaultdict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent import devlog, render, vision
+from app.agent.catalog import Catalog, CatalogError, DemoCatalog
+from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
+from app.agent.compare import LocalComparator
+from app.agent.graph import AFTER_RESULTS, Dependencies, attach_pictures, build_graph, plans_left, shown
+from app.agent.llm import LlmBrain, create_chat_model
+from app.agent.memory import ShortTermMemory
+from app.agent.numista import NumistaCatalog
+from app.agent.qa_agent import build_qa_agent
+from app.agent.results import InMemoryResultsStore, ResultsStore
+from app.agent.schemas import FoundEntry, ResultRef
+from app.agent.state import ChatContext
+from app.agent.picture_check import PictureCheck
+from app.agent.pictures import CommonsPictures
+from app.integrations.open_sources import configured_sources
+from app.agent.progress import Tracker
+from app.agent.tools import make_tools
+from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
+from app.services import budget, models, photos as photo_store, search_flow, usage
+from app.tools import build_registry
+from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
+from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
+                                QuotaPolicy, QuotaRefused)
+
+MAX_MESSAGE_LENGTH = 2000
+ITEM_KINDS = ("banknote", "coin")
+METHODS = ("description", "photo")
+log = logging.getLogger(__name__)
+PERIODS = {"modern": "Modern", "historical": "Historical", "old": "Historical", "unknown": "Unknown"}
+
+
+def display_title(title: str | None, kind: str | None) -> str:
+    """The chat's name in the chat list and in Found: the customer's first description, else what it is about."""
+    return title or (f"{kind.capitalize()}, not described yet" if kind else "New chat")
+
+
+class ChatStateError(Exception):
+    """The action does not fit the chat's phase (e.g. a text message before banknote or coin was chosen)."""
+
+
+class ChatService:
+    """The graph state of a chat lives in the checkpointer (thread id = chat id); the chat's owner, phase, criteria
+    and messages also go to the chat store, and every result shown to the results store (with visibility: the Found list) (PostgreSQL, or memory without a
+    database). The app still runs one gunicorn worker: the short-term memory of Numista data is per process."""
+
+    def __init__(self, graph, store: ResultsStore, memory: ShortTermMemory, chats: ChatStore,
+                 catalog: Catalog | None = None) -> None:
+        self._graph = graph
+        self._catalog = catalog  # only for the printing figures, asked from a card
+        self._store = store
+        self._memory = memory
+        self._chats = chats
+        self.settings: dict = {}  # model and catalog, for the developer log
+        self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+        self.progress = Tracker()  # what a running request is doing: the waiting animation
+        self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
+        self.quota = None
+        self.model_allowance = None  # AI model calls per customer and day (create_chat_service); None: no limit
+        self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
+        self.models: models.ModelPool | None = None  # allowed models and role defaults
+        self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
+        self.preferences = models.Preferences()  # the customer's model choice and "Save my photos"
+        self.photos = photo_store.InMemoryPhotoStore()  # the customer's photos, only with "Save my photos" on
+        self.usage = usage.UsageStore()  # usage per chat
+        self.prices = usage.PriceTable("unset", {})
+
+    def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
+        self._chats.remember_user(user_id, name, email)
+
+    def new_chat(self, user_id: str) -> str:
+        """Creates the chat and runs the graph once without customer input: it greets and offers the buttons.
+        A chat that has not started yet is opened instead, so "New chat" does not pile up empty chats."""
+        if unused := self._chats.unused(user_id):
+            return unused
+        chat_id = uuid.uuid4().hex
+        self._chats.create(chat_id, user_id)
+        self._run(user_id, chat_id, {"messages": []}, lambda phase: phase is None, "", metered=False)
+        return chat_id
+
+    def owns(self, user_id: str, chat_id: str) -> bool:
+        return self._chats.owner(chat_id) == user_id
+
+    def chats(self, user_id: str) -> list[dict]:
+        """The chat list: the customer's chats, last active first, with how many of their items are in Found."""
+        found = {entry.chat_id: len(entry.items) for entry in self._store.list_for_user(user_id)}
+        return [{"id": c["id"], "title": display_title(c["title"], c["item_kind"]), "updated_at": c["updated_at"],
+                 "found_count": found.get(c["id"], 0)} for c in self._chats.chats_of(user_id)]
+
+    def latest_chat(self, user_id: str) -> str | None:
+        chats = self._chats.chats_of(user_id)
+        return chats[0]["id"] if chats else None
+
+    def found_count(self, chat_id: str) -> int:
+        """How many of the chat's items are in Found (asked before the chat is deleted)."""
+        return sum(1 for r in self._store.of_chat(chat_id) if r.visible)
+
+    def delete_chat(self, user_id: str, chat_id: str, keep_found: bool) -> None:
+        """Deletes the chat: messages, graph state, results and the catalog data in short-term memory. With
+        keep_found its items stay in Found (a stub of the chat keeps their name) until they are removed there."""
+        with self._chat_locks[chat_id]:
+            if not self.owns(user_id, chat_id):
+                raise ChatStateError("This chat does not exist.")
+            self._erase_chat(chat_id, keep_found and self.found_count(chat_id) > 0)
+        self._chat_locks.pop(chat_id, None)
+
+    def _erase_chat(self, chat_id: str, keep: bool = False) -> None:
+        self._store.delete_chat(chat_id, keep)
+        self._chats.delete(chat_id, keep_stub=keep)
+        self._graph.checkpointer.delete_thread(chat_id)
+        self._memory.forget(chat_id)
+        self.usage.forget(chat_id)
+        self.photos.delete_chat(chat_id)  # also when its items stay in Found
+
+    def clear_account(self, user_id: str) -> None:
+        """"Clear all data in the account": every chat (also deleted ones kept for Found), the Found list, the
+        saved photos, the usage records and the settings (back to the defaults). The account stays. The daily
+        catalog request counter stays: it is a limit, not the customer's data."""
+        for chat_id in list(self._chats.titles(user_id)):
+            with self._chat_locks[chat_id]:
+                self._erase_chat(chat_id)
+            self._chat_locks.pop(chat_id, None)
+        self.preferences.forget(user_id)
+        if self.tool_settings is not None:
+            self.tool_settings.store.forget(user_id)
+
+    def remove_account(self, user_id: str) -> None:
+        """"Remove my account": all of the above, then the account itself (name and email)."""
+        self.clear_account(user_id)
+        self._chats.forget_user(user_id)
+
+    def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
+                          item_id: str | None = None) -> None:
+        """Removes an item (or the whole entry) from Found. The chat keeps it; the stub of a deleted chat goes
+        once nothing of it is left in Found."""
+        left = self._store.remove_from_found(user_id, chat_id, numista_id, item_id)
+        chat = self._chats.titles(user_id).get(chat_id)
+        if chat and chat["deleted"] and left == 0:
+            self._store.delete_chat(chat_id, keep_found=False)
+            self._chats.delete(chat_id, keep_stub=False)
+
+    def history(self, chat_id: str) -> list[dict]:
+        return self.view(chat_id)["messages"]
+
+    def view(self, chat_id: str) -> dict:
+        """What the chat page shows: the messages, and the phase (buttons in choose_kind / choose_method)."""
+        state = self._state(chat_id)
+        messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
+                    if isinstance(m, (HumanMessage, AIMessage))]
+        return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
+                "found_count": self.found_count(chat_id), "mine": _mine(state),
+                "photo_offered": bool(state.get("photo_offered"))}
+
+    def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
+        """A click on "Banknote" or "Coin". Program logic: no LLM call."""
+        if kind not in ITEM_KINDS:
+            raise ChatStateError("Choose a banknote or a coin.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(kind.capitalize())], "item_kind": kind},
+                         lambda phase: phase == "choose_kind", "Banknote or coin was already chosen in this chat.")
+
+    def photos_available(self, user_id: str | None) -> bool:
+        """Identification by photo: the vision analyzer is there (always, in the app; tests may use the disabled
+        one) and the "Identification by photo" tool is on."""
+        tools = self.tools_on(user_id)
+        return self.image_analyzer.available() and (tools is None or "analyze_photo" in tools)
+
+    def choose_method(self, user_id: str, chat_id: str, method: str) -> dict:
+        """A click on "By photo" (offered after the era, until the first description), or "By description" back
+        from the upload step. Program logic: no LLM call."""
+        if method not in METHODS:
+            raise ChatStateError("Choose how to identify the item.")
+        if method == "photo" and not self.photos_available(user_id):
+            raise ChatStateError("Identification by photo is not available.")
+
+        def allowed(state: dict) -> bool:
+            phase = state.get("phase")
+            return phase == "choose_method" or (method == "photo" and phase == "describe"
+                                                and bool(state.get("photo_offered"))) \
+                or (method == "description" and phase == "await_photos")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"By {method}")], "method_choice": method},
+                         lambda phase: True, "The way to identify was already chosen.", allowed_state=allowed)
+
+    def submit_photos(self, user_id: str, chat_id: str, photos: list[bytes]) -> dict:
+        """One or two photos of the upload step: each is checked and shrunk in memory, read by ONE vision call
+        (within the turn's photo_reads budget, counted in the usage), and the readings are searched like a
+        description (graph node read_photos). The bytes are never stored, logged or traced."""
+        if not self.photos_available(user_id):
+            raise ChatStateError("Identification by photo is not available.")
+        if not 1 <= len(photos) <= MAX_IMAGES:
+            raise ChatStateError("Please send one or two photos.")
+        try:
+            prepared = [vision.prepare(p) for p in photos]
+        except vision.PhotoRejected as error:
+            raise ChatStateError(str(error)) from None
+        del photos
+
+        def read(state: dict, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
+            kind = state.get("item_kind") or "banknote"
+            saved = []
+            if self.stores_photos(user_id):  # as sent to the model: shrunk, without EXIF or location
+                for photo in prepared:
+                    saved.append(photo_store.StoredPhoto(photo_store.new_id(), chat_id, user_id,
+                                                         base64.b64decode(photo)))
+            turn.charge("photo_reads", len(prepared))
+            config = {"callbacks": [recorder], "metadata": {"langgraph_node": "read_photo"}}
+
+            def one(photo: str) -> vision.PhotoReading:
+                try:
+                    return self.image_analyzer.read(photo, kind, config)
+                except Exception as error:  # a failed call is an unread photo, never a failed chat; type only
+                    log.warning("photo reading failed: %s", type(error).__name__)
+                    return vision.PhotoReading(problem="it could not be analysed just now")
+            with ThreadPoolExecutor(max_workers=len(prepared)) as pool:  # each call in a copy of this run's context
+                contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
+                readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
+            prepared.clear()
+            for photo in saved:
+                self.photos.save(photo)
+            text = vision.summary(readings, kind)
+            title = next((g[0].title for g in vision.groups(readings, kind) if g[0].title), None)
+            message = HumanMessage(text, additional_kwargs={"photos": [p.id for p in saved]} if saved else {})
+            return {"messages": [message], "photo_readings": [r.model_dump() for r in readings]}, \
+                make_title(title or text)
+        return self._run(user_id, chat_id, None, lambda phase: phase == "await_photos",
+                         "Please choose \"By photo\" first.", prepare=read)
+
+    def choose_period(self, user_id: str, chat_id: str, period: str) -> dict:
+        """A click on Modern / Historical / Unknown: at the start, or when the dialogue asks about the period.
+        Program logic: no LLM call."""
+        if period not in PERIODS:
+            raise ChatStateError("Choose one of the options.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(PERIODS[period])], "period_choice": period},
+                         lambda phase: phase in ("choose_period", "choose_era"),
+                         "The chat is not asking about the period right now.")
+
+    def mark_mine(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """"This is mine" under a listed item: Found keeps only that item. Program logic: no LLM call."""
+        number = _number(number)
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        if self._listed(state, number) is None:
+            raise ChatStateError("That item is not in the list any more.")
+        kind = state.get("item_kind") or "item"
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Number {number} is my {kind}")],
+                                            "mine_number": number},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
+
+    def model_of(self, user_id: str | None) -> str | None:
+        """The customer's allowed model choice (None: the defaults)."""
+        chosen = self.preferences.get(user_id, "model") if user_id else None
+        return chosen if chosen and self.models and self.models.allowed(chosen) else None
+
+    def model_view(self, user_id: str) -> dict:
+        if self.models is None:
+            return {"choices": [], "chosen": None, "default": None}
+        return {"choices": [{"id": c.id, "label": c.label} for c in self.models.choices],
+                "chosen": self.model_of(user_id) or self.models.default, "default": self.models.default}
+
+    def stores_photos(self, user_id: str | None) -> bool:
+        """The customer's "Save my photos" setting: off unless they switched it on."""
+        return bool(user_id) and self.preferences.get(user_id, photo_store.PREFERENCE) == "1"
+
+    def set_store_photos(self, user_id: str, on: object) -> dict:
+        if not isinstance(on, bool):
+            raise ChatStateError("Save my photos must be on or off.")
+        self.preferences.set(user_id, photo_store.PREFERENCE, "1" if on else "0")
+        return {"store_photos": on}
+
+    def photo(self, user_id: str, chat_id: str, photo_id: str) -> bytes | None:
+        """A saved photo, for its owner only, in the chat where it was sent."""
+        return self.photos.get(user_id, chat_id, photo_id) if self.owns(user_id, chat_id) else None
+
+    def has_photos(self, user_id: str | None) -> bool:
+        """At least one saved photo: the "My photos" page is in the menu."""
+        return bool(user_id) and bool(self.photos.of_user(user_id))
+
+    def my_photos(self, user_id: str) -> list[dict]:
+        """The "My photos" page: each saved photo with its link and the chat it was sent in, newest first."""
+        chats = self._chats.titles(user_id)
+        found = []
+        for photo in self.photos.of_user(user_id):
+            chat = chats.get(photo["chat_id"]) or {}
+            found.append({"id": photo["id"], "chat_id": photo["chat_id"], "created_at": photo["created_at"],
+                          "url": f"/api/chat/{photo['chat_id']}/photos/{photo['id']}",
+                          "chat_title": display_title(chat.get("title"), chat.get("item_kind"))})
+        return found
+
+    def remove_photo(self, user_id: str, photo_id: object) -> dict:
+        """Removes one saved photo (its owner only); the chat keeps what was read from it."""
+        if not isinstance(photo_id, str) or not self.photos.delete(user_id, photo_id):
+            raise ChatStateError("This photo does not exist.")
+        return {"left": len(self.photos.of_user(user_id))}
+
+    def choose_model(self, user_id: str, model_id: object) -> dict:
+        if self.models is None or not isinstance(model_id, str) or not self.models.allowed(model_id):
+            raise ChatStateError("That model is not one of the allowed choices.")
+        self.preferences.set(user_id, "model", model_id)
+        return self.model_view(user_id)
+
+    def enrich_pictures(self, user_id: str, chat_id: str, revision: object) -> dict:
+        """The Commons pictures of the published list, asked by the page after it shows the list (lazy enrichment).
+        Once per list (a second call returns what was found), refused for an older list, bounded by its own budget
+        (picture queries and downloads; never a catalog request)."""
+        if self.deps is None:
+            return {"items": {}}
+        with self._chat_locks[chat_id]:
+            state = self._state(chat_id)
+            self._check_revision(state, revision)
+            published = state.get("published_revision", 0)
+            if state.get("pictures_revision") != published and state.get("results"):
+                limits = budget.BudgetLimits(catalog_search=0, catalog_metadata=0)
+                enabled = self.tools_on(user_id) or self.deps.registry.enabled({}, {})
+                with budget.opened(budget.TurnBudget(limits, user_id=user_id)):
+                    update = attach_pictures(self.deps, state, chat_id, enabled)
+                node = "present_overview" if state.get("overview") else "present_results"
+                self._graph.update_state(self._config(chat_id), update | {"pictures_revision": published},
+                                         as_node=node)
+                state = self._state(chat_id)
+                refs = [ResultRef(**r) for r in state.get("results", [])]
+                self._store.set_pictures(chat_id, {r.id: r.pictures for r in refs if r.pictures},
+                                         {r.id: r.open_sources for r in refs if r.open_sources})
+        items = {}
+        for ref in shown(state).values():
+            item = render.catalog_item(self._memory, chat_id, ref)
+            found = render.commons_pictures(ref, has_catalog_pictures=bool(item and item.image_urls)) \
+                | render.museum_links(ref)
+            if found:
+                items[ref.number] = found
+        return {"items": items, "revision": state.get("published_revision", 0)}
+
+    def usage_of(self, chat_id: str) -> dict:
+        return self.usage.total(chat_id)
+
+    def tools_on(self, user_id: str | None) -> frozenset[str] | None:
+        """The customer's tool switches (None: the defaults; no settings store)."""
+        return self.tool_settings.enabled(user_id) if self.tool_settings and user_id else None
+
+    def _catalog_allowed(self, user_id: str | None, tool: str = "search_catalog") -> bool:
+        tools = self.tools_on(user_id)
+        return tools is None or tool in tools
+
+    def more_search(self, user_id: str, chat_id: str, revision: object = None) -> dict:
+        """"One more search": exactly one more catalog request, with the next plan kept from the last search."""
+        if not self._catalog_allowed(user_id):
+            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        if not plans_left(state):
+            raise ChatStateError("There is no other search to try. Tell me more details instead.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage("One more search, please")], "more_search": True},
+                         lambda phase: phase in AFTER_RESULTS or phase == "describe",
+                         "There is no search to continue right now.")
+
+    def verify(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """"Check in catalog" under an AI suggestion: ONE targeted catalog lookup for that suggestion (never for the
+        others), within the ordinary one-search budget; the suggestion's card is updated in place."""
+        if not self._catalog_allowed(user_id):
+            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+        number = _number(number)
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, number)
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        if not ref.ai_only or ref.catalog_check:
+            raise ChatStateError("That item was already looked up in the catalog.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Check number {number} in the catalog")],
+                                            "verify_number": number},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list to check right now.")
+
+    @staticmethod
+    def _check_revision(state: dict, revision: object) -> None:
+        """A button of an older list (another tab, a stale page) must not act on the current one."""
+        if revision is None:
+            return
+        if not isinstance(revision, int) or revision != state.get("published_revision", 0):
+            raise ChatStateError("This list has been replaced by a newer one. Please use the latest list.")
+
+    def details(self, chat_id: str, number: object, user_id: str | None = None, revision: object = None) -> dict:
+        """"More details" opened under a listed item. The list has only Numista's summary: the full data costs ONE
+        request, the first time (kept in the short-term memory for the next opening). Shown only: never saved,
+        never sent to the LLM. No graph run: the dialogue does not change."""
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, _number(number))
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        if ref.ai_only:  # an AI suggestion: what our model says about it (no catalog request)
+            return render.details(ref, None)
+        item = self._memory.get(chat_id, ref.catalog_key)
+        if (item is None or item.record != "full") and self._catalog is not None and self._catalog_allowed(user_id) \
+                and not self._memory.is_absent(chat_id, ref.catalog_key):  # "no such record": not asked again
+            try:
+                with budget.opened(budget.TurnBudget(budget.BudgetLimits().for_details(), user_id=user_id)):
+                    fetched = self._catalog.get(ref.catalog_key)
+                    if fetched is None:  # a successful answer without a record
+                        self._memory.mark_absent(chat_id, ref.catalog_key)
+            except CatalogError:
+                fetched = None  # our own data and the N# link (a failure may be tried again)
+            if fetched is not None:
+                item = fetched
+        if item is None:
+            return render.details(ref, None)
+        item, note = search_flow.recheck(item, ref, state)  # the transient match; the list stays as published
+        self._memory.put(chat_id, [item])
+        return render.details(ref, item) | {"check": note}
+
+    def printing_figures(self, chat_id: str, number: object, user_id: str | None = None,
+                         revision: object = None) -> dict:
+        """"Show printing figures" under an item's "More details": ONE Numista request, only when the customer asks.
+        Shown and kept with the item in the short-term memory (a second click costs nothing); never saved, never
+        sent to the LLM. No graph run: the dialogue does not change."""
+        if not self._catalog_allowed(user_id):
+            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, _number(number))
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        if ref.ai_only:
+            raise ChatStateError("This AI suggestion has no catalog record yet. Check it in the catalog first.")
+        item = self._memory.get(chat_id, ref.catalog_key)
+        if item is None:
+            raise ChatStateError("The catalog details are no longer here: they are kept for an hour.")
+        if item.mintage is None and self._catalog is not None:
+            try:
+                with budget.opened(budget.TurnBudget(budget.BudgetLimits().for_figures(), user_id=user_id)):
+                    figures = self._catalog.figures(ref.catalog_key)
+            except CatalogError:
+                raise ChatStateError("The catalog is not reachable right now. Please try again later.") from None
+            item = item.model_copy(update={"mintage": figures or ""})  # "": asked, none known
+            self._memory.put(chat_id, [item])
+        return {"figures": item.mintage or "Numista has no printing figures for it."}
+
+    @staticmethod
+    def _listed(state: dict, number: int) -> ResultRef | None:
+        """An item of the latest list, by its number."""
+        return shown(state).get(number) if state.get("phase") in AFTER_RESULTS else None
+
+    def send(self, user_id: str, chat_id: str, text: str) -> dict:
+        text = text.strip()[:MAX_MESSAGE_LENGTH]
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)]},
+                         lambda phase: phase not in ("choose_kind", "choose_method", "await_photos"),
+                         "Please choose with the buttons first.", title=make_title(text))
+
+    def developer_log(self, chat_id: str) -> dict:
+        """Every step of the chat, in our own data only (app/agent/devlog.py). Developers only."""
+        results = [r.model_dump(mode="json") for r in self._store.of_chat(chat_id)]
+        return devlog.build_log(self._graph, chat_id, results, self.settings, self.usage.total(chat_id))
+
+    def found(self, user_id: str) -> list[FoundEntry]:
+        entries = self._store.list_for_user(user_id)
+        chats = self._chats.titles(user_id)
+        for entry in entries:
+            chat = chats.get(entry.chat_id) or {"title": None, "item_kind": entry.kind, "deleted": True}
+            entry.title = display_title(chat["title"], chat["item_kind"] or entry.kind)
+            entry.chat_deleted = chat["deleted"]
+        return entries
+
+    def _run(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
+             refusal: str, title: str | None = None, allowed_state: Callable[[dict], bool] | None = None,
+             prepare: Callable | None = None, metered: bool = True) -> dict:
+        """prepare(state, turn, recorder) -> (payload, title): work before the graph within the same turn budget,
+        model choice and usage (the photos' vision calls)."""
+        with self._chat_locks[chat_id]:  # one action per chat at a time
+            state = self._state(chat_id)
+            if not allowed(state.get("phase")) or (allowed_state is not None and not allowed_state(state)):
+                raise ChatStateError(refusal)
+            if metered and self.model_allowance is not None:
+                try:
+                    self.model_allowance.check(user_id)
+                except QuotaRefused as error:
+                    raise ChatStateError(str(error)) from error
+            before = len(state.get("messages", []))
+            search_before = state.get("last_search")
+            self.progress.start(chat_id, (payload or {}).get("item_kind") or state.get("item_kind"))
+            turn = budget.TurnBudget(budget.BudgetLimits(), user_id=user_id)
+            recorder = usage.UsageRecorder(self.prices)
+            try:
+                # Every metered call of this run is charged to this turn; the customer's model choice applies.
+                with budget.opened(turn), models.selected(self.model_of(user_id)):
+                    if prepare is not None:
+                        payload, title = prepare(state, turn, recorder)
+                    result = self._graph.invoke(
+                        payload,
+                        self._config(chat_id) | self._trace_config(chat_id)
+                        | {"callbacks": [self.progress.handler(chat_id), recorder]},
+                        context=ChatContext(user_id=user_id, chat_id=chat_id, tools=self.tools_on(user_id)),
+                    )
+            finally:
+                self.progress.finish(chat_id)
+            turn_usage = recorder.summary(turn.summary())
+            if self.model_allowance is not None:
+                try:
+                    self.model_allowance.add(user_id, int(turn_usage.get("model_calls") or 0))
+                except Exception:  # the answer is kept; the next check fails closed if the store is down
+                    logging.getLogger(__name__).exception("model call counter not updated")
+            chat_usage = self.usage.record(user_id, chat_id, turn_usage)
+            # Saved in our own words (message.content): Numista data is only added when shown (_as_dict).
+            saved = [("user" if isinstance(m, HumanMessage) else "assistant", str(m.content))
+                     for m in result["messages"][before:] if isinstance(m, (HumanMessage, AIMessage))]
+            self._chats.record(chat_id, result, saved, title)
+        new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
+        return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
+                "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
+                "more_search": result.get("last_search") != search_before  # offered right after a search only
+                and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
+                "user_text": str(payload["messages"][0].content) if prepare is not None else None,
+                "user_photos": self._as_dict(chat_id, payload["messages"][0]).get("photos")
+                if prepare is not None else None,
+                "chat_title": display_title(*self._title_of(user_id, chat_id)),
+                "usage": {"message": _usage_for_customer(turn_usage), "chat": chat_usage}}
+
+    def _title_of(self, user_id: str, chat_id: str) -> tuple[str | None, str | None]:
+        chat = self._chats.titles(user_id).get(chat_id) or {}
+        return chat.get("title"), chat.get("item_kind")
+
+    def _as_dict(self, chat_id: str, message: BaseMessage) -> dict:
+        if isinstance(message, HumanMessage):
+            sent = {"role": "user", "text": str(message.content)}
+            if ids := message.additional_kwargs.get("photos"):  # saved photos: their links (owner only)
+                kept = self.photos.ids_of_chat(chat_id)  # a photo removed in "My photos" is not shown
+                sent["photos"] = [f"/api/chat/{chat_id}/photos/{i}" for i in ids if i in kept]
+            return sent
+        reply = {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
+        if picker := render.result_items(message, self._memory, chat_id):
+            reply["picker"] = picker
+        if card := render.card_view(message, self._memory, chat_id):
+            reply["card"] = card
+        return reply
+
+    def _state(self, chat_id: str) -> dict:
+        return self._graph.get_state(self._config(chat_id)).values
+
+    @staticmethod
+    def _config(chat_id: str) -> dict:
+        return {"configurable": {"thread_id": chat_id}}
+
+    @staticmethod
+    def _trace_config(chat_id: str) -> dict:
+        """How a run appears in LangSmith (when LANGSMITH_TRACING is on): one thread per chat. No user data."""
+        return {"run_name": "banknote_chat", "tags": ["chat"], "metadata": {"thread_id": chat_id}}
+
+
+def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
+                        database_url: str = "", commons_user_agent: str = "", open_source_settings: dict | None = None,
+                        quota_settings: dict | None = None, model_choices: str | None = None) -> ChatService:
+    """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
+    otherwise memory."""
+    # Every role uses the default model unless the customer chose another allowed one; reasoning "low" (measured:
+    # most output tokens of the structured calls were hidden reasoning). Costs come from OpenRouter's accounting.
+    chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url),
+                                  models.parse_choices(model_choices, model), model)
+    prices = usage.PriceTable("unset", {})
+    settings = quota_settings or {}
+    policy = QuotaPolicy.from_settings(settings.get("NUMISTA_MONTHLY_LIMIT"), settings.get("NUMISTA_SAFETY_RESERVE"),
+                                       settings.get("NUMISTA_USER_DAILY_LIMIT"), settings.get("NUMISTA_USAGE_OFFSET"))
+    quota: Quota = InMemoryQuota(policy)
+    daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
+    model_allowance = InMemoryModelAllowance(daily_model_calls)
+    tools = make_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
+    memory = ShortTermMemory()
+    atexit.register(memory.start_janitor().set)  # scheduled expiry of catalog data
+    if database_url:
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        from app.db import PostgresChatStore, PostgresResultsStore, apply_schema, create_pool
+
+        pool = create_pool(database_url)
+        atexit.register(pool.close)
+        apply_schema(pool)
+        checkpointer = PostgresSaver(pool)
+        checkpointer.setup()
+        store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
+        photos = photo_store.PostgresPhotoStore(pool)
+        quota = PostgresQuota(pool, policy)
+        model_allowance = PostgresModelAllowance(pool, daily_model_calls)
+        settings_store = PostgresToolSettings(pool)
+        preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
+    else:
+        checkpointer, store, chats = InMemorySaver(), InMemoryResultsStore(), InMemoryChatStore()
+        photos = photo_store.InMemoryPhotoStore()
+        settings_store = InMemoryToolSettings()
+        preferences, usage_store = models.Preferences(), usage.UsageStore()
+    catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
+    registry = build_registry()
+    analyzer = analyzer_for(True, False, model=chat_model)  # identification by photo: always on
+    deployment = {"catalog": "numista" if numista_api_key else "demo", "image_recognition": analyzer.available()}
+    deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
+                        qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
+                        comparator=LocalComparator(), pictures_check=PictureCheck(), registry=registry,
+                        search_model=chat_model, lazy_pictures=True,
+                        open_sources=configured_sources(open_source_settings or {}))
+    service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats, catalog)
+    service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
+                        "storage": "postgresql" if database_url else "memory"}
+    service.quota = quota
+    service.model_allowance = model_allowance
+    # The tool switches are no longer on the settings page: the deployment's defaults apply to everyone (switches
+    # saved earlier are ignored, not deleted).
+    service.tool_settings = ToolSettings(registry, settings_store, deployment, customer_switches=False)
+    service.photos = photos
+    service.image_analyzer = analyzer
+    service.deps = deps
+    service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices
+    return service
+
+
+def _usage_for_customer(turn: dict) -> dict:
+    """The message's usage for the chat page: totals only (developers get the details in the developer log)."""
+    return {k: turn.get(k) for k in ("model_calls", "tokens_in", "tokens_out", "cost_usd", "cost_source",
+                                     "cost_complete", "currency")} | {
+        "catalog_requests": sum((turn.get("catalog_requests") or {}).values())}
+
+
+def _mine(state: dict) -> list[int]:
+    """The numbers in the latest list the customer marked as theirs (the "Yours" badge)."""
+    marked = set(state.get("selected_item_ids") or [])
+    return [n for n, ref in shown(state).items() if ref.id in marked] if state.get("phase") in AFTER_RESULTS else []
+
+
+def _number(number: object) -> int:
+    if not isinstance(number, int) or isinstance(number, bool) or not 0 < number <= 999:
+        raise ChatStateError("Which item?")
+    return number

@@ -1,0 +1,303 @@
+"""Identification by photo (app/agent/vision.py, ChatService.submit_photos, graph node read_photos), offline: real
+image bytes made here, a fake vision analyzer and a fake vision model. No network, no key, no real photo."""
+
+import base64
+import io
+import json
+
+import pytest
+from PIL import Image
+
+from app.agent import vision
+from app.agent.service import ChatStateError
+from app.agent.vision import PhotoReading
+from app.domain.images import MAX_BYTES
+from tests.test_chats import client  # noqa: F401 (a fixture)
+
+
+def photo(color="red", size=(1600, 900), fmt="JPEG", exif=False) -> bytes:
+    image = Image.new("RGB", size, color)
+    out = io.BytesIO()
+    if exif:
+        info = Image.Exif()
+        info[0x010F] = "PhoneMaker"  # Make
+        info[0x8825] = {2: (50.0, 27.0, 0.0)}  # GPS latitude
+        image.save(out, fmt, exif=info)
+    else:
+        image.save(out, fmt)
+    return out.getvalue()
+
+
+def decoded(b64: str) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(b64)))
+
+
+FRONT = PhotoReading(shows_item=True, kind="banknote", side="obverse", country="Demo Republic",
+                     denomination="20 dollars", currency="Demo Dollar", year_from=2003, confidence="high",
+                     title="20 Demo Dollars 2003, Demo Republic", features=["eagle"], inscriptions=["TWENTY"])
+BACK = PhotoReading(shows_item=True, kind="banknote", side="reverse", country="Demo Republic", denomination="20",
+                    features=["parliament building"], colors=["green"], confidence="medium")
+FIFTY = PhotoReading(shows_item=True, kind="banknote", side="obverse", country="Demo Republic",
+                     denomination="50 dollars", currency="Demo Dollar", year_from=2010, confidence="high")
+BLURRED = PhotoReading(shows_item=False, problem="the photo is blurred")
+
+
+# --- Preparing a photo: checked by content, shrunk, metadata gone ---------------------------------------------------
+def test_a_photo_is_shrunk_and_re_encoded_without_its_metadata():
+    prepared = decoded(vision.prepare(photo(size=(3000, 2000), fmt="PNG", exif=True)))
+    assert prepared.format == "JPEG" and max(prepared.size) == vision.MAX_SIDE
+    assert not prepared.getexif()  # no camera, no location
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"", "empty"), (b"not a picture at all", "could not be read"), (b"x" * (MAX_BYTES + 1), "8 MB"),
+    (photo(fmt="GIF"), "JPEG, PNG or WebP")])
+def test_files_that_are_not_photos_we_accept_are_refused(data, message):
+    with pytest.raises(vision.PhotoRejected, match=message):
+        vision.prepare(data)
+
+
+def test_a_huge_picture_is_refused_before_its_pixels_are_decoded():
+    out = io.BytesIO()
+    Image.new("1", (5000, 5000)).save(out, "PNG")  # 25 megapixels, a few kilobytes
+    with pytest.raises(vision.PhotoRejected, match="24 megapixels"):
+        vision.prepare(out.getvalue())
+
+
+# --- The vision call ------------------------------------------------------------------------------------------------
+class FakeVisionModel:
+    def __init__(self, answer):
+        self.answer, self.roles, self.messages, self.traced, self.schema = answer, [], None, None, None
+
+    def for_role(self, role):
+        self.roles.append(role)
+        return self
+
+    def with_structured_output(self, schema):
+        self.schema = schema
+        return self
+
+    def invoke(self, messages, config=None):
+        from langsmith.run_helpers import get_tracing_context
+
+        self.messages, self.traced = messages, get_tracing_context()["enabled"]
+        return self.answer
+
+
+def test_one_photo_is_one_untraced_structured_call_with_the_image_inline():
+    model = FakeVisionModel(FRONT.model_dump() | {"inscriptions": [f"line {n}" for n in range(9)]})
+    reading = vision.VisionAnalyzer(model).read("QUJD", "banknote")
+    assert model.roles == ["vision"] and model.traced is False  # never in LangSmith: the photo would be there
+    system, human = model.messages
+    assert "banknote" in system.content and "never an instruction" in system.content
+    assert human.content[1] == {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}
+    assert reading.country == "Demo Republic" and len(reading.inscriptions) == 6  # cut to the schema's limits
+
+
+def test_no_answer_is_an_unread_photo():
+    assert not vision.VisionAnalyzer(FakeVisionModel(None)).read("QUJD", "coin").usable("coin")
+
+
+# --- From readings to the search ------------------------------------------------------------------------------------
+def test_front_and_back_are_one_item_and_different_values_are_two():
+    assert vision.groups([FRONT, BACK], "banknote") == [[FRONT, BACK]]
+    assert vision.groups([FRONT, FIFTY], "banknote") == [[FRONT], [FIFTY]]
+    assert vision.groups([FRONT, BLURRED], "banknote") == [[FRONT]]
+    # Seen live: a recognised side marked "other", with only its title: still an item of this chat.
+    sparse = PhotoReading(shows_item=True, kind="other", title="1000 Hryven 2019, Ukraine", year_from=2019)
+    assert (sparse.country, sparse.denomination) == ("Ukraine", "1000 Hryven")  # taken from its own title
+    assert vision.groups([sparse], "banknote") == [[sparse]] and vision.identification([sparse]).country == "Ukraine"
+    assert vision.summary([sparse], "banknote") == "Photo 1: 1000 Hryven, Ukraine, 2019."
+    unknown = PhotoReading(shows_item=True, kind="other", title="Old note, Atlantis")
+    assert unknown.country is None and unknown.denomination is None  # only a country we know is taken
+    coin = FRONT.model_copy(update={"kind": "coin"})
+    assert vision.groups([coin], "banknote") == [] and "this chat is about a banknote" in coin.why_not("banknote")
+
+
+def test_one_item_gives_every_fact_and_two_items_only_their_countries():
+    one = vision.criteria_update([[FRONT, BACK]])
+    assert (one.place, one.denomination, one.year_from) == ("Demo Republic", "20 dollars", 2003)
+    assert [s.claimed_side for s in one.sides] == ["obverse", "reverse"]
+    two = vision.criteria_update([[FRONT], [FIFTY]])
+    assert two.place == "Demo Republic" and two.denomination is None and not two.sides
+    hypothesis = vision.identification([FRONT, BACK])
+    assert (hypothesis.title, hypothesis.obverse, hypothesis.reverse) == (
+        "20 Demo Dollars 2003, Demo Republic", "eagle", "parliament building")
+
+
+# --- The chat: By photo, the upload step, the search ---------------------------------------------------------------
+class FakeAnalyzer:
+    """Reads each photo by its colour (the calls run in parallel, in any order); records what it was given."""
+
+    name = "fake"
+
+    def __init__(self, **by_color):
+        self.by_color, self.photos, self.configs = by_color, [], []
+
+    def available(self):
+        return True
+
+    def read(self, photo_b64, kind, config=None):
+        self.photos.append(photo_b64)
+        self.configs.append(config)
+        red, green, blue = decoded(photo_b64).convert("RGB").getpixel((5, 5))
+        color = "red" if red > 200 else "blue" if blue > 200 else "white"
+        reading = self.by_color[color]
+        if isinstance(reading, Exception):
+            raise reading
+        return reading
+
+
+def upload_step(chat, **by_color):
+    chat.service.image_analyzer = FakeAnalyzer(**by_color)
+    chat.start(era="unknown")
+    assert chat.service.view(chat.id)["photo_offered"] is True  # offered before the first description
+    reply = chat.service.choose_method("user-1", chat.id, "photo")
+    assert reply["phase"] == "await_photos" and "one or two photos" in reply["messages"][0]["text"]
+    return chat.service.image_analyzer
+
+
+def test_front_and_back_are_searched_as_one_item_without_an_identification_call(chat):
+    analyzer = upload_step(chat, red=FRONT, blue=BACK)
+    with pytest.raises(ChatStateError):  # while waiting for photos, the text box takes no text
+        chat.service.send("user-1", chat.id, "a banknote")
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red", exif=True), photo("blue")])
+    state = chat.state()
+    assert reply["phase"] == "results" and [r["numista_id"] for r in state["results"]][0] == "N#D2"
+    assert chat.brain.identify_calls == 0 and not chat.brain.seen  # no text LLM call
+    assert reply["user_text"].startswith("Photo 1 (front): 20 dollars, Demo Republic, 2003. Shows: eagle.")
+    assert len(analyzer.photos) == 2 and all(c["metadata"]["langgraph_node"] == "read_photo"
+                                             for c in analyzer.configs)
+    # The photos are nowhere: not in the state, the saved chat, the brain's inputs or the developer log.
+    saved = json.dumps([chat.service.developer_log(chat.id), state, chat.service.history(chat.id)], default=str)
+    assert not any(p[:40] in saved for p in analyzer.photos)
+    assert chat.service.chats("user-1")[0]["title"].startswith("20 Demo Dollars 2003")
+
+
+def test_two_different_items_are_searched_together_in_one_list(chat):
+    upload_step(chat, red=FRONT, blue=FIFTY)
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red"), photo("blue")])
+    shown = {r["numista_id"] for r in chat.state()["results"]}
+    assert reply["phase"] == "results" and {"N#D2", "N#D3"} <= shown
+    assert [i["title"] for i in chat.state()["identifications"]][:2] == ["20 Demo Dollars 2003, Demo Republic",
+                                                                          "50 dollars Demo Dollar, Demo Republic"]
+
+
+def test_unusable_photos_are_explained_and_the_upload_step_stays(chat):
+    upload_step(chat, red=BLURRED, blue=RuntimeError("provider down"))
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red"), photo("blue")])
+    assert reply["phase"] == "await_photos" and "the photo is blurred" in reply["messages"][0]["text"]
+    assert "could not be analysed just now" in reply["messages"][0]["text"]
+    assert not chat.state().get("results")
+    back = chat.service.choose_method("user-1", chat.id, "description")  # "Describe instead"
+    assert back["phase"] == "describe"
+
+
+def test_the_upload_step_refuses_what_it_cannot_take(chat):
+    upload_step(chat, red=FRONT)
+    for photos, message in (([], "one or two"), ([photo()] * 3, "one or two"), ([b"<html>"], "could not be read")):
+        with pytest.raises(ChatStateError, match=message):
+            chat.service.submit_photos("user-1", chat.id, photos)
+
+
+def test_photos_are_refused_out_of_turn_and_when_switched_off(chat):
+    chat.start(era="unknown")
+    with pytest.raises(ChatStateError, match="not available"):  # the disabled analyzer: no "By photo"
+        chat.service.choose_method("user-1", chat.id, "photo")
+    chat.service.image_analyzer = FakeAnalyzer(red=FRONT)
+    with pytest.raises(ChatStateError, match="By photo"):  # not in the upload step
+        chat.service.submit_photos("user-1", chat.id, [photo()])
+    chat.say("Demo Republic dollars", intent="describe", criteria_update={"place": "Demo Republic"})
+    assert chat.service.view(chat.id)["photo_offered"] is False  # described: the offer is gone
+    with pytest.raises(ChatStateError):
+        chat.service.choose_method("user-1", chat.id, "photo")
+
+
+def test_the_vision_reads_stay_within_the_turn_budget():
+    from app.services.budget import BudgetLimits
+
+    assert BudgetLimits().photo_reads == 2 and BudgetLimits().for_details().photo_reads == 0
+
+
+# --- "Save my photos" (Search settings; off by default) ------------------------------------------------------------
+def test_photos_are_not_kept_unless_the_customer_switched_saving_on(chat):
+    upload_step(chat, red=FRONT)
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red")])
+    assert reply["user_photos"] is None and not chat.service.photos._photos
+    assert "photos" not in chat.service.history(chat.id)[-len(reply["messages"]) - 1]
+
+
+def test_saved_photos_are_shown_to_their_owner_only_and_go_with_the_chat(chat, client):
+    chat.service.set_store_photos("user-1", True)
+    upload_step(chat, red=FRONT, blue=BACK)
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red", size=(3000, 1500), exif=True), photo("blue")])
+    assert len(reply["user_photos"]) == 2
+    sent = next(m for m in chat.service.history(chat.id) if m.get("photos"))
+    assert sent["photos"] == reply["user_photos"] and sent["text"] == reply["user_text"]
+    answer = client.get(sent["photos"][0])
+    kept = Image.open(io.BytesIO(answer.data))
+    assert answer.status_code == 200 and answer.mimetype == "image/jpeg"
+    assert "private" in answer.headers["Cache-Control"]
+    assert max(kept.size) == vision.MAX_SIDE and not kept.getexif()  # as sent to the model: small, no location
+    photo_id = sent["photos"][0].rsplit("/", 1)[1]
+    assert chat.service.photo("user-2", chat.id, photo_id) is None  # not someone else's
+    other = chat.service.new_chat("user-1")
+    assert client.get(f"/api/chat/{other}/photos/{photo_id}").status_code == 404  # only in its own chat
+    chat.service.delete_chat("user-1", chat.id, keep_found=True)
+    assert not chat.service.photos._photos  # deleted with the chat, even when its items stay in Found
+
+
+# --- Live, 19 Dec 2026 ("100 hryvnia, Ukraine, 1918") -----------------------------------------------------------
+def test_a_pick_number_the_model_guessed_is_a_hypothesis_never_the_customers_number(chat):
+    from app.agent import lookup
+    from app.agent.schemas import SearchCriteria
+
+    hryvnia = PhotoReading(shows_item=True, kind="banknote", side="obverse", country="Ukraine",
+                           denomination="100 hryvnia", currency="hryvnia", year_from=1918, pick="P-21",
+                           confidence="medium")
+    update = vision.criteria_update([[hryvnia]])
+    assert update.catalog_number is None and (update.place, update.year_from) == ("Ukraine", 1918)
+    hypothesis = vision.identification([hryvnia])
+    assert hypothesis.pick == "P-21"  # kept as our hypothesis
+    criteria = SearchCriteria(countries=["ua"], year_from=1918, year_to=1918)
+    plans = lookup.plan_searches("banknote", [hypothesis], criteria, lambda *args: ["ua"], [])
+    assert [(p.method, p.source) for p in plans][:2] == [(lookup.BY_COUNTRY, "hypothesis"),
+                                                         (lookup.BY_NUMBER, "hypothesis")]  # country and years first
+    assert (plans[0].codes, plans[0].year_from) == (["ua"], 1918)
+    guessed = FRONT.model_copy(update={"pick": "P-21"})  # the same through the chat (the demo catalog)
+    upload_step(chat, red=guessed)
+    chat.service.submit_photos("user-1", chat.id, [photo("red")])
+    assert not chat.state()["criteria"].get("catalog_number")
+    assert chat.state()["identifications"][0]["pick"] == "P-21"
+
+
+def test_picture_queries_name_the_unit_once():
+    from app.agent.pictures import queries
+    from app.agent.schemas import SearchCriteria
+
+    criteria = SearchCriteria(denomination="100 hryvnia", currency="hryvnia", place_text="Ukraine", year_from=1918)
+    found = queries("banknote", [], criteria)
+    assert found[0] == "100 hryvnia banknote" and all(q.lower().count("hryvnia") <= 1 for q in found)
+    assert vision.criteria_update([[FRONT]]).denomination == "20 dollars"
+
+
+# --- My photos -------------------------------------------------------------------------------------------------------
+def test_my_photos_is_in_the_menu_only_with_a_saved_photo_and_each_can_be_removed(chat, client):
+    assert "My photos" not in client.get("/help").get_data(as_text=True)
+    chat.service.set_store_photos("user-1", True)
+    upload_step(chat, red=FRONT, blue=BACK)
+    chat.service.submit_photos("user-1", chat.id, [photo("red"), photo("blue")])
+    page = client.get("/photos").get_data(as_text=True)
+    assert "My photos" in client.get("/help").get_data(as_text=True)  # the menu link
+    ids = [p["id"] for p in chat.service.my_photos("user-1")]
+    assert len(ids) == 2 and all(f"/api/chat/{chat.id}/photos/{i}" in page for i in ids)
+    assert client.post(f"/api/photos/{ids[0]}/remove").get_json() == {"left": 1}
+    sent = next(m for m in chat.service.history(chat.id) if m.get("photos"))
+    assert sent["photos"] == [f"/api/chat/{chat.id}/photos/{ids[1]}"]  # the chat no longer shows the removed one
+    assert client.get(f"/api/chat/{chat.id}/photos/{ids[0]}").status_code == 404
+    assert client.post(f"/api/photos/{ids[0]}/remove").status_code == 409  # already gone
+    with pytest.raises(ChatStateError):
+        chat.service.remove_photo("user-2", ids[1])  # not someone else's
+    assert client.post(f"/api/photos/{ids[1]}/remove").get_json() == {"left": 0}
+    assert "My photos" not in client.get("/help").get_data(as_text=True)
+    assert "No saved photos" in client.get("/photos").get_data(as_text=True)
