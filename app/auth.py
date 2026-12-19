@@ -1,6 +1,11 @@
+import time
+
 from authlib.integrations.flask_client import OAuth
 from authlib.integrations.base_client.errors import OAuthError
-from flask import Blueprint, abort, current_app, flash, redirect, session, url_for
+from flask import (Blueprint, abort, current_app, flash, g, jsonify, make_response, redirect, render_template,
+                   request, session, url_for)
+
+from app.services.app_tokens import CHALLENGE_PATTERN
 
 bp = Blueprint("auth", __name__)
 
@@ -11,13 +16,63 @@ oauth.register(
     client_kwargs={"scope": "openid email profile"},
 )
 
+# The Android app's sign-in (app/services/app_tokens.py): the browser hands the one-time code to the app here.
+APP_LINK = "banknoteai://signed-in"
+APP_SIGN_IN_SECONDS = 600  # an app sign-in started in the browser must finish within 10 minutes
 
-@bp.route("/login")
-def login():
+
+def current_user() -> dict | None:
+    """The signed-in customer: from the app's token on an /api/ call, otherwise from the website's session."""
+    if "app_user" in g:
+        return g.app_user
+    return session.get("user")
+
+
+def _service():
+    return current_app.extensions.get("chat_service")
+
+
+@bp.before_app_request
+def _app_token():
+    """A request with an Authorization header comes from the app: it must carry a valid token and may only reach
+    /api/. Cookies are not used for it then."""
+    header = request.headers.get("Authorization")
+    if header is None:
+        return None
+    scheme, _, token = header.partition(" ")
+    service = _service()
+    user = None
+    if scheme.lower() == "bearer" and service is not None and request.path.startswith("/api/"):
+        user = service.app_tokens.user_for(token.strip())
+    if user is None:
+        return jsonify(error="Please sign in again."), 401
+    g.app_user = user
+    return None
+
+
+def _google():
     if not current_app.config["GOOGLE_CLIENT_ID"]:
         abort(503, "Google sign-in is not configured.")
     redirect_uri = url_for("auth.callback", _external=True)
     return oauth.google.authorize_redirect(redirect_uri)
+
+
+@bp.route("/login")
+def login():
+    session.pop("app_challenge", None)  # a plain website sign-in
+    return _google()
+
+
+@bp.route("/app/login")
+def app_login():
+    """Opened by the Android app in the phone's browser, with the PKCE challenge of its verifier."""
+    challenge = request.args.get("challenge", "")
+    if not CHALLENGE_PATTERN.match(challenge):
+        abort(400, "This sign-in link is not valid. Please start again in the app.")
+    if _service() is None:
+        abort(503, "The assistant is not configured.")
+    session["app_challenge"] = {"challenge": challenge, "at": time.time()}
+    return _google()
 
 
 @bp.route("/auth/google/callback")
@@ -26,10 +81,12 @@ def callback():
         token = oauth.google.authorize_access_token()
     except OAuthError:
         # e.g. the user pressed "Cancel" on Google's consent screen
+        session.pop("app_challenge", None)
         flash("Sign-in was cancelled or failed. Please try again.")
         return redirect(url_for("main.index"))
 
     info = token["userinfo"]
+    pending = session.get("app_challenge")
     session.clear()
     session["user"] = {
         "id": info["sub"],
@@ -37,7 +94,49 @@ def callback():
         "name": info.get("name") or info.get("email"),
         "picture": info.get("picture"),
     }
+    service = _service()
+    if pending and service is not None and time.time() - pending.get("at", 0) < APP_SIGN_IN_SECONDS:
+        code = service.sign_in_codes.issue(session["user"], pending["challenge"])
+        response = make_response(render_template("app_signed_in.html", link=f"{APP_LINK}?code={code}"))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
     return redirect(url_for("main.index"))
+
+
+@bp.route("/api/app/token", methods=["POST"])
+def app_token():
+    """The app exchanges the one-time code and its verifier for an app token."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    body = request.get_json(silent=True) or {}
+    user = service.sign_in_codes.redeem(str(body.get("code") or ""), str(body.get("verifier") or ""))
+    if user is None:
+        return jsonify(error="The sign-in has expired. Please sign in again."), 400
+    service.remember_user(user["id"], user.get("name"), user.get("email"))
+    response = jsonify(token=service.app_tokens.issue(user), user={"name": user["name"], "email": user["email"]})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.route("/api/app/me")
+def app_me():
+    """Who the app's token signs in as (the app checks its saved token with it)."""
+    user = current_user()
+    if user is None:
+        return jsonify(error="Please sign in."), 401
+    return jsonify(user={"name": user["name"], "email": user["email"]})
+
+
+@bp.route("/api/app/logout", methods=["POST"])
+def app_logout():
+    """Signs the app out: its token stops working."""
+    if "app_user" not in g:
+        return jsonify(error="Please sign in."), 401
+    _, _, token = request.headers.get("Authorization", "").partition(" ")
+    _service().app_tokens.revoke(token.strip())
+    return jsonify(ok=True)
 
 
 @bp.route("/logout", methods=["POST"])
