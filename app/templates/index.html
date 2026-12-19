@@ -4,7 +4,8 @@
     <img class="emblem" src="{{ url_for('static', filename='img/emblem.svg') }}" alt="">
     {% if session.user %}
     <h1>Welcome back, {{ session.user.name.split(' ')[0] if session.user.name else 'collector' }}</h1>
-    <p>Describe a banknote or a coin in your own words, and I'll find it in the catalog.</p>
+    <p>Show me a banknote or a coin: upload a photo or describe it in your own words, and I'll find it in the
+       catalog.</p>
     <div class="actions">
         <a class="button" href="{{ url_for('chat.new_chat') }}">Start a new chat</a>
         <a class="button secondary" href="{{ url_for('chat.chats') }}">Your chats</a>
@@ -12,16 +13,31 @@
     </div>
     {% else %}
     <h1>What is this banknote?</h1>
-    <p>Describe a banknote or a coin in your own words: the country, the value, the colours, what is shown on it.
-       I'll find it in the catalog, with its pictures and details.</p>
+    <p>Upload a photo of a banknote or a coin, or describe it in your own words: the country, the value, the colours,
+       what is shown on it. I'll find it in the catalog, with its pictures, details and museum records.</p>
     <div class="actions">
         <a class="button" href="{{ url_for('auth.login') }}">Sign in with Google</a>
     </div>
     {% endif %}
 </section>
 <section class="steps" aria-label="How it works">
-    <div class="step"><strong>1. Describe it</strong><span>Even one side, roughly the years, or just the country and the colours.</span></div>
-    <div class="step"><strong>2. Pick from the catalog</strong><span>See the matching items with their pictures and tick yours.</span></div>
-    <div class="step"><strong>3. Keep it in Found</strong><span>Everything you identify is saved in your Found list.</span></div>
+    <div class="step"><strong>1. Show it or describe it</strong><span>One or two photos, ideally the front and the
+        back: drop them on the chat, paste them or choose the files. Or describe it: even one side, roughly the
+        years, or just the country and the colours.</span></div>
+    <div class="step"><strong>2. Pick from the catalog</strong><span>See the matching items from the Numista
+        catalog, with open-licence pictures from Wikimedia Commons and museum records from the Smithsonian and
+        Europeana, and tick yours.</span></div>
+    <div class="step"><strong>3. Keep it in Found</strong><span>Everything you identify is saved in your Found list,
+        with its catalog link.</span></div>
+</section>
+<section class="steps" aria-label="Your choices">
+    <div class="step"><strong>Your AI model</strong><span>{% if ai_models | length > 1 %}Choose between
+        {% for model in ai_models %}{{ model.label }}{% if not loop.last %} and {% endif %}{% endfor %} in Search
+        settings.{% else %}The answers come from {{ ai_models[0].label }}.{% endif %} Each answer shows what it
+        cost.</span></div>
+    <div class="step"><strong>Your photos</strong><span>Read by our AI provider for the search and not stored,
+        unless you switch on Save my photos.</span></div>
+    <div class="step"><strong>Your data</strong><span>Delete a chat, a photo or everything in your account at any
+        time.</span></div>
 </section>
 {% endblock %}
