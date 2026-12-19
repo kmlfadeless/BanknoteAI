@@ -491,7 +491,27 @@
   function addMessage(m, active = false) {
     if (m.picker) return addPicker(m.picker, active);
     if (m.card) return addCards(m.card);
-    return add(m.role, m.text);
+    const div = add(m.role, m.text);
+    if (m.photos?.length) div.appendChild(savedPhotos(m.photos));
+    return div;
+  }
+
+  // The customer's saved photos ("Save my photos" on): their thumbnails under what was read from them.
+  function savedPhotos(urls) {
+    const box = document.createElement("div");
+    box.className = "msg-photos";
+    urls.forEach((url, index) => {
+      const link = document.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = `Photo ${index + 1}`;
+      img.loading = "lazy";
+      link.appendChild(img);
+      box.appendChild(link);
+    });
+    return box;
   }
 
   // The latest list takes clicks while the chat is still about it.

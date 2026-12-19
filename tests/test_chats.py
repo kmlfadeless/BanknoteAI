@@ -219,18 +219,35 @@ def test_progress_results_are_counts():
     assert _result("name_items", {"results": [{}]}, "banknote") is None
 
 
-def test_search_settings_page_and_api(chat, client):
+def test_search_settings_offer_the_model_and_save_my_photos_only(chat, client):
+    from tests.test_photos import FRONT, FakeAnalyzer
+
+    chat.service.image_analyzer = FakeAnalyzer(red=FRONT)
+    page = client.get("/settings/search").get_data(as_text=True)
+    assert "AI model" in page and "Save my photos" in page and "data-store-photos" in page
+    assert "checked" not in page.split("data-store-photos")[1].split(">")[0]  # off by default
+    assert "Local-only mode" not in page and "data-tool" not in page  # the tool switches are gone
+    assert client.post("/api/settings/search", json={"changes": {"local_only": True}}).status_code == 404
+    assert client.post("/api/settings/photos", json={"store": True}).get_json() == {"store_photos": True}
+    assert chat.service.stores_photos("user-1")
+    assert client.post("/api/settings/photos", json={"store": "yes"}).status_code == 409  # true or false only
+    chat.service.image_analyzer = DisabledAnalyzer()
+    assert "Save my photos" not in client.get("/settings/search").get_data(as_text=True)  # no photos: no setting
+
+
+class DisabledAnalyzer:
+    def available(self):
+        return False
+
+
+def test_switches_saved_earlier_no_longer_apply_in_the_app():
     from app.tools import build_registry
     from app.tools.settings import InMemoryToolSettings, ToolSettings
 
-    chat.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "demo"})
-    page = client.get("/settings/search").get_data(as_text=True)
-    assert "Local-only mode" in page and "Numista catalog search" in page and "Years in other calendars" in page
-    saved = client.post("/api/settings/search", json={"changes": {"local_only": True}}).get_json()
-    assert saved["local_only"] and "search_catalog" not in chat.service.tools_on("user-1")
-    refused = client.post("/api/settings/search", json={"changes": {"resolve_country": False}})
-    assert refused.status_code == 400
-    assert client.post("/api/settings/search", data="x").status_code == 400  # JSON only
+    store = InMemoryToolSettings()
+    ToolSettings(build_registry(), store, {"catalog": "demo"}).update("u", {"local_only": True})
+    app_settings = ToolSettings(build_registry(), store, {"catalog": "demo"}, customer_switches=False)
+    assert "search_catalog" in app_settings.enabled("u")  # the deployment's defaults for everyone
 
 
 def test_a_button_of_an_older_list_is_refused(chat, client):

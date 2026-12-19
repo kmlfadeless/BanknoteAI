@@ -231,3 +231,16 @@ def test_museum_records_and_open_pictures_are_saved_on_postgres(pool):
     [item] = service.found("user-1")[0].items
     assert item.pictures == [picture] and item.open_sources == [record]
     assert item.pictures[0].source_name == "Smithsonian Open Access"
+
+
+def test_saved_photos_on_postgres_belong_to_their_chat_and_owner(pool):
+    from app.services.photos import PostgresPhotoStore, StoredPhoto
+
+    service = make_service(pool, ScriptedBrain(), ShortTermMemory())
+    chat_id = service.new_chat("user-1")
+    photos = PostgresPhotoStore(pool)
+    photos.save(StoredPhoto("ph_test", chat_id, "user-1", b"\xff\xd8 jpeg bytes"))
+    assert photos.get("user-1", chat_id, "ph_test") == b"\xff\xd8 jpeg bytes"
+    assert photos.get("user-2", chat_id, "ph_test") is None and photos.get("user-1", "other", "ph_test") is None
+    photos.delete_chat(chat_id)
+    assert photos.get("user-1", chat_id, "ph_test") is None

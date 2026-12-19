@@ -58,7 +58,9 @@
     </label>
     <div id="photo-previews" class="photo-previews"></div>
     <p id="photo-problem" class="photo-problem" role="alert" hidden></p>
-    <p class="photo-notice">Your photos are analyzed by our AI provider and are not stored.</p>
+    <p class="photo-notice">{% if store_photos %}Your photos are analyzed by our AI provider and saved with this chat
+        (only you see them; <a href="{{ url_for('chat.search_settings') }}">Search settings</a>).{% else %}Your photos
+        are analyzed by our AI provider and are not stored.{% endif %}</p>
     <div class="photo-actions">
         <button type="button" id="photo-send" class="button confirm" disabled>Search</button>
         <button type="button" id="photo-describe" class="button secondary">Describe instead</button>

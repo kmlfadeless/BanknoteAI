@@ -9,7 +9,6 @@ from app.agent import devlog
 from app.services import failures
 from app.agent.service import ChatStateError
 from app.domain.images import MAX_BYTES, MAX_IMAGES
-from app.tools.settings import SettingsRefused
 
 bp = Blueprint("chat", __name__)
 
@@ -58,7 +57,8 @@ def show_chat(chat_id):
     if not service.owns(user_id, chat_id):
         abort(404)
     return render_template("chat.html", chat_id=chat_id, view=service.view(chat_id), chats=service.chats(user_id),
-                           developer=_is_developer(), photos=service.photos_available(user_id))
+                           developer=_is_developer(), photos=service.photos_available(user_id),
+                           store_photos=service.stores_photos(user_id))
 
 
 @bp.route("/api/chat/<chat_id>/delete", methods=["POST"])
@@ -293,29 +293,36 @@ def found():
 @bp.route("/settings/search")
 @login_required
 def search_settings():
-    """Search settings: the customer's tool switches (app/tools/settings.py). Changes apply from the next message."""
+    """Search settings: the AI model and "Save my photos". Changes apply from the next message."""
     service = _service()
-    if service is None or service.tool_settings is None:
+    if service is None:
         return render_template("chat_unavailable.html"), 503
     user_id = session["user"]["id"]
-    return render_template("search_settings.html", view=service.tool_settings.view(user_id),
-                           models=service.model_view(user_id))
+    return render_template("search_settings.html", models=service.model_view(user_id),
+                           store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id))
 
 
-@bp.route("/api/settings/search", methods=["POST"])
+@bp.route("/api/settings/photos", methods=["POST"])
 @login_required
-def save_search_settings():
-    """{"changes": {"search_issuer_knowledge": false, "local_only": true}}: only switchable tools, true / false."""
+def save_photo_setting():
+    """{"store": true | false}: keep the photos this customer uploads from now on (off by default)."""
     service = _service()
-    if service is None or service.tool_settings is None:
+    if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    changes = (request.get_json(silent=True) or {}).get("changes") if request.is_json else None
-    if not isinstance(changes, dict):
-        return jsonify(error="Nothing to change."), 400
-    try:
-        return jsonify(service.tool_settings.update(session["user"]["id"], changes))
-    except SettingsRefused as error:
-        return jsonify(error=str(error)), 400
+    on = (request.get_json(silent=True) or {}).get("store") if request.is_json else None
+    return _run(lambda: service.set_store_photos(session["user"]["id"], on))
+
+
+@bp.route("/api/chat/<chat_id>/photos/<photo_id>")
+@login_required
+def saved_photo(chat_id, photo_id):
+    """A photo the customer saved with this chat (their own only)."""
+    service = _service()
+    jpeg = service.photo(session["user"]["id"], chat_id, photo_id) if service else None
+    if jpeg is None:
+        abort(404)
+    return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "private, max-age=3600",
+                                                          "X-Content-Type-Options": "nosniff"})
 
 
 @bp.route("/api/settings/model", methods=["POST"])

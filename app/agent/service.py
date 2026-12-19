@@ -7,6 +7,7 @@ short-term memory at that moment only. It is never in the saved state, so it nev
 from __future__ import annotations
 
 import atexit
+import base64
 import contextvars
 import logging
 import threading
@@ -36,7 +37,7 @@ from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
-from app.services import budget, models, search_flow, usage
+from app.services import budget, models, photos as photo_store, search_flow, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import InMemoryQuota, PostgresQuota, Quota, QuotaPolicy
@@ -77,7 +78,8 @@ class ChatService:
         self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
         self.models: models.ModelPool | None = None  # allowed models and role defaults
         self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
-        self.preferences = models.Preferences()  # the customer's model choice
+        self.preferences = models.Preferences()  # the customer's model choice and "Save my photos"
+        self.photos = photo_store.InMemoryPhotoStore()  # the customer's photos, only with "Save my photos" on
         self.usage = usage.UsageStore()  # usage per chat
         self.prices = usage.PriceTable("unset", {})
 
@@ -123,6 +125,7 @@ class ChatService:
             self._graph.checkpointer.delete_thread(chat_id)
             self._memory.forget(chat_id)
             self.usage.forget(chat_id)
+            self.photos.delete_chat(chat_id)  # also when its items stay in Found
         self._chat_locks.pop(chat_id, None)
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
@@ -192,6 +195,11 @@ class ChatService:
 
         def read(state: dict, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
             kind = state.get("item_kind") or "banknote"
+            saved = []
+            if self.stores_photos(user_id):  # as sent to the model: shrunk, without EXIF or location
+                for photo in prepared:
+                    saved.append(photo_store.StoredPhoto(photo_store.new_id(), chat_id, user_id,
+                                                         base64.b64decode(photo)))
             turn.charge("photo_reads", len(prepared))
             config = {"callbacks": [recorder], "metadata": {"langgraph_node": "read_photo"}}
 
@@ -205,9 +213,12 @@ class ChatService:
                 contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
                 readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
             prepared.clear()
+            for photo in saved:
+                self.photos.save(photo)
             text = vision.summary(readings, kind)
             title = next((g[0].title for g in vision.groups(readings, kind) if g[0].title), None)
-            return {"messages": [HumanMessage(text)], "photo_readings": [r.model_dump() for r in readings]}, \
+            message = HumanMessage(text, additional_kwargs={"photos": [p.id for p in saved]} if saved else {})
+            return {"messages": [message], "photo_readings": [r.model_dump() for r in readings]}, \
                 make_title(title or text)
         return self._run(user_id, chat_id, None, lambda phase: phase == "await_photos",
                          "Please choose \"By photo\" first.", prepare=read)
@@ -243,6 +254,20 @@ class ChatService:
             return {"choices": [], "chosen": None, "default": None}
         return {"choices": [{"id": c.id, "label": c.label} for c in self.models.choices],
                 "chosen": self.model_of(user_id) or self.models.default, "default": self.models.default}
+
+    def stores_photos(self, user_id: str | None) -> bool:
+        """The customer's "Save my photos" setting: off unless they switched it on."""
+        return bool(user_id) and self.preferences.get(user_id, photo_store.PREFERENCE) == "1"
+
+    def set_store_photos(self, user_id: str, on: object) -> dict:
+        if not isinstance(on, bool):
+            raise ChatStateError("Save my photos must be on or off.")
+        self.preferences.set(user_id, photo_store.PREFERENCE, "1" if on else "0")
+        return {"store_photos": on}
+
+    def photo(self, user_id: str, chat_id: str, photo_id: str) -> bytes | None:
+        """A saved photo, for its owner only, in the chat where it was sent."""
+        return self.photos.get(user_id, chat_id, photo_id) if self.owns(user_id, chat_id) else None
 
     def choose_model(self, user_id: str, model_id: object) -> dict:
         if self.models is None or not isinstance(model_id, str) or not self.models.allowed(model_id):
@@ -449,6 +474,8 @@ class ChatService:
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
                 "user_text": str(payload["messages"][0].content) if prepare is not None else None,
+                "user_photos": self._as_dict(chat_id, payload["messages"][0]).get("photos")
+                if prepare is not None else None,
                 "chat_title": display_title(*self._title_of(user_id, chat_id)),
                 "usage": {"message": _usage_for_customer(turn_usage), "chat": chat_usage}}
 
@@ -458,7 +485,10 @@ class ChatService:
 
     def _as_dict(self, chat_id: str, message: BaseMessage) -> dict:
         if isinstance(message, HumanMessage):
-            return {"role": "user", "text": str(message.content)}
+            sent = {"role": "user", "text": str(message.content)}
+            if ids := message.additional_kwargs.get("photos"):  # saved photos: their links (owner only)
+                sent["photos"] = [f"/api/chat/{chat_id}/photos/{i}" for i in ids]
+            return sent
         reply = {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
         if picker := render.result_items(message, self._memory, chat_id):
             reply["picker"] = picker
@@ -512,11 +542,13 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         checkpointer = PostgresSaver(pool)
         checkpointer.setup()
         store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
+        photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy)
         settings_store = PostgresToolSettings(pool)
         preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
     else:
         checkpointer, store, chats = InMemorySaver(), InMemoryResultsStore(), InMemoryChatStore()
+        photos = photo_store.InMemoryPhotoStore()
         settings_store = InMemoryToolSettings()
         preferences, usage_store = models.Preferences(), usage.UsageStore()
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
@@ -533,7 +565,10 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
-    service.tool_settings = ToolSettings(registry, settings_store, deployment)
+    # The tool switches are no longer on the settings page: the deployment's defaults apply to everyone (switches
+    # saved earlier are ignored, not deleted).
+    service.tool_settings = ToolSettings(registry, settings_store, deployment, customer_switches=False)
+    service.photos = photos
     service.image_analyzer = analyzer
     service.deps = deps
     service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices

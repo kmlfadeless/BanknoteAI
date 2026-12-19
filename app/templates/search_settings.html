@@ -2,36 +2,8 @@
 {% block title %}Search settings · {{ app_name }}{% endblock %}
 {% block content %}
 <h1>Search settings</h1>
-<p class="updated">Choose which tools the assistant may use for you. Changes apply from your next message.</p>
+<p class="updated">Changes apply from your next message.</p>
 
-<section class="settings-card">
-    <label class="setting">
-        <input type="checkbox" data-local-only {% if view.local_only %}checked{% endif %}>
-        <span><strong>Local-only mode</strong><br>
-        <small>Nothing leaves this server: no Numista catalog lookups and no open-licence pictures
-        (Wikimedia Commons, museum collections). The assistant
-        answers from our own reference notes and its general knowledge.</small></span>
-    </label>
-</section>
-
-{% for group, tools in view.tools | groupby("group") %}
-<section class="settings-card">
-    <h2>{{ group }}</h2>
-    {% for tool in tools %}
-    <label class="setting">
-        <input type="checkbox" data-tool="{{ tool.name }}" {% if tool.chosen %}checked{% endif %}>
-        <span><strong>{{ tool.title }}</strong>
-            {% if tool.cost == "catalog" %}<span class="tag">catalog request</span>{% elif tool.cost == "external" %}<span class="tag">external service</span>{% endif %}
-            {% if tool.plugin %}<span class="tag">plugin</span>{% endif %}
-            <br><small>{{ tool.description }}</small>
-            {% if tool.needs %}<br><small class="setting-note" data-needs>Off: needs {{ tool.needs | join(", ") }}.</small>{% endif %}
-        </span>
-    </label>
-    {% endfor %}
-</section>
-{% endfor %}
-
-{% if models.choices | length > 1 %}
 <section class="settings-card">
     <h2>AI model</h2>
     <p><small>The model that reads your messages and writes the answers. Limits and data rules are the same for all.</small></p>
@@ -42,15 +14,21 @@
     </label>
     {% endfor %}
 </section>
-{% endif %}
 
+{% if photos %}
 <section class="settings-card">
-    <h2>Always on</h2>
-    <p><small>These keep searches correct and safe and cannot be switched off:
-    {{ view.always_on | map(attribute="title") | join(", ") }}. Catalog request limits apply to everyone.</small></p>
+    <h2>Photos</h2>
+    <label class="setting">
+        <input type="checkbox" data-store-photos {% if store_photos %}checked{% endif %}>
+        <span><strong>Save my photos</strong><br>
+        <small>Off: the photos you upload are used for the search only and then forgotten. On: they are also saved
+        with the chat (reduced to at most 1280 pixels, without location or camera data), shown only to you, and
+        deleted when you delete the chat. Applies to photos you upload from now on.</small></span>
+    </label>
 </section>
+{% endif %}
 <p id="settings-status" class="source" role="status"></p>
 <p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
-<script src="{{ url_for('static', filename='settings.js') }}" data-save-url="{{ url_for('chat.save_search_settings') }}"
-        data-model-url="{{ url_for('chat.save_model_choice') }}"></script>
+<script src="{{ url_for('static', filename='settings.js') }}" data-model-url="{{ url_for('chat.save_model_choice') }}"
+        data-photos-url="{{ url_for('chat.save_photo_setting') }}"></script>
 {% endblock %}
