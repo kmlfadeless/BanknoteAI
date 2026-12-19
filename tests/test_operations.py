@@ -77,6 +77,7 @@ def test_the_customer_chooses_an_allowed_model(chat, client):
 def test_help_and_usage_pages(chat, client):
     page = client.get("/help").get_data(as_text=True)
     assert "Save my photos" in page and "Source: Numista" in page and "By photo" in page
+    assert "russia" not in page.lower()  # the examples name other countries
     assert client.get(f"/api/chat/{chat.id}/usage").status_code == 200
     assert client.get("/api/chat/someone-elses/usage").status_code == 404
 
