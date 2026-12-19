@@ -1,8 +1,8 @@
 # Identification by photo
 
-Status: **on** (`ENABLE_IMAGE_RECOGNITION=true` by default). Each customer photo is read by one vision call of the
+Status: **always on**. Each customer photo is read by one vision call of the
 LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MODEL_CHOICES` lists it with the
-`vision` capability). No separate OCR engine: the model reads the printed text (`ENABLE_OCR` is unused).
+`vision` capability). No separate OCR engine: the model reads the printed text.
 
 ## Flow
 

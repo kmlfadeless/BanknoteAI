@@ -1,6 +1,6 @@
 """Identification from the customer's photos: interfaces and the disabled implementation (recognition is OFF).
 
-Prepared now, switched on later (ENABLE_IMAGE_RECOGNITION, ENABLE_OCR; both false by default). Nothing here reads
+Always on in the app: `analyzer_for` gives the vision analyzer (app/agent/vision.py). Nothing here reads
 pixels, calls a vision model or adds an image dependency. Customer photos are separate from the Wikimedia Commons
 illustrations of results (app/agent/pictures.py).
 

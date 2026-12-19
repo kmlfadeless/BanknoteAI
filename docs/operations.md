@@ -46,11 +46,10 @@ developer log.
 ## Models and costs
 
 - `LLM_MODEL_CHOICES`: the allowlist shown to customers, in the form `id|label|capabilities` separated by commas.
-- `LLM_MODEL_ANALYSIS`, `LLM_MODEL_SEARCH`, `LLM_MODEL_QA`: role defaults. If the customer's model lacks a role's
-  capability (tools, structured output), that role keeps its default.
-- Cost per model call is taken from OpenRouter's usage accounting (`extra_body.usage.include`). If that is
-  missing, the price table `LLM_PRICES` (`model=in/out per million`, versioned by `LLM_PRICE_TABLE_VERSION`) is
-  used. If neither is available, the cost is "unknown" and the totals are marked incomplete.
+- Every role uses `LLM_MODEL` unless the customer chose another allowed model; a role the chosen model cannot do
+  (tools, structured output, vision) keeps `LLM_MODEL`. Hidden reasoning is "low" for every call.
+- Cost per model call is taken from OpenRouter's usage accounting (`extra_body.usage.include`). If it is missing,
+  the cost is "unknown" and the totals are marked incomplete.
 - Under each reply: model calls, tokens and cost. `/api/chat/<id>/usage` gives the chat's totals. These are
   stored without content (`chat_usage`) and removed with the chat.
 

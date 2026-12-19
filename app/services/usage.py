@@ -5,8 +5,8 @@ the tool-calling search step inherit the run's callbacks). The role is the graph
 
 Cost, honestly:
 - "provider": the cost OpenRouter reported for the call (usage accounting), in USD;
-- "price_table": tokens times the configured price (LLM_PRICES, "model=input/output USD per million tokens"),
-  marked as an estimate with the table's version;
+- "price_table": tokens times a price table given in code (none in the app; "model=input/output USD per million
+  tokens"), marked as an estimate with the table's version;
 - "unknown": neither is available. Totals say how many calls had no cost ("incomplete").
 Never guessed. No message content, keys or other customers' data are recorded: counts, durations, model names.
 """

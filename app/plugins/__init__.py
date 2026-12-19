@@ -1,4 +1,4 @@
-"""Trusted tool plugins: modules of this package with `register(registry)`, enabled by TOOL_PLUGINS.
+"""Trusted tool plugins: modules of this package with `register(registry)`, enabled by DEFAULT_PLUGINS.
 
 Only module names under `app.plugins` are accepted (no paths, no other packages, nothing uploaded at run time).
 """

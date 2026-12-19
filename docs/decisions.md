@@ -125,7 +125,7 @@ selection or comparison. Every later message gets the full analyzer, with a shor
 to 200 characters. The schemas are sent in a compact form (`compact_schema`: no defaults, titles or docstrings, no
 "anyOf null"); the answer is still validated by the full Pydantic model. Output: hypotheses at most 5, one short
 sentence each; currency naming one entry per face value (at most 12); hidden reasoning effort "low"
-(`LLM_REASONING_EFFORT`). Live measurements showed most output tokens of the structured calls were reasoning.
+("low" in `create_chat_model`). Live measurements showed most output tokens of the structured calls were reasoning.
 *Why:* the extraction averaged 3,577 input tokens, mostly a fixed prompt and schema; currency naming produced
 3,602 output tokens, mostly reasoning and a 30-entry list nobody saw.
 

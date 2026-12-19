@@ -18,7 +18,7 @@ Every capability is a `ToolSpec`. Each spec has:
   and returns an observation `{ok, result}` or `{ok: false, refused}`.
 - `as_langchain(names, context)` gives the LangChain tools for `bind_tools` / `create_agent`, built per run.
 
-Plugins (`app/plugins/`) add tools at start-up. `TOOL_PLUGINS=calendar_years` loads
+Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_years"` (app/plugins) loads
 `app.plugins.calendar_years`. Only modules in that package can be loaded. The example plugin is
 `convert_calendar_year` (Islamic, Japanese era, Thai Buddhist, Minguo and Iranian solar years to ours).
 

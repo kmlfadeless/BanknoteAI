@@ -177,8 +177,8 @@ class ChatService:
                          lambda phase: phase == "choose_kind", "Banknote or coin was already chosen in this chat.")
 
     def photos_available(self, user_id: str | None) -> bool:
-        """Identification by photo: the vision analyzer is on (ENABLE_IMAGE_RECOGNITION) and the customer has not
-        switched the "Identification by photo" tool off."""
+        """Identification by photo: the vision analyzer is there (always, in the app; tests may use the disabled
+        one) and the "Identification by photo" tool is on."""
         tools = self.tools_on(user_id)
         return self.image_analyzer.available() and (tools is None or "analyze_photo" in tools)
 
@@ -552,19 +552,14 @@ class ChatService:
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "", open_source_settings: dict | None = None,
-                        quota_settings: dict | None = None, tool_plugins: str | None = None,
-                        image_settings: dict | None = None, model_settings: dict | None = None) -> ChatService:
+                        quota_settings: dict | None = None, model_choices: str | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
-    llm = model_settings or {}
-    choices = models.parse_choices(llm.get("LLM_MODEL_CHOICES"), model)
-    effort = llm.get("LLM_REASONING_EFFORT", "low")
-    chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url,
-                                                                     reasoning_effort=effort), choices, model,
-                                  {"analysis": llm.get("LLM_MODEL_ANALYSIS", ""), "identification":
-                                   llm.get("LLM_MODEL_ANALYSIS", ""), "search": llm.get("LLM_MODEL_SEARCH", ""),
-                                   "qa": llm.get("LLM_MODEL_QA", "")})
-    prices = usage.PriceTable.parse(llm.get("LLM_PRICES"), llm.get("LLM_PRICE_TABLE_VERSION", ""))
+    # Every role uses the default model unless the customer chose another allowed one; reasoning "low" (measured:
+    # most output tokens of the structured calls were hidden reasoning). Costs come from OpenRouter's accounting.
+    chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url),
+                                  models.parse_choices(model_choices, model), model)
+    prices = usage.PriceTable("unset", {})
     settings = quota_settings or {}
     policy = QuotaPolicy.from_settings(settings.get("NUMISTA_MONTHLY_LIMIT"), settings.get("NUMISTA_SAFETY_RESERVE"),
                                        settings.get("NUMISTA_USER_DAILY_LIMIT"), settings.get("NUMISTA_USAGE_OFFSET"))
@@ -593,9 +588,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         settings_store = InMemoryToolSettings()
         preferences, usage_store = models.Preferences(), usage.UsageStore()
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
-    registry = build_registry(tool_plugins)
-    images = image_settings or {}
-    analyzer = analyzer_for(bool(images.get("recognition")), bool(images.get("ocr")), model=chat_model)
+    registry = build_registry()
+    analyzer = analyzer_for(True, False, model=chat_model)  # identification by photo: always on
     deployment = {"catalog": "numista" if numista_api_key else "demo", "image_recognition": analyzer.available()}
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
