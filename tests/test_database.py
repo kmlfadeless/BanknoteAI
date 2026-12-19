@@ -244,3 +244,7 @@ def test_saved_photos_on_postgres_belong_to_their_chat_and_owner(pool):
     assert photos.get("user-2", chat_id, "ph_test") is None and photos.get("user-1", "other", "ph_test") is None
     photos.delete_chat(chat_id)
     assert photos.get("user-1", chat_id, "ph_test") is None
+    photos.save(StoredPhoto("ph_two", chat_id, "user-1", b"\xff\xd8 two"))
+    assert [p["id"] for p in photos.of_user("user-1")] == ["ph_two"] and photos.ids_of_chat(chat_id) == {"ph_two"}
+    assert not photos.delete("user-2", "ph_two") and photos.delete("user-1", "ph_two")
+    assert photos.of_user("user-1") == []

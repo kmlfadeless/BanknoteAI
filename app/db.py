@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS chat_photos (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS chat_photos_by_chat ON chat_photos (chat_id);
+CREATE INDEX IF NOT EXISTS chat_photos_by_user ON chat_photos (user_id, created_at DESC);
 
 -- The customer's tool switches (formerly on "Search settings", no longer applied: app/tools/settings.py).
 CREATE TABLE IF NOT EXISTS user_tool_settings (

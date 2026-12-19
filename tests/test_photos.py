@@ -279,3 +279,25 @@ def test_picture_queries_name_the_unit_once():
     found = queries("banknote", [], criteria)
     assert found[0] == "100 hryvnia banknote" and all(q.lower().count("hryvnia") <= 1 for q in found)
     assert vision.criteria_update([[FRONT]]).denomination == "20 dollars"
+
+
+# --- My photos -------------------------------------------------------------------------------------------------------
+def test_my_photos_is_in_the_menu_only_with_a_saved_photo_and_each_can_be_removed(chat, client):
+    assert "My photos" not in client.get("/help").get_data(as_text=True)
+    chat.service.set_store_photos("user-1", True)
+    upload_step(chat, red=FRONT, blue=BACK)
+    chat.service.submit_photos("user-1", chat.id, [photo("red"), photo("blue")])
+    page = client.get("/photos").get_data(as_text=True)
+    assert "My photos" in client.get("/help").get_data(as_text=True)  # the menu link
+    ids = [p["id"] for p in chat.service.my_photos("user-1")]
+    assert len(ids) == 2 and all(f"/api/chat/{chat.id}/photos/{i}" in page for i in ids)
+    assert client.post(f"/api/photos/{ids[0]}/remove").get_json() == {"left": 1}
+    sent = next(m for m in chat.service.history(chat.id) if m.get("photos"))
+    assert sent["photos"] == [f"/api/chat/{chat.id}/photos/{ids[1]}"]  # the chat no longer shows the removed one
+    assert client.get(f"/api/chat/{chat.id}/photos/{ids[0]}").status_code == 404
+    assert client.post(f"/api/photos/{ids[0]}/remove").status_code == 409  # already gone
+    with pytest.raises(ChatStateError):
+        chat.service.remove_photo("user-2", ids[1])  # not someone else's
+    assert client.post(f"/api/photos/{ids[1]}/remove").get_json() == {"left": 0}
+    assert "My photos" not in client.get("/help").get_data(as_text=True)
+    assert "No saved photos" in client.get("/photos").get_data(as_text=True)
