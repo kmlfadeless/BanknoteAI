@@ -408,6 +408,84 @@ def chat_usage(chat_id):
     return jsonify(service.usage_of(chat_id))
 
 
+# --- What the pages show, as JSON: for the Android app (docs/mobile-app.md); the website renders the same data. ---
+def _iso(row: dict, key: str) -> dict:
+    value = row.get(key)
+    return row | {key: value.isoformat() if hasattr(value, "isoformat") else value}
+
+
+@bp.route("/api/chats")
+@login_required
+def api_chats():
+    """The chat list, last active first."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    return jsonify(chats=[_iso(c, "updated_at") for c in service.chats(current_user()["id"])])
+
+
+@bp.route("/api/chats/new", methods=["POST"])
+@login_required
+def api_new_chat():
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    user = current_user()
+    service.remember_user(user["id"], user.get("name"), user.get("email"))
+    return jsonify(id=service.new_chat(user["id"]))
+
+
+@bp.route("/api/chat/<chat_id>")
+@login_required
+def api_chat(chat_id):
+    """What the chat page shows: the messages and the phase (as the page's view), and whether "By photo" is offered."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    user_id = current_user()["id"]
+    if not service.owns(user_id, chat_id):
+        abort(404)
+    title = next((c["title"] for c in service.chats(user_id) if c["id"] == chat_id), None)
+    return jsonify(service.view(chat_id) | {"id": chat_id, "title": title,
+                                            "photos": service.photos_available(user_id),
+                                            "store_photos": service.stores_photos(user_id)})
+
+
+@bp.route("/api/found")
+@login_required
+def api_found():
+    service = _service()
+    entries = service.found(current_user()["id"]) if service else []
+    dumped = []
+    for entry in entries:
+        data = entry.model_dump(mode="json", exclude={"user_id"})
+        for item, saved in zip(data["items"], entry.items):  # each picture's source, named as on the page
+            for picture, model in zip(item["pictures"], saved.pictures):
+                picture["source_name"] = model.source_name
+        dumped.append(data)
+    return jsonify(entries=dumped)
+
+
+@bp.route("/api/photos")
+@login_required
+def api_photos():
+    service = _service()
+    photos = service.my_photos(current_user()["id"]) if service else []
+    return jsonify(photos=[_iso(p, "created_at") for p in photos])
+
+
+@bp.route("/api/settings")
+@login_required
+def api_settings():
+    """The search settings: the AI model choices, "Save my photos", and whether photos are offered at all."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    user_id = current_user()["id"]
+    return jsonify(models=service.model_view(user_id), store_photos=service.stores_photos(user_id),
+                   photos=service.photos_available(user_id), has_photos=service.has_photos(user_id))
+
+
 @bp.route("/help")
 @login_required
 def help_page():

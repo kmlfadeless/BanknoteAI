@@ -147,3 +147,31 @@ def test_tokens_last_ninety_days_after_their_last_use_and_only_their_hash_is_kep
     assert tokens.user_for(token)["id"] == "u"
     now[0] += timedelta(days=91)
     assert tokens.user_for(token) is None
+
+
+# --- What the pages show, as JSON (the app's screens) ------------------------------------------------------------------
+def test_the_app_reads_its_chats_a_chat_found_photos_and_settings(app, chat):
+    from tests.test_graph import LIST
+
+    phone, token = app.test_client(), app_token(app)
+    chat.start()
+    chat.say("Demo Republic dollars", intent="describe", criteria_update=LIST)
+    chats = phone.get("/api/chats", headers=bearer(token)).get_json()["chats"]
+    assert [c["id"] for c in chats] == [chat.id] and "T" in chats[0]["updated_at"]
+    view = phone.get(f"/api/chat/{chat.id}", headers=bearer(token)).get_json()
+    assert view["id"] == chat.id and view["phase"] and view["messages"][0]["role"] in ("user", "assistant")
+    assert {"photos", "store_photos", "title", "found_count", "mine", "photo_offered"} <= view.keys()
+    entries = phone.get("/api/found", headers=bearer(token)).get_json()["entries"]
+    assert entries and entries[0]["chat_id"] == chat.id and "user_id" not in entries[0]
+    assert phone.get("/api/photos", headers=bearer(token)).get_json() == {"photos": []}
+    settings = phone.get("/api/settings", headers=bearer(token)).get_json()
+    assert {"models", "store_photos", "photos", "has_photos"} <= settings.keys()
+
+
+def test_the_app_starts_a_chat_and_cannot_read_another_customers_chat(app, chat):
+    phone, token = app.test_client(), app_token(app)
+    new = phone.post("/api/chats/new", headers=bearer(token)).get_json()["id"]
+    assert chat.service.owns("user-1", new)
+    assert phone.get(f"/api/chat/{new}", headers=bearer(token)).get_json()["phase"] == "choose_kind"
+    other = chat.service.new_chat("user-2")
+    assert phone.get(f"/api/chat/{other}", headers=bearer(token)).status_code == 404
