@@ -19,6 +19,7 @@ STEPS = {
     "merge_criteria": "Noting the details",
     "set_period": "Noting the period",
     "identify_item": "Working out which {kind} it could be",
+    "read_photos": "Reading your photos",
     "search_catalog": "Searching the Numista catalog",
     "compare_results": "Comparing them with your description",
     "name_items": "Getting more details about them",

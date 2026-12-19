@@ -9,6 +9,13 @@
   const kindPicker = document.getElementById("kind-picker");
   const methodPicker = document.getElementById("method-picker");
   const periodPicker = document.getElementById("period-picker");
+  const photoPanel = document.getElementById("photo-panel");
+  const photoFiles = document.getElementById("photo-files");
+  const photoPreviews = document.getElementById("photo-previews");
+  const photoProblem = document.getElementById("photo-problem");
+  const photoSend = document.getElementById("photo-send");
+  const photoDescribe = document.getElementById("photo-describe");
+  const placeholder = input.placeholder;
 
   const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const render = (text) =>
@@ -498,17 +505,25 @@
     link.firstChild.textContent = `${title} `;
   }
 
-  // Kind and method: only their buttons. Period: its buttons, and the text box for typing the years instead.
+  // Kind: only its buttons. Period: its buttons, and the text box for typing the years instead. Before the first
+  // description: By photo / By description, and the text box. The upload step: the photo panel; the text box
+  // takes no text then.
   let phaseNow = null;
+  let photoOffered = false;
   function showPhase(phase) {
     phaseNow = phase;
     if (phase !== "results" && phase !== "selected") lockPickers();
     kindPicker.hidden = phase !== "choose_kind";
-    methodPicker.hidden = phase !== "choose_method";
+    methodPicker.hidden = phase !== "choose_method" && !(phase === "describe" && photoOffered);
     periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
+    photoPanel.hidden = phase !== "await_photos";
+    const awaiting = phase === "await_photos";
+    input.disabled = awaiting;
+    form.querySelector("button").disabled = awaiting;
+    input.placeholder = awaiting ? "Waiting for your photos: drop them on the chat or choose the files" : placeholder;
     const picker = phase === "choose_kind" ? kindPicker : phase === "choose_method" ? methodPicker : null;
     form.hidden = picker !== null;
-    if (!picker) input.focus({ preventScroll: true });
+    if (!picker && !awaiting) input.focus({ preventScroll: true });
   }
 
   // Following the conversation. While the customer waits, the page stays at the bottom: the waiting steps grow,
@@ -534,26 +549,33 @@
 
   // The buttons of the question just answered go away at once (also when the answer was typed); the reply decides
   // what comes next. One request at a time.
-  async function post(url, body, userText, controls, done = null) {
+  async function post(url, body, userText, controls, done = null, extra = null) {
     if (waiting) return;
     waiting = true;
     following = true;
-    [kindPicker, methodPicker, periodPicker].forEach((p) => (p.hidden = true));
-    add("user", userText);
+    [kindPicker, methodPicker, periodPicker, photoPanel].forEach((p) => (p.hidden = true));
+    const sent = add("user", userText);
+    if (extra) sent.appendChild(extra);
     const pending = working();
     toBottom();
     controls.forEach((c) => (c.disabled = true));
     let first = null;
     try {
+      const upload = body instanceof FormData; // photos: multipart, the browser sets the boundary
       const response = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        headers: upload ? {} : { "Content-Type": "application/json" },
+        body: upload ? body : JSON.stringify(body),
       });
       const data = await response.json().catch(() => ({}));
       waiting = false;
       pending.remove();
       if (!response.ok) throw new Error(data.error || response.statusText || "server error");
+      if (data.user_text) { // what the photos were read as (as saved in the chat), above their thumbnails
+        sent.innerHTML = render(data.user_text);
+        if (extra) sent.appendChild(extra);
+      }
+      photoOffered = Boolean(data.photo_offered);
       if (data.messages.some((m) => m.picker)) lockPickers();
       kind = data.kind || kind;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
@@ -569,6 +591,7 @@
     } catch (error) {
       waiting = false;
       pending.remove();
+      if (extra) sent.remove(); // the photos stay selected for another try
       showPhase(phaseNow); // the buttons come back: the question is still open
       add("assistant", `Something went wrong: ${error.message}`, "error");
       if (following) toBottom();
@@ -584,6 +607,7 @@
   const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
   view.messages.forEach((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
   if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);
+  photoOffered = Boolean(view.photo_offered);
   showPhase(view.phase);
   toBottom(); // an open chat starts at its latest message
 
@@ -593,13 +617,91 @@
       post(script.dataset.kindUrl, { kind: button.dataset.kind }, button.querySelector("span").textContent, kindButtons),
     ),
   );
-  const methodButtons = [...methodPicker.querySelectorAll("button:not([data-method=photo])")];
+  // By photo: the upload step (from the server). By description before the first description: just the text box.
+  const methodButtons = [...methodPicker.querySelectorAll("button")];
   methodButtons.forEach((button) =>
-    button.addEventListener("click", () =>
+    button.addEventListener("click", () => {
+      if (button.dataset.method === "description" && phaseNow === "describe") {
+        methodPicker.hidden = true;
+        input.focus();
+        return;
+      }
       post(script.dataset.methodUrl, { method: button.dataset.method }, button.querySelector("span").textContent,
-           methodButtons),
-    ),
+           methodButtons);
+    }),
   );
+
+  // The upload step: one or two photos, chosen or dropped anywhere on the page; previews with a remove button.
+  // Checked here for a quick answer, and again on the server. Never sent anywhere but our server.
+  const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+  const PHOTO_BYTES = 8 * 1024 * 1024;
+  let photos = [];
+  function showPhotos(problem = "") {
+    photoPreviews.replaceChildren(...photos.map((file, index) => {
+      const figure = document.createElement("figure");
+      figure.className = "photo-preview";
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(file);
+      img.alt = `Photo ${index + 1}`;
+      img.onload = () => URL.revokeObjectURL(img.src);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Remove photo ${index + 1}`);
+      remove.addEventListener("click", () => { photos.splice(index, 1); showPhotos(); });
+      const caption = document.createElement("figcaption");
+      caption.textContent = `Photo ${index + 1}`;
+      figure.append(img, remove, caption);
+      return figure;
+    }));
+    photoProblem.textContent = problem;
+    photoProblem.hidden = !problem;
+    photoSend.disabled = photos.length === 0;
+  }
+  function addPhotos(files) {
+    let problem = "";
+    for (const file of files) {
+      if (!PHOTO_TYPES.includes(file.type)) problem = "Please choose JPEG, PNG or WebP photos.";
+      else if (file.size > PHOTO_BYTES) problem = "Each photo may be at most 8 MB.";
+      else if (photos.length >= 2) problem = "At most two photos: remove one first.";
+      else photos.push(file);
+    }
+    showPhotos(problem);
+  }
+  photoFiles.addEventListener("change", () => { addPhotos(photoFiles.files); photoFiles.value = ""; });
+  const draggingFiles = (event) => phaseNow === "await_photos" && [...event.dataTransfer.types].includes("Files");
+  document.addEventListener("dragover", (event) => {
+    if (!draggingFiles(event)) return;
+    event.preventDefault();
+    document.body.classList.add("photo-dragging");
+  });
+  document.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) document.body.classList.remove("photo-dragging");
+  });
+  document.addEventListener("drop", (event) => {
+    document.body.classList.remove("photo-dragging");
+    if (!draggingFiles(event)) return;
+    event.preventDefault();
+    addPhotos(event.dataTransfer.files);
+  });
+  photoSend.addEventListener("click", () => {
+    if (!photos.length) return;
+    const body = new FormData();
+    photos.forEach((file) => body.append("photos", file));
+    const thumbs = document.createElement("div");
+    thumbs.className = "msg-photos";
+    photos.forEach((file, index) => {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(file); // this page only: the photos are not stored
+      img.alt = `Photo ${index + 1}`;
+      thumbs.appendChild(img);
+    });
+    const text = photos.length === 1 ? "1 photo" : `${photos.length} photos`;
+    post(script.dataset.photoUrl, body, text, [photoSend, photoDescribe], () => { photos = []; showPhotos(); },
+         thumbs);
+  });
+  photoDescribe.addEventListener("click", () =>
+    post(script.dataset.methodUrl, { method: "description" }, "By description", [photoSend, photoDescribe]));
 
   const periodButtons = [...periodPicker.querySelectorAll("button")];
   periodButtons.forEach((button) =>

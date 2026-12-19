@@ -24,7 +24,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 ROLES = {  # graph node -> role
     "analyze_input": "analysis", "merge_criteria": "analysis", "ask_clarification": "clarification",
     "identify_item": "identification", "search_catalog": "search", "search_more": "search",
-    "answer_question": "qa", "name_currency": "overview", "name_items": "naming",
+    "answer_question": "qa", "name_currency": "overview", "name_items": "naming", "read_photo": "vision",
 }
 
 

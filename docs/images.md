@@ -1,38 +1,44 @@
-# Identification by photo (prepared, switched off)
+# Identification by photo
 
-Status: the architecture and interfaces are in place. **Recognition is off** (`ENABLE_IMAGE_RECOGNITION=false`,
-`ENABLE_OCR=false`). No picture is analysed and no model is called for pictures.
+Status: **on** (`ENABLE_IMAGE_RECOGNITION=true` by default). Each customer photo is read by one vision call of the
+LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MODEL_CHOICES` lists it with the
+`vision` capability). No separate OCR engine: the model reads the printed text (`ENABLE_OCR` is unused).
+
+## Flow
+
+1. Banknote / Coin, then Modern / Historical / Unknown. Until the first description the page offers
+   **By photo** / **By description** (`photo_offered` in the state).
+2. **By photo** (`POST /api/chat/<id>/method`, graph node `set_method`): phase `await_photos`. The page shows the
+   upload panel (choose files, or drop them anywhere on the page; previews with remove; "Describe instead"). The
+   text box takes no text, and the server refuses typed messages in this phase.
+3. **Search** (`POST /api/chat/<id>/photo`, multipart field `photos`, one or two files):
+   `ChatService.submit_photos`:
+   - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels; turned upright, shrunk to at
+     most 1280 px and re-encoded as JPEG (EXIF, including location, removed).
+   - One structured call per photo (`VisionAnalyzer.read`, in parallel, within the turn's `photo_reads` budget of
+     2, counted in the usage as role "vision"). A failed call is an unread photo, not a failed chat.
+   - The customer's turn is saved as what was read ("Photo 1 (front): 20 dollars, Demo Republic, 2003. …").
+4. Graph node `read_photos`: the readings become a description.
+   - Front and back of one item (`vision.groups`: same country and face value, or not contradicting): one set of
+     facts (`CriteriaUpdate`, with both sides) and one hypothesis.
+   - Two different items: their countries as the place, and one hypothesis each: ONE search, ONE combined list
+     (an item the lookup did not cover is shown as our AI suggestion with "Check in catalog").
+   - Nothing usable (blurred, not a banknote, a coin in a banknote chat): the reasons, and the upload step stays.
+   - `identify_item` uses the photo hypotheses instead of the identification call; then the usual search,
+     ranking, pictures and result cards.
+
+## Privacy
+
+The bytes live only in memory during the request. They go to the LLM provider (OpenRouter) only: never to the
+catalog or the picture sources, never to the database, the checkpoints, the logs, the developer log or LangSmith
+(the vision call runs with tracing off). The page says: "Your photos are analyzed by our AI provider and are not
+stored." What is kept is the typed reading (`photo_readings` in the developer log): our model's words.
 
 ## Pieces
 
-- `app/domain/images.py`:
-  - `ImageInput`: bytes, type, side, and the customer's consent. Never stored.
-  - `ImageAnalyzer` protocol: `analyze(image) -> ImageAnalysisResult`.
-  - `ImageAnalysisResult`: `Reading`s, i.e. text, script, language, field (value, issuer, year, signature, serial,
-    catalog number) and a confidence.
-  - `OcrEngine` protocol. `DisabledImageAnalyzer` raises `ImageUnavailable`. `analyzer_for(settings)` picks the
-    analyzer.
-- `app/domain/observations.py`:
-  - `Observation`: one fact and where it came from (customer text, photo OCR, photo model), with a confidence.
-  - `merge`: keeps the customer's statement over a photo reading, and keeps **conflicts** visible (e.g. the photo
-    reads 1923, the customer said 1922) so the dialogue can ask.
-  - `from_image`: turns readings into observations.
-- Tool `analyze_photo` is registered but reports "unavailable", so it shows on the settings page.
-- Route `POST /api/chat/<id>/photo` (`ChatService.submit_photo`) answers 503 "not available yet". The page does
-  not offer an upload.
-
-## Turning it on later
-
-1. Implement an `ImageAnalyzer`, for example a vision model through the `ModelPool` with the "vision" capability,
-   or a local OCR engine for the text.
-2. Set the flags. `analyzer_for` returns the real analyzer.
-3. Photo observations go through `merge` into `SearchCriteria.observations`. The rest of the graph (place finder,
-   ranking, search step) works unchanged on observations.
-4. Before enabling, define:
-   - the budget per photo (`image_downloads`, model calls);
-   - consent text;
-   - "no storage" (bytes stay in memory for the turn only).
-
-Pictures that are shown today are Wikimedia Commons illustrations. After the list is published, the page asks for
-them (`POST /api/chat/<id>/pictures`). They are compared in memory with the catalog's pictures: a picture that
-looks different is rejected, and an unverified one never replaces a catalog picture.
+- `app/agent/vision.py`: `prepare`, `PhotoReading`, `VisionAnalyzer`, `groups`, `criteria_update`,
+  `identification`, `summary`.
+- `app/domain/images.py`: limits, `analyzer_for` (the vision analyzer when recognition is on), the older
+  observation interfaces (`ImageAnalysisResult`, `Reading`) used by `app/domain/observations.py`.
+- Tool `analyze_photo`: the customer's switch ("Identification by photo" in the search settings). Program logic
+  only: never offered to a model.

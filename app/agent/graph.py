@@ -28,7 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
-from app.agent import countries, overview, prompts, render
+from app.agent import countries, overview, prompts, render, vision
 from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain, describe_criteria
@@ -39,6 +39,7 @@ from app.agent.results import ResultsStore
 from app.agent.schemas import (
     CriteriaUpdate,
     CurrencyOverview,
+    Identification,
     InputAnalysis,
     Picture,
     ResultRef,
@@ -218,11 +219,36 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             objective.statuses["period"] = ConstraintStatus.UNKNOWN
         criteria = _criteria(state).model_copy(update={"era": era})
         return {"criteria": criteria.model_dump(), "period_choice": None, "phase": "describe", "method": "description",
-                "objective": objective.model_dump(mode="json")}
+                "objective": objective.model_dump(mode="json"), "photo_offered": True}
 
     def set_method(state: SearchState) -> dict:
-        """Chats saved while the start asked "by photo / by description" (before the era buttons)."""
-        return {"phase": "describe", "objective": SearchObjective().model_dump(mode="json")}
+        """A click on "By photo" (after the era, before a description): the upload step. "By description" back from
+        it, or in chats saved while the start asked the method first: the description. Program logic, no LLM."""
+        kind = state["item_kind"]
+        update = {"method_choice": None, "photo_offered": False, "photo_readings": None}
+        if state.get("phase") == "choose_method":
+            update["objective"] = SearchObjective().model_dump(mode="json")
+        if state.get("method_choice") == "photo":
+            return {**_say(prompts.ASK_PHOTOS.format(kind=kind)), **update, "phase": "await_photos", "method": "photo"}
+        return {**_say(prompts.ASK_DESCRIPTION.format(kind=kind)), **update, "phase": "describe",
+                "method": "description"}
+
+    def read_photos(state: SearchState) -> dict:
+        """The photos' readings (app/agent/vision.py; read by the service before this run) as a description: the
+        facts they show are applied like the customer's words, and each item on them is a hypothesis for the
+        search (no further LLM call). Nothing usable: say why and wait for other photos."""
+        kind = state["item_kind"]
+        readings = [vision.PhotoReading.model_validate(r) for r in state.get("photo_readings") or []]
+        found = vision.groups(readings, kind)
+        if not found:
+            reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
+            return {**_say(prompts.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None}
+        analysis = InputAnalysis(intent="describe", criteria_update=vision.criteria_update(found))
+        result, _ = apply_message({**state, "analysis": analysis.model_dump(), "phase": "describe"}, scan_text=False)
+        hypotheses = [i.model_dump() for i in (vision.identification(g) for g in found) if i]
+        return {**result, "analysis": analysis.model_dump(), "phase": "describe", "photo_readings": None,
+                "photo_offered": False, "photo_hypotheses": hypotheses, "search_failed": False,
+                "agent_question": None, "search_decision": None}
 
     def ask_description(state: SearchState) -> dict:
         return _say(prompts.ASK_DESCRIPTION.format(kind=state["item_kind"]))
@@ -270,7 +296,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         analysis = deps.brain.analyze(state["messages"], state["phase"], state.get("item_kind"), items,
                                       objective=known)
         return {"analysis": analysis.model_dump(), "search_failed": False, "agent_question": None,
-                "search_decision": None}
+                "search_decision": None, "photo_offered": False}
 
     def defect_notice(state: SearchState) -> dict:
         analysis = _analysis(state).model_copy(update={"mentions_defect": False})
@@ -441,10 +467,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         """Hypotheses before the lookup: our LLM's own (no catalog data involved) and our sourced reference notes on
         the required themes. A thematic search asks the LLM for items showing the theme, not for one item."""
         objective, criteria = objective_of(state), _criteria(state)
-        found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary(),
-                                    description=_customer_words(state))
+        if state.get("photo_hypotheses"):  # read from the customer's photos (read_photos): no identification call
+            found = [Identification.model_validate(i) for i in state["photo_hypotheses"]]
+        else:
+            found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary(),
+                                        description=_customer_words(state))
         found += search_flow.reference_hypotheses(criteria, objective, found, tools_on(runtime))
-        return {"identifications": [i.model_dump() for i in found]}
+        return {"identifications": [i.model_dump() for i in found], "photo_hypotheses": None}
 
     def search_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """At most ONE catalog lookup per turn (app/services/search_flow.py): the search step decides (or a
@@ -794,8 +823,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "set_item_kind"
         if state.get("phase") == "choose_era" and state.get("period_choice"):
             return "set_era"
-        if state.get("phase") == "choose_method":
+        if state.get("method_choice") or state.get("phase") == "choose_method":
             return "set_method"
+        if state.get("phase") == "await_photos" and state.get("photo_readings"):
+            return "read_photos"
         if state.get("phase") == "choose_period" and state.get("period_choice"):
             return "set_period"
         if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
@@ -859,6 +890,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 "acknowledge": "acknowledge", "insufficient": "explain_insufficient"}.get(decision.action,
                                                                                          "identify_item")
 
+    def route_after_photos(state: SearchState) -> str:
+        """Photos read: our hypotheses from them are searched at once (the photos are the full description); none
+        (no country could be read): the clarification policy, as after a description. Unusable photos: done."""
+        if state.get("photo_hypotheses"):
+            return "identify_item"
+        return END if state.get("phase") == "await_photos" else route_on_decision(state)
+
     def route_after_period(state: SearchState) -> str:
         if _criteria(state).era == "old" and not (_criteria(state).year_from or _criteria(state).year_to):
             return "ask_years"
@@ -910,7 +948,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
                present_results, mark_mine, show_considered, verify_candidate,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
-    steps = (set_item_kind, set_era, set_method, set_period, analyze_input, defect_notice, merge_criteria, note_details,
+    steps = (set_item_kind, set_era, set_method, read_photos, set_period, analyze_input, defect_notice, merge_criteria,
+             note_details,
              reject_results,
              identify_item, search_catalog, search_more, compare_results, name_items, find_pictures, name_currency,
              browse_currency)
@@ -922,11 +961,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                       "note_details"]
     graph.add_conditional_edges(
         START, route_start,
-        ["ask_item_kind", "set_item_kind", "set_era", "set_method", "set_period", "mark_mine", "search_more",
-         "verify_candidate", "analyze_input", "reply_not_english"])
+        ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",
+         "search_more", "verify_candidate", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", END)
     graph.add_edge("set_era", "ask_description")
-    graph.add_edge("set_method", "ask_description")
+    graph.add_edge("set_method", END)
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
     decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
@@ -937,6 +976,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("reject_results", route_after_reject, ["merge_criteria", "ask_more_details"])
     graph.add_conditional_edges("merge_criteria", route_on_decision, decided)
     graph.add_conditional_edges("set_period", route_after_period, decided)
+    graph.add_conditional_edges("read_photos", route_after_photos, [*decided, END])
     graph.add_edge("identify_item", "search_catalog")
     for search_node in ("search_catalog", "search_more"):
         graph.add_conditional_edges(search_node, route_after_search,

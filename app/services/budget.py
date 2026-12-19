@@ -49,17 +49,18 @@ class BudgetLimits:
     image_downloads: int = 16  # picture bytes fetched for the picture check (Commons and catalog image hosts)
     # Searches of the museum sources (Smithsonian, Europeana), at most 2 each (app/services/enrichment.py).
     open_source_queries: int = 4
+    photo_reads: int = 2  # vision calls: one per customer photo (app/agent/vision.py)
     seconds: float = 90.0
 
     def for_details(self) -> BudgetLimits:
         return BudgetLimits(catalog_search=0, catalog_metadata=0, catalog_details=1, catalog_figures=0,
                             model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0,
-                            open_source_queries=0, seconds=30.0)
+                            open_source_queries=0, photo_reads=0, seconds=30.0)
 
     def for_figures(self) -> BudgetLimits:
         return BudgetLimits(catalog_search=0, catalog_metadata=0, catalog_details=0, catalog_figures=1,
                             model_calls=0, tool_calls=0, picture_queries=0, image_downloads=0,
-                            open_source_queries=0, seconds=30.0)
+                            open_source_queries=0, photo_reads=0, seconds=30.0)
 
 
 _FAMILY_RESOURCE = {SEARCH: "catalog_search", METADATA: "catalog_metadata", DETAILS: "catalog_details",

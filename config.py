@@ -50,7 +50,7 @@ class Config:
 
     # Identification from the customer's photos (app/domain/images.py): prepared, not implemented yet. Both stay
     # false; while false the photo button says "Coming soon" and photo submissions are refused.
-    ENABLE_IMAGE_RECOGNITION = os.environ.get("ENABLE_IMAGE_RECOGNITION", "false").lower() == "true"
+    ENABLE_IMAGE_RECOGNITION = os.environ.get("ENABLE_IMAGE_RECOGNITION", "true").lower() == "true"
     ENABLE_OCR = os.environ.get("ENABLE_OCR", "false").lower() == "true"
 
     # Trusted tool plugins (module names in app/plugins, comma separated).

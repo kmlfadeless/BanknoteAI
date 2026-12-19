@@ -242,9 +242,22 @@ def test_a_button_of_an_older_list_is_refused(chat, client):
     assert response.status_code == 200
 
 
-def test_a_photo_posted_directly_is_refused_while_unavailable(chat, client):
-    response = client.post(f"/api/chat/{chat.id}/photo", data=b"\xff\xd8 not read", content_type="image/jpeg")
-    assert response.status_code == 503 and "coming soon" in response.get_json()["error"].lower()
+def test_photos_are_uploaded_as_a_form_and_refused_when_unavailable(chat, client):
+    import io
+
+    from tests.test_photos import BACK, FRONT, FakeAnalyzer, photo
+
+    chat.start(era="unknown")
+    refused = client.post(f"/api/chat/{chat.id}/photo", data={"photos": (io.BytesIO(photo()), "a.jpg")})
+    assert refused.status_code == 409 and "not available" in refused.get_json()["error"]
+    chat.service.image_analyzer = FakeAnalyzer(red=FRONT, blue=BACK)
+    assert 'data-method="photo"' in client.get(f"/chat/{chat.id}").get_data(as_text=True)
+    client.post(f"/api/chat/{chat.id}/method", json={"method": "photo"})
+    three = [(io.BytesIO(photo()), f"{n}.jpg") for n in range(3)]
+    assert client.post(f"/api/chat/{chat.id}/photo", data={"photos": three}).status_code == 400
+    answer = client.post(f"/api/chat/{chat.id}/photo", data={"photos": [(io.BytesIO(photo("red")), "front.jpg"),
+                                                                         (io.BytesIO(photo("blue")), "back.png")]})
+    assert answer.status_code == 200 and answer.get_json()["phase"] == "results"
 
 
 def test_an_unexpected_failure_still_answers_json_the_page_can_show(chat, client, monkeypatch, caplog):

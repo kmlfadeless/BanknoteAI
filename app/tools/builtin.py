@@ -94,13 +94,12 @@ class PhotoArgs(BaseModel):
 
 
 def analyze_photo(context: ToolContext, args: PhotoArgs) -> dict:
-    """Registered for the future; unavailable (and so never offered) while ENABLE_IMAGE_RECOGNITION is false."""
+    """The customer's switch for identification by photo. The photos are read by program logic in the upload step
+    (ChatService.submit_photos, app/agent/vision.py), never by a model's tool call: a photo is not data a model
+    could pass on, so this tool is not offered to models (for_model=False) and refuses a call."""
     from app.domain.images import ImageUnavailable
 
-    analyzer = context.services.get("image_analyzer")
-    if analyzer is None or not analyzer.available():
-        raise ImageUnavailable()
-    raise ImageUnavailable("not_implemented")
+    raise ImageUnavailable("upload_only", "Photos are read in the upload step only.")
 
 
 def resolve_country(context: ToolContext, args: PlaceArgs) -> dict:
@@ -254,7 +253,8 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
                  title="Compare listed items", group="Answers", phases=QA_PHASES),
         ToolSpec("analyze_photo", "Read the customer's photo(s): country, value, years, text, colours, features.",
                  PhotoArgs, analyze_photo, "readings with confidence", cost="llm", title="Identification by photo",
-                 group="Photos", available=lambda deployment: bool(deployment.get("image_recognition"))),
+                 group="Photos", available=lambda deployment: bool(deployment.get("image_recognition")),
+                 for_model=False),
         ToolSpec("find_pictures", "Free-licence pictures from Wikimedia Commons for short search phrases (the "
                  "enrichment then asks the configured museum sources).",
                  PictureArgs, find_pictures, "pictures with author and licence", cost="external",
