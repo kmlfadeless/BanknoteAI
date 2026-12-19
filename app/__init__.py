@@ -40,11 +40,7 @@ def create_app(config_class: type = Config) -> Flask:
             open_source_settings={k: app.config[k] for k in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY")},
             quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
                                                       "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET")},
-            tool_plugins=app.config["TOOL_PLUGINS"],
-            model_settings={k: app.config[k] for k in ("LLM_MODEL_CHOICES", "LLM_MODEL_ANALYSIS", "LLM_MODEL_SEARCH",
-                                                      "LLM_MODEL_QA", "LLM_PRICES", "LLM_PRICE_TABLE_VERSION",
-                                                      "LLM_REASONING_EFFORT")},
-            image_settings={"recognition": app.config["ENABLE_IMAGE_RECOGNITION"], "ocr": app.config["ENABLE_OCR"]},
+            model_choices=app.config["LLM_MODEL_CHOICES"],
         )
 
     from app.services.models import parse_choices

@@ -12,7 +12,7 @@ from config import Config
 def test_recognition_is_on_by_default_with_the_vision_model_and_off_without_one():
     from app.agent.vision import VisionAnalyzer
 
-    assert Config.ENABLE_IMAGE_RECOGNITION is True and Config.ENABLE_OCR is False
+    assert not hasattr(Config, "ENABLE_IMAGE_RECOGNITION") and not hasattr(Config, "ENABLE_OCR")  # always on
     assert isinstance(analyzer_for(True, False, model=object()), VisionAnalyzer)
     analyzer = analyzer_for(False, False, model=object())
     assert isinstance(analyzer, DisabledImageAnalyzer) and not analyzer.available()

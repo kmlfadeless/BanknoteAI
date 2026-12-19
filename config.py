@@ -29,15 +29,6 @@ class Config:
     # default model above is always allowed. Check the ids on openrouter.ai/models before deploying.
     LLM_MODEL_CHOICES = os.environ.get("LLM_MODEL_CHOICES",
                                        "anthropic/claude-haiku-5.5|Claude Haiku 5.5|tools,structured")
-    # Role defaults (empty: LLM_MODEL).
-    LLM_MODEL_ANALYSIS = os.environ.get("LLM_MODEL_ANALYSIS", "")
-    LLM_MODEL_SEARCH = os.environ.get("LLM_MODEL_SEARCH", "")
-    LLM_MODEL_QA = os.environ.get("LLM_MODEL_QA", "")
-    # Hidden reasoning per call (OpenRouter "reasoning.effort": minimal, low, medium, high; empty: the model default).
-    LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "low")
-    # Cost when the provider reports none: "model=input/output USD per million tokens;..." and its version (date).
-    LLM_PRICES = os.environ.get("LLM_PRICES", "")
-    LLM_PRICE_TABLE_VERSION = os.environ.get("LLM_PRICE_TABLE_VERSION", "")
 
     # Catalog: Numista API (free key from numista.com). No key = made-up demo items.
     NUMISTA_API_KEY = os.environ.get("NUMISTA_API_KEY", "")
@@ -47,18 +38,6 @@ class Config:
     NUMISTA_SAFETY_RESERVE = os.environ.get("NUMISTA_SAFETY_RESERVE", "100")
     NUMISTA_USER_DAILY_LIMIT = os.environ.get("NUMISTA_USER_DAILY_LIMIT", "40")
     NUMISTA_USAGE_OFFSET = os.environ.get("NUMISTA_USAGE_OFFSET", "")
-
-    # Identification from the customer's photos (app/domain/images.py): prepared, not implemented yet. Both stay
-    # false; while false the photo button says "Coming soon" and photo submissions are refused.
-    ENABLE_IMAGE_RECOGNITION = os.environ.get("ENABLE_IMAGE_RECOGNITION", "true").lower() == "true"
-    ENABLE_OCR = os.environ.get("ENABLE_OCR", "false").lower() == "true"
-
-    # Trusted tool plugins (module names in app/plugins, comma separated).
-    TOOL_PLUGINS = os.environ.get("TOOL_PLUGINS", "calendar_years")
-
-    # Wikimedia Commons pictures (no key). Its API etiquette asks for a User-Agent with the app's name and a contact,
-    # e.g. "BanknoteAI/1.0 (https://example.org; admin@example.org)"; empty = a generic one (throttled sooner).
-    COMMONS_USER_AGENT = os.environ.get("COMMONS_USER_AGENT", "")
 
     # Museum pictures and records after Commons (app/integrations/open_sources.py). Each source
     # is used only when its credentials are set; the "Pictures" switch in the search settings turns them all off.
@@ -76,3 +55,8 @@ class Config:
     OPERATOR_NAME = "Kostiantyn Lozhkin"
     CONTACT_EMAIL = "kostiantyn@lozhkin.dev"
     LEGAL_UPDATED = "19 December 2026"
+    PUBLIC_URL = "https://banknote.lozhkin.dev"
+
+    # Wikimedia Commons pictures (no key): its API etiquette asks for a User-Agent with the app's name and a
+    # contact (unnamed clients are throttled sooner). The operator's public contact, as on the legal pages.
+    COMMONS_USER_AGENT = f"{APP_NAME}/1.0 ({PUBLIC_URL}; {CONTACT_EMAIL})"

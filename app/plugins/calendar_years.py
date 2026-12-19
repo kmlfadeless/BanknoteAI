@@ -4,7 +4,7 @@ Many notes and coins are dated in another calendar: Islamic (AH 1400), Japanese 
 era (BE 2520), the Republic of China / Minguo (ROC 60) or the Iranian solar calendar (SH 1357).
 
 How a plugin works (see docs/tools.md): a trusted module in this package with `register(registry)`. It is enabled by
-listing it in TOOL_PLUGINS (comma separated module names; this one is on by default). The registry gives it a stable
+listing it in DEFAULT_PLUGINS (app/plugins/__init__.py; this one is on). The registry gives it a stable
 name, typed arguments, a settings switch and the same permission checks as built-in tools; graph routing is not
 touched. No user-uploaded code is ever loaded.
 """

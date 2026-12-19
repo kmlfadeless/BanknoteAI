@@ -445,7 +445,8 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
 - At most the front and the back. Shown: Commons pictures first; otherwise Numista's while the memory has them.
   Found: Commons or the "no image" icon.
 - Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error`: tried once more after 1 s, then
-  no pictures (never a failed search). Set `COMMONS_USER_AGENT` (app name and a contact).
+  no pictures (never a failed search). The User-Agent names the app and its public contact
+  (`COMMONS_USER_AGENT` in config.py).
 
 ## A currency in general (`app/agent/overview.py`)
 

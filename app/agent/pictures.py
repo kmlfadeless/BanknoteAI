@@ -46,7 +46,8 @@ class PictureSource(Protocol):
 
 class CommonsPictures:
     """The Wikimedia Commons API. Its etiquette asks for a User-Agent naming the app and a contact
-    (config COMMONS_USER_AGENT); unnamed clients are throttled sooner."""
+    (config COMMONS_USER_AGENT: built from the app's name and public contact); unnamed clients are
+    throttled sooner."""
 
     def __init__(self, user_agent: str = "", timeout: float = 8.0, session: requests.Session | None = None,
                  clock=time.monotonic):
