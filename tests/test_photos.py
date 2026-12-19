@@ -102,6 +102,13 @@ def test_front_and_back_are_one_item_and_different_values_are_two():
     assert vision.groups([FRONT, BACK], "banknote") == [[FRONT, BACK]]
     assert vision.groups([FRONT, FIFTY], "banknote") == [[FRONT], [FIFTY]]
     assert vision.groups([FRONT, BLURRED], "banknote") == [[FRONT]]
+    # Seen live: a recognised side marked "other", with only its title: still an item of this chat.
+    sparse = PhotoReading(shows_item=True, kind="other", title="1000 Hryven 2019, Ukraine", year_from=2019)
+    assert (sparse.country, sparse.denomination) == ("Ukraine", "1000 Hryven")  # taken from its own title
+    assert vision.groups([sparse], "banknote") == [[sparse]] and vision.identification([sparse]).country == "Ukraine"
+    assert vision.summary([sparse], "banknote") == "Photo 1: 1000 Hryven, Ukraine, 2019."
+    unknown = PhotoReading(shows_item=True, kind="other", title="Old note, Atlantis")
+    assert unknown.country is None and unknown.denomination is None  # only a country we know is taken
     coin = FRONT.model_copy(update={"kind": "coin"})
     assert vision.groups([coin], "banknote") == [] and "this chat is about a banknote" in coin.why_not("banknote")
 

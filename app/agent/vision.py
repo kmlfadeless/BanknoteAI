@@ -22,7 +22,7 @@ import logging
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.agent import countries, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
@@ -100,11 +100,29 @@ class PhotoReading(BaseModel):
     def _short(cls, value):
         return " ".join(str(value).split())[:120] or None if isinstance(value, (str, int, float)) else None
 
+    @model_validator(mode="after")
+    def _from_title(self):
+        """Seen live: about one answer in two names the item only in its title ("1000 Hryven 2019, Ukraine") and
+        leaves country and face value empty. They are taken from the title when it says them plainly: a known
+        country after the last comma, a number and its unit at the start."""
+        if not self.title:
+            return self
+        if not self.country and ", " in self.title:
+            tail = self.title.rsplit(", ", 1)[1]
+            if countries.find_places(tail).countries:
+                self.country = tail
+        if not self.denomination and (match := re.match(r"\s*(\d[\d\s.,']*\s*[^\W\d_]+)", self.title)):
+            self.denomination = match.group(1).strip()
+        return self
+
     def usable(self, kind: str) -> bool:
-        return self.shows_item and self.kind == kind and bool(self.country or self.denomination or self.title)
+        """A visible item of this chat's kind ("other": the model did not say; only the other kind is refused)
+        with something to search by."""
+        return self.shows_item and self.kind in (kind, "other") and bool(self.country or self.denomination
+                                                                          or self.title)
 
     def why_not(self, kind: str) -> str:
-        if self.shows_item and self.kind in ("banknote", "coin") and self.kind != kind:
+        if self.shows_item and self.kind not in (kind, "other"):
             return f"it shows a {self.kind}, and this chat is about a {kind}"
         if not self.shows_item:
             return self.problem or f"no {kind} is clearly visible"
@@ -224,7 +242,7 @@ def summary(readings: list[PhotoReading], kind: str) -> str:
             continue
         years = "–".join(str(y) for y in dict.fromkeys((reading.year_from, reading.year_to)) if y)
         facts = ", ".join(t for t in (reading.denomination, reading.country, years) if t)
-        parts = [f"{head}: {facts or reading.title}."]
+        parts = [f"{head}: {facts if reading.denomination or reading.country else reading.title or facts}."]
         if reading.features:
             parts.append(f"Shows: {', '.join(reading.features)}.")
         if reading.inscriptions:
