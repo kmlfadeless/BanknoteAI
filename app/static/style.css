@@ -178,6 +178,15 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .msg-photos img { width: 5rem; height: 3.4rem; object-fit: cover; border-radius: 6px; }
 .composer textarea:disabled { background: var(--paper); color: var(--muted); cursor: not-allowed; }
 
+/* --- My photos ------------------------------------------------------------------------------------------------- */
+.my-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 1rem; padding: 0;
+             list-style: none; }
+.my-photos li { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+                padding: .5rem; box-shadow: var(--shadow); }
+.my-photos img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 6px; }
+.my-photos p { margin: .4rem 0 0; font-size: .85rem; }
+.my-photos .remove-x { position: absolute; top: .9rem; right: .9rem; }
+
 /* --- Composer --------------------------------------------------------------------------------------------------- */
 .composer { display: flex; gap: .5rem; position: sticky; bottom: 0; padding: .75rem 0 1rem;
             background: linear-gradient(to bottom, rgba(246, 241, 229, 0), var(--paper) 30%); }

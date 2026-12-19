@@ -269,6 +269,27 @@ class ChatService:
         """A saved photo, for its owner only, in the chat where it was sent."""
         return self.photos.get(user_id, chat_id, photo_id) if self.owns(user_id, chat_id) else None
 
+    def has_photos(self, user_id: str | None) -> bool:
+        """At least one saved photo: the "My photos" page is in the menu."""
+        return bool(user_id) and bool(self.photos.of_user(user_id))
+
+    def my_photos(self, user_id: str) -> list[dict]:
+        """The "My photos" page: each saved photo with its link and the chat it was sent in, newest first."""
+        chats = self._chats.titles(user_id)
+        found = []
+        for photo in self.photos.of_user(user_id):
+            chat = chats.get(photo["chat_id"]) or {}
+            found.append({"id": photo["id"], "chat_id": photo["chat_id"], "created_at": photo["created_at"],
+                          "url": f"/api/chat/{photo['chat_id']}/photos/{photo['id']}",
+                          "chat_title": display_title(chat.get("title"), chat.get("item_kind"))})
+        return found
+
+    def remove_photo(self, user_id: str, photo_id: object) -> dict:
+        """Removes one saved photo (its owner only); the chat keeps what was read from it."""
+        if not isinstance(photo_id, str) or not self.photos.delete(user_id, photo_id):
+            raise ChatStateError("This photo does not exist.")
+        return {"left": len(self.photos.of_user(user_id))}
+
     def choose_model(self, user_id: str, model_id: object) -> dict:
         if self.models is None or not isinstance(model_id, str) or not self.models.allowed(model_id):
             raise ChatStateError("That model is not one of the allowed choices.")
@@ -487,7 +508,8 @@ class ChatService:
         if isinstance(message, HumanMessage):
             sent = {"role": "user", "text": str(message.content)}
             if ids := message.additional_kwargs.get("photos"):  # saved photos: their links (owner only)
-                sent["photos"] = [f"/api/chat/{chat_id}/photos/{i}" for i in ids]
+                kept = self.photos.ids_of_chat(chat_id)  # a photo removed in "My photos" is not shown
+                sent["photos"] = [f"/api/chat/{chat_id}/photos/{i}" for i in ids if i in kept]
             return sent
         reply = {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
         if picker := render.result_items(message, self._memory, chat_id):

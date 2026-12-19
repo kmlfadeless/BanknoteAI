@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}My photos · {{ app_name }}{% endblock %}
+{% block content %}
+<h1>My photos</h1>
+<p class="updated">The photos you uploaded for a search while <a href="{{ url_for('chat.search_settings') }}">Save my
+photos</a> was on. Only you see them. Removing a photo keeps what was read from it in its chat.</p>
+<p id="photos-empty" {% if photos %}hidden{% endif %}>No saved photos.</p>
+<ul class="my-photos">
+{% for photo in photos %}
+    <li data-photo="{{ photo.id }}">
+        <a href="{{ photo.url }}" target="_blank"><img src="{{ photo.url }}" alt="Your photo" loading="lazy"></a>
+        <button type="button" class="remove-x" data-remove aria-label="Remove this photo" title="Remove this photo">×</button>
+        <p><a href="{{ url_for('chat.show_chat', chat_id=photo.chat_id) }}">{{ photo.chat_title }}</a><br>
+        <span class="source">{{ photo.created_at.strftime("%d %b %Y, %H:%M") }} UTC</span></p>
+    </li>
+{% endfor %}
+</ul>
+<dialog id="remove-dialog" aria-labelledby="remove-title">
+    <form method="dialog">
+        <h2 id="remove-title" style="margin-top:0">Remove this photo?</h2>
+        <p>It is deleted for good. Its chat keeps what was read from it.</p>
+        <div class="dialog-actions">
+            <button type="submit" class="button" value="cancel" autofocus>Cancel</button>
+            <button type="submit" class="button danger" value="remove">Remove photo</button>
+        </div>
+    </form>
+</dialog>
+<script src="{{ url_for('static', filename='photos.js') }}"></script>
+{% endblock %}

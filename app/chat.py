@@ -313,6 +313,31 @@ def save_photo_setting():
     return _run(lambda: service.set_store_photos(session["user"]["id"], on))
 
 
+@bp.app_context_processor
+def photo_menu():
+    """"My photos" is in the menu only while the customer has at least one saved photo."""
+    service = _service() if session.get("user") else None
+    return {"has_photos": bool(service and service.has_photos(session["user"]["id"]))}
+
+
+@bp.route("/photos")
+@login_required
+def my_photos():
+    """The customer's saved photos ("Save my photos"), each with a Remove button."""
+    service = _service()
+    photos = service.my_photos(session["user"]["id"]) if service else []
+    return render_template("photos.html", photos=photos)
+
+
+@bp.route("/api/photos/<photo_id>/remove", methods=["POST"])
+@login_required
+def remove_photo(photo_id):
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    return _run(lambda: service.remove_photo(session["user"]["id"], photo_id))
+
+
 @bp.route("/api/chat/<chat_id>/photos/<photo_id>")
 @login_required
 def saved_photo(chat_id, photo_id):
