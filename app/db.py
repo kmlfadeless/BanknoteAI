@@ -121,7 +121,17 @@ CREATE TABLE IF NOT EXISTS chat_usage (
 );
 CREATE INDEX IF NOT EXISTS chat_usage_by_chat ON chat_usage (chat_id, id);
 
--- The customer's tool switches ("Search settings", app/tools/settings.py).
+-- The customer's own photos, only with "Save my photos" on (app/services/photos.py): shrunk JPEG, no EXIF.
+CREATE TABLE IF NOT EXISTS chat_photos (
+    id          text PRIMARY KEY,
+    chat_id     text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    user_id     text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    jpeg        bytea NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_photos_by_chat ON chat_photos (chat_id);
+
+-- The customer's tool switches (formerly on "Search settings", no longer applied: app/tools/settings.py).
 CREATE TABLE IF NOT EXISTS user_tool_settings (
     user_id     text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     tool        text NOT NULL,

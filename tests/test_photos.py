@@ -12,6 +12,7 @@ from app.agent import vision
 from app.agent.service import ChatStateError
 from app.agent.vision import PhotoReading
 from app.domain.images import MAX_BYTES
+from tests.test_chats import client  # noqa: F401 (a fixture)
 
 
 def photo(color="red", size=(1600, 900), fmt="JPEG", exif=False) -> bytes:
@@ -216,3 +217,31 @@ def test_the_vision_reads_stay_within_the_turn_budget():
     from app.services.budget import BudgetLimits
 
     assert BudgetLimits().photo_reads == 2 and BudgetLimits().for_details().photo_reads == 0
+
+
+# --- "Save my photos" (Search settings; off by default) ------------------------------------------------------------
+def test_photos_are_not_kept_unless_the_customer_switched_saving_on(chat):
+    upload_step(chat, red=FRONT)
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red")])
+    assert reply["user_photos"] is None and not chat.service.photos._photos
+    assert "photos" not in chat.service.history(chat.id)[-len(reply["messages"]) - 1]
+
+
+def test_saved_photos_are_shown_to_their_owner_only_and_go_with_the_chat(chat, client):
+    chat.service.set_store_photos("user-1", True)
+    upload_step(chat, red=FRONT, blue=BACK)
+    reply = chat.service.submit_photos("user-1", chat.id, [photo("red", size=(3000, 1500), exif=True), photo("blue")])
+    assert len(reply["user_photos"]) == 2
+    sent = next(m for m in chat.service.history(chat.id) if m.get("photos"))
+    assert sent["photos"] == reply["user_photos"] and sent["text"] == reply["user_text"]
+    answer = client.get(sent["photos"][0])
+    kept = Image.open(io.BytesIO(answer.data))
+    assert answer.status_code == 200 and answer.mimetype == "image/jpeg"
+    assert "private" in answer.headers["Cache-Control"]
+    assert max(kept.size) == vision.MAX_SIDE and not kept.getexif()  # as sent to the model: small, no location
+    photo_id = sent["photos"][0].rsplit("/", 1)[1]
+    assert chat.service.photo("user-2", chat.id, photo_id) is None  # not someone else's
+    other = chat.service.new_chat("user-1")
+    assert client.get(f"/api/chat/{other}/photos/{photo_id}").status_code == 404  # only in its own chat
+    chat.service.delete_chat("user-1", chat.id, keep_found=True)
+    assert not chat.service.photos._photos  # deleted with the chat, even when its items stay in Found

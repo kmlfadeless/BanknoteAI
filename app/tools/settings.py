@@ -61,11 +61,16 @@ class PostgresToolSettings:
 
 
 class ToolSettings:
-    def __init__(self, registry: ToolRegistry, store: ToolSettingsStore, deployment: dict) -> None:
+    def __init__(self, registry: ToolRegistry, store: ToolSettingsStore, deployment: dict,
+                 customer_switches: bool = True) -> None:
+        """customer_switches False (the app): the customer's saved switches are not applied; every tool follows
+        the deployment's defaults. The page no longer offers them; tests and tools may still set them."""
         self.registry, self.store, self.deployment = registry, store, deployment
+        self.customer_switches = customer_switches
 
     def enabled(self, user_id: str) -> frozenset[str]:
-        return self.registry.enabled(self.store.choices(user_id), self.deployment)
+        choices = self.store.choices(user_id) if self.customer_switches else {}
+        return self.registry.enabled(choices, self.deployment)
 
     def view(self, user_id: str) -> dict:
         """For the Search settings page: every switch with its state and why it may be off."""

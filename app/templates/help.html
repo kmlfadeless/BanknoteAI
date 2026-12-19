@@ -41,9 +41,9 @@
 
 <details class="settings-card">
     <summary><strong>Search settings and costs</strong></summary>
-    <p>In <a href="{{ url_for('chat.search_settings') }}">Search settings</a> you choose which tools the assistant
-    may use and which AI model answers. <strong>Local-only mode</strong> keeps everything on this server: no catalog
-    lookups and no pictures. Catalog lookups are limited (one per message, plus a daily limit); if something is not
+    <p>In <a href="{{ url_for('chat.search_settings') }}">Search settings</a> you choose which AI model answers and
+    whether the photos you upload are saved with the chat (<strong>Save my photos</strong>, off by default). Catalog
+    lookups are limited (one per message, plus a daily limit); if something is not
     found, the assistant offers <strong>One more search</strong> instead of searching again on its own. Each reply shows
     what it cost: model calls, tokens and, when known, the price in US dollars.</p>
 </details>
@@ -53,6 +53,7 @@
     <p>After you choose the period, choose <strong>By photo</strong> and drop one or two photos on the chat, paste
     them (Ctrl+V, one after the other or together), or choose the files: ideally the front and the back of one item. Each photo is read by our AI model and searched
     like a description. Two photos of different items are searched together and shown in one list. Your photos are
-    analyzed by our AI provider and are not stored: the chat keeps only what was read from them.</p>
+    analyzed by our AI provider and are not stored: the chat keeps only what was read from them, unless you switch
+    <strong>Save my photos</strong> on in Search settings.</p>
 </details>
 {% endblock %}
