@@ -144,3 +144,14 @@ def test_every_page_names_the_author_with_a_link_to_lozhkin_dev(client):
         page = " ".join(client.get(path).get_data(as_text=True).split())
         assert 'Created by <a href="https://lozhkin.dev" target="_blank" rel="noopener">Kostiantyn Lozhkin</a>' in page
     assert "About this project" in client.get("/help").get_data(as_text=True)
+
+
+def test_the_homepage_tells_what_the_app_does_now(client):
+    signed_in = " ".join(client.get("/").get_data(as_text=True).split())
+    assert "upload a photo or describe it" in signed_in
+    with client.session_transaction() as session:
+        session.clear()
+    page = " ".join(client.get("/").get_data(as_text=True).split())
+    for words in ("Upload a photo", "drop them on the chat, paste them", "Wikimedia Commons", "Smithsonian",
+                  "Europeana", "Your AI model", "Save my photos", "everything in your account"):
+        assert words in page, words
