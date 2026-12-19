@@ -684,6 +684,17 @@
     event.preventDefault();
     addPhotos(event.dataTransfer.files);
   });
+  // Pasted from the clipboard (Ctrl+V / Cmd+V anywhere on the page): one image per paste, or several at once.
+  document.addEventListener("paste", (event) => {
+    if (phaseNow !== "await_photos" || !event.clipboardData) return;
+    const images = [...event.clipboardData.items]
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (!images.length) return;
+    event.preventDefault();
+    addPhotos(images);
+  });
   photoSend.addEventListener("click", () => {
     if (!photos.length) return;
     const body = new FormData();
