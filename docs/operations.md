@@ -29,7 +29,7 @@ A request is reserved **before** it is sent. When the quota cannot be checked, n
 - A timeout is reported as `timeout`.
 - The chat stays usable: local tools, questions and notes still work.
 
-**Local-only mode:** a switch on the settings page. No catalog request is made.
+**Local-only mode:** no catalog request is made. Supported by the code (tests), no longer on the settings page.
 
 **More searches:** one search per turn; **One more search** is the customer's explicit choice for the next one.
 
