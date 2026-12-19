@@ -4,6 +4,7 @@ traces. None of these values is a real credential."""
 import io
 import json
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -129,8 +130,9 @@ def test_failure_records_keep_the_type_only():
 def test_the_gunicorn_access_format_has_no_query_string_or_referrer():
     fmt = redaction.GUNICORN_ACCESS_FORMAT
     assert "%(r)s" not in fmt and "%(q)s" not in fmt and "%(f)s" not in fmt and "%(U)s" in fmt
-    with open("Dockerfile", encoding="utf-8") as dockerfile:
-        assert fmt.replace('"', '\\"') in dockerfile.read()
+    dockerfile = Path(__file__).resolve().parent.parent / "Dockerfile"
+    if dockerfile.exists():  # not in the image (.dockerignore): checked in the repository's test runs
+        assert fmt.replace('"', '\\"') in dockerfile.read_text(encoding="utf-8")
 
 
 def test_traces_go_through_the_redacting_client(monkeypatch):
