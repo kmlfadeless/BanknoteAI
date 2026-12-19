@@ -245,3 +245,37 @@ def test_saved_photos_are_shown_to_their_owner_only_and_go_with_the_chat(chat, c
     assert client.get(f"/api/chat/{other}/photos/{photo_id}").status_code == 404  # only in its own chat
     chat.service.delete_chat("user-1", chat.id, keep_found=True)
     assert not chat.service.photos._photos  # deleted with the chat, even when its items stay in Found
+
+
+# --- Live, 19 Dec 2026 ("100 hryvnia, Ukraine, 1918") -----------------------------------------------------------
+def test_a_pick_number_the_model_guessed_is_a_hypothesis_never_the_customers_number(chat):
+    from app.agent import lookup
+    from app.agent.schemas import SearchCriteria
+
+    hryvnia = PhotoReading(shows_item=True, kind="banknote", side="obverse", country="Ukraine",
+                           denomination="100 hryvnia", currency="hryvnia", year_from=1918, pick="P-21",
+                           confidence="medium")
+    update = vision.criteria_update([[hryvnia]])
+    assert update.catalog_number is None and (update.place, update.year_from) == ("Ukraine", 1918)
+    hypothesis = vision.identification([hryvnia])
+    assert hypothesis.pick == "P-21"  # kept as our hypothesis
+    criteria = SearchCriteria(countries=["ua"], year_from=1918, year_to=1918)
+    plans = lookup.plan_searches("banknote", [hypothesis], criteria, lambda *args: ["ua"], [])
+    assert [(p.method, p.source) for p in plans][:2] == [(lookup.BY_COUNTRY, "hypothesis"),
+                                                         (lookup.BY_NUMBER, "hypothesis")]  # country and years first
+    assert (plans[0].codes, plans[0].year_from) == (["ua"], 1918)
+    guessed = FRONT.model_copy(update={"pick": "P-21"})  # the same through the chat (the demo catalog)
+    upload_step(chat, red=guessed)
+    chat.service.submit_photos("user-1", chat.id, [photo("red")])
+    assert not chat.state()["criteria"].get("catalog_number")
+    assert chat.state()["identifications"][0]["pick"] == "P-21"
+
+
+def test_picture_queries_name_the_unit_once():
+    from app.agent.pictures import queries
+    from app.agent.schemas import SearchCriteria
+
+    criteria = SearchCriteria(denomination="100 hryvnia", currency="hryvnia", place_text="Ukraine", year_from=1918)
+    found = queries("banknote", [], criteria)
+    assert found[0] == "100 hryvnia banknote" and all(q.lower().count("hryvnia") <= 1 for q in found)
+    assert vision.criteria_update([[FRONT]]).denomination == "20 dollars"

@@ -200,14 +200,18 @@ def _sides(group: list[PhotoReading]) -> list[SideDescription]:
 
 def criteria_update(found: list[list[PhotoReading]]) -> CriteriaUpdate:
     """What the photos show, as if the customer had said it. Two different items: only their countries (each item's
-    own details are in its hypothesis, never mixed into one description)."""
+    own details are in its hypothesis, never mixed into one description). Never a catalogue number: a Pick or KM
+    number is not printed on the item, so it is our model's guess, not the customer's number. It stays on the
+    hypothesis (`identification`), where the lookup tries it only after the country-and-years page; as the
+    customer's number it would be searched first and alone (live, 19 Dec 2026: a wrong "P-21" for 100 hryvnia
+    1918)."""
     if len(found) == 1:
         group = found[0]
         year_from, year_to = _first(group, "year_from"), _first(group, "year_to")
         return CriteriaUpdate(place=_first(group, "country"), denomination=_first(group, "denomination"),
                               currency=_first(group, "currency"), year_from=year_from,
                               year_to=year_to if year_to and year_from and year_to >= year_from else None,
-                              catalog_number=_first(group, "pick"), sides=_sides(group))
+                              sides=_sides(group))
     places = [_first(g, "country") for g in found]
     return CriteriaUpdate(place=" or ".join(dict.fromkeys(places)) if all(places) else None)
 
