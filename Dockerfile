@@ -8,8 +8,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY requirements.txt requirements-e5.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Optional e5 embeddings for the knowledge retriever (off by default; see docs/tools.md "Retrieval"). The model is
+# downloaded at build time into the image, because the container runs with a read-only root file system.
+ARG WITH_E5=0
+ENV HF_HOME=/opt/hf
+RUN if [ "$WITH_E5" = "1" ]; then \
+      pip install --no-cache-dir -r requirements-e5.txt && \
+      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('intfloat/multilingual-e5-small')"; \
+    fi
 
 COPY . .
 
@@ -21,4 +30,6 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
 
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--access-logfile", "-", "wsgi:app"]
+# One worker with threads: chats are kept in memory for now, so every request must reach the same process.
+# Access log without query strings or referrers (OAuth callbacks carry code and state): see docs/nginx-logging.md.
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "120", "--access-logfile", "-", "--access-logformat", "%(h)s %(t)s \"%(m)s %(U)s %(H)s\" %(s)s %(b)s %(M)sms", "wsgi:app"]

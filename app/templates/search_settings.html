@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Search settings · {{ app_name }}{% endblock %}
+{% block content %}
+<h1>Search settings</h1>
+<p class="updated">Changes apply from your next message.</p>
+
+<section class="settings-card">
+    <h2>AI model</h2>
+    <p><small>The model that reads your messages and writes the answers. Limits and data rules are the same for all.</small></p>
+    {% for choice in models.choices %}
+    <label class="setting">
+        <input type="radio" name="model" value="{{ choice.id }}" data-model {% if choice.id == models.chosen %}checked{% endif %}>
+        <span><strong>{{ choice.label }}</strong>{% if choice.id == models.default %} <span class="tag">default</span>{% endif %}</span>
+    </label>
+    {% endfor %}
+</section>
+
+{% if photos %}
+<section class="settings-card">
+    <h2>Photos</h2>
+    <label class="setting">
+        <input type="checkbox" data-store-photos {% if store_photos %}checked{% endif %}>
+        <span><strong>Save my photos</strong><br>
+        <small>Off: the photos you upload are used for the search only and then forgotten. On: they are also saved
+        with the chat (reduced to at most 1280 pixels, without location or camera data), shown only to you, and
+        deleted when you delete the chat. Applies to photos you upload from now on.</small></span>
+    </label>
+</section>
+{% endif %}
+<section class="settings-card">
+    <h2>Your account</h2>
+    <p><small><strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved
+    photos, your usage records and your settings. You stay signed in and can start again.<br>
+    <strong>Remove my account</strong> deletes all of that and your account (name and email), and signs you out.</small></p>
+    <div class="account-actions">
+        <button type="button" class="button danger" data-account="clear">Clear all data in the account</button>
+        <button type="button" class="button danger" data-account="remove">Remove my account</button>
+    </div>
+</section>
+<dialog id="account-dialog" aria-labelledby="account-title">
+    <form method="dialog">
+        <h2 id="account-title" style="margin-top:0"></h2>
+        <p id="account-text"></p>
+        <div class="dialog-actions">
+            <button type="submit" class="button" value="cancel" autofocus>Cancel</button>
+            <button type="submit" class="button danger" value="confirm" id="account-confirm"></button>
+        </div>
+    </form>
+</dialog>
+<p id="settings-status" class="source" role="status"></p>
+<p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
+<script src="{{ url_for('static', filename='settings.js') }}" data-model-url="{{ url_for('chat.save_model_choice') }}"
+        data-photos-url="{{ url_for('chat.save_photo_setting') }}"
+        data-clear-url="{{ url_for('chat.clear_account') }}" data-remove-url="{{ url_for('chat.remove_account') }}"></script>
+{% endblock %}

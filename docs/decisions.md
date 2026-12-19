@@ -1,0 +1,141 @@
+# Decision records
+
+**D1. The graph keeps control; the model chooses inside it.**
+LangGraph decides the phases (clarify, search, present, questions). Within the search step, the model picks tools
+dynamically through `bind_tools`. The server decides what may run: the registry permission check, the turn budget
+and one catalog lookup per turn.
+*Why:* catalog quota and data terms must hold whatever the model does.
+
+**D2. One automatic catalog search per turn.**
+More searches happen only by an explicit choice (**One more search**). Details and figures run on their own
+buttons and are reused.
+*Why:* the Numista quota is small (2000 a month). A double click or a retry must not spend it.
+
+**D3. Evidence, not the model's order, ranks results.**
+`app/domain/ranking.py` scores evidence codes: value, years, place, catalog number, description, theme. Results get
+an outcome (strong, tentative, ambiguous, weak, empty), and separate statuses for verification and theme. Country
+and years alone are never strong while the defining visual feature is unverified.
+*Why:* the order is explainable and testable. A number the customer typed is not evidence; the record must carry
+it.
+
+**D4. Our own reference data for RAG, in JSON.**
+Countries, aliases and issuer notes are validated JSON with sources, retrieved by hybrid local search.
+*Why:* it is safe to send to models (unlike catalog content), multilingual, and needs no vector database or GPU.
+
+**D5. Catalog content stays in memory.**
+See [operations.md](operations.md).
+*Why:* Numista's terms.
+
+**D6. Tools are switchable per user, and plugins come from one package.**
+*Why:* the course asks for a tool UI and plugins. Limiting plugins to `app.plugins.*` keeps loading safe.
+
+**D7. Photo recognition is prepared but off.**
+The interfaces and observation merging are ready. The analyzer is disabled.
+*Why:* there is no budget yet for vision calls, and the consent and storage rules must be decided first.
+
+**D8. Pictures load lazily.**
+The list is published first. Commons pictures follow when the page asks, once per list, and stale requests are
+refused.
+*Why:* the reply comes faster, and picture lookups never block or spend the turn's catalog budget.
+
+**D9. Models come from an allowlist with role defaults.**
+Customers choose from configured models only. Roles fall back when a capability is missing.
+*Why:* the course asks for model choice, but developer settings stay separate from the user experience.
+
+**D10. The test suite runs offline by default.**
+*Why:* no keys, no paid calls and no live catalog requests during development.
+
+**D11. The search objective is separate from the turn intent.**
+A persistent objective (mode, per-field statuses, themes, questions asked) is updated by deterministic rules
+(`app/services/dialogue.py`). The model proposes a mode and reads what a reply means; a small exact-phrase
+safeguard and a short-reply rule keep bare answers from changing the objective.
+*Why:* in a real chat, a bare "any" was taken as "show the whole currency". The list flooded Found and lost the
+customer's theme (the cow). Short answers belong to the question asked.
+
+**D12. Questions come from a policy, not a questionnaire.**
+One question per turn, chosen by information gain, never repeated, never about what the customer called unknown or
+"any". There is no mandatory period or denomination. The round limit is only a safety limit.
+*Why:* the fixed sequence asked for details the customer had already declined to give.
+
+**D13. Asking and stopping are legitimate search-step outcomes.**
+The search model can `ask_customer` or `finish_without_catalog`. A missing or failed decision is reported as such
+and searches only in documented safe cases.
+*Why:* "the model returned no tool call" is not a decision. Running option zero then spent requests on pages that
+could not answer the question.
+
+**D14. The presentation policy decides what is shown; nothing is dropped.**
+The comparator ranks every record. Unlinked records are "considered", not presented. Several records for one
+hypothesis are grouped under neutral labels. A thematic list is bounded and saves nothing until the customer
+saves an item.
+*Why:* two records once got the same identity, and a country page was presented as "matches".
+
+**D15. Diagnostics are allowlisted and redacted.**
+Developer exports list fields explicitly (nested diagnostics too) and use a pseudonym. Logs, tracebacks and traces
+pass one redaction module; key names are normalised (refreshToken, numista_api_key), counts stay. Redaction knows
+formats and field names: it cannot promise to find an arbitrary unknown secret in free text.
+*Why:* exports and traces are shared for debugging. They must not carry credentials or account identities.
+
+**D16. The LLM reads, local code decides.**
+One structured analysis per message reads the customer's words (place vs purchase place vs exclusion, periods, short
+answers, removed or excluded themes). Local code validates and applies it: countries, years, units, ranking,
+deduplication, quota, privacy, tool switches, loop prevention. The regex readers of short replies, place context and
+periods (about 230 lines) were removed.
+*Why:* each regex rule needed special cases and competed with the analyzer; the analyzer already had the fields.
+
+**D17. Candidate generation stays one bounded step before the search step.**
+`identify_item` makes one model call for hypotheses (plus our sourced reference notes); the search step chooses
+among plans built from them, or asks, or stops. Folding candidate generation into the search step would mix a free
+model answer into a tool loop and make the request budget harder to bound; a separate tool would add a call.
+*Why:* one call, an explicit input for the search step, and the fast paths (the customer's catalogue number, one
+plan for the customer's country) skip the search model entirely.
+
+**D18. Switches apply to direct calls too.**
+The customer's tool switches gate our knowledge wherever it is used: reference hypotheses and theme notes need
+`search_theme_knowledge`, issuer notes and the "which issuer?" question need `search_issuer_knowledge`, not only the
+search step's tool calls. Internal operations (the country finder, ranking, unit comparison) are not tools and cannot
+be switched off.
+
+**D19. Buttons first, then two semantic model stages.**
+Banknote / Coin and Modern / Historical / Unknown are buttons: no model call. A description typed instead of
+clicking an era is accepted. Then each message gets one structured extraction (criteria, intent, what answers the
+last question), and a search gets one hypothesis call. The hypothesis call sees both the structured facts and the
+customer's own typed words (button labels left out, at most 1500 characters, the latest last so a correction wins).
+Hypotheses are labelled as the model's (`source="model"`), never as customer facts. A missing or unknown country
+does not block them. Souvenir notes (zero euro) are an issuer of their own.
+*Why:* the structured criteria lose nuance, and the raw words alone lose the corrections the extraction resolved.
+
+**D20. Broad answers are a few ranked examples.**
+An overview shows 5 examples spread from the lowest to the highest value; a thematic answer shows at most 5. The
+rest stay in "Show the others" at no extra request. The scope text uses only counts we hold (what the catalog page
+listed); it says when one page is not the whole collection, and invites a narrower period, value or motif.
+*Why:* a long list hides the useful choice. Invented popularity or collection sizes would be false.
+
+**D21. One details preload for one confident match.**
+When a search ranks one item as a strong match and that item is only a summary, its full record is fetched once
+into the chat's short-term memory (the turn budget allows one details request), and the list is ranked again with
+it BEFORE anything is shown. Statuses, confidence and the outcome come from the full record; a record that
+contradicts the customer is never presented as verified. Other details are fetched only on "More details". A
+failure keeps the summary and its ranking.
+*Why:* the customer is likely to open that card; no other card is paid for in advance.
+
+**D22. Lean model calls, measured.**
+A first description (nothing listed, no open question, nothing known but the era button) gets a compact extraction:
+the last message only, a short prompt and a small schema (`FirstDescription`), without the dialogue intents,
+selection or comparison. Every later message gets the full analyzer, with a shorter prompt and earlier messages cut
+to 200 characters. The schemas are sent in a compact form (`compact_schema`: no defaults, titles or docstrings, no
+"anyOf null"); the answer is still validated by the full Pydantic model. Output: hypotheses at most 5, one short
+sentence each; currency naming one entry per face value (at most 12); hidden reasoning effort "low"
+("low" in `create_chat_model`). Live measurements showed most output tokens of the structured calls were reasoning.
+*Why:* the extraction averaged 3,577 input tokens, mostly a fixed prompt and schema; currency naming produced
+3,602 output tokens, mostly reasoning and a 30-entry list nobody saw.
+
+**D23. Relevance, not face value, orders discovery lists.**
+Identification and thematic lists are ranked by evidence (the model's order breaks ties). In a thematic list the
+hypothesis model's order (relevance, notability, variety) decides which of the shown items come first, before the
+cap of 5; items no hypothesis named come last. Only a currency overview presents its examples by ascending value.
+No popularity figures are used or invented.
+
+**D24. Eras are approximate search criteria.**
+"Modern" means issued in the last 25 years; "Historical" means first issued before that. The two meet without a
+gap (`app/agent/periods.py`). Years the customer gives always win over the era. An era narrows the search; it
+does not prove when an item circulated.

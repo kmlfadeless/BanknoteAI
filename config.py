@@ -4,11 +4,14 @@ from dotenv import load_dotenv
 
 # Loads .env when present (local / PyCharm). In Docker and production the
 # variables are already in the environment, and existing values are not overridden.
-load_dotenv()
+if os.environ.get("BANKNOTEAI_NO_DOTENV") != "1":  # the offline test harness never reads the .env
+    load_dotenv()
 
 
 class Config:
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-insecure-key")
+    # Flask's key for signing the session cookie (Flask reads it as SECRET_KEY). Required in production: without it
+    # the app does not start; in debug mode and tests a development key is used (app/__init__.py).
+    SECRET_KEY = os.environ.get("FLASK_SECRET_KEY", "")
     DEBUG = os.environ.get("FLASK_DEBUG", "0") == "1"
 
     # Session cookie: HTTPS-only outside local development
@@ -20,8 +23,44 @@ class Config:
     GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
 
+    # AI model through OpenRouter (OpenAI-compatible API). No key = chat disabled.
+    OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+    LLM_MODEL = os.environ.get("LLM_MODEL", "google/gemini-3.8-flash")
+    LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    # Models a customer may choose (app/services/models.py): "id|Label|tools,structured" separated by ";". The
+    # default model above is always allowed. Check the ids on openrouter.ai/models before deploying.
+    LLM_MODEL_CHOICES = os.environ.get("LLM_MODEL_CHOICES",
+                                       "anthropic/claude-haiku-5.5|Claude Haiku 5.5|tools,structured")
+
+    # Catalog: Numista API (free key from numista.com). No key = made-up demo items.
+    NUMISTA_API_KEY = os.environ.get("NUMISTA_API_KEY", "")
+    # The subscription's monthly requests, a reserve never used by the app, a per-customer daily limit, and the
+    # requests already used this month outside the counter ("2026-12:300"). Every attempt is counted (fail closed).
+    NUMISTA_MONTHLY_LIMIT = os.environ.get("NUMISTA_MONTHLY_LIMIT", "2000")
+    NUMISTA_SAFETY_RESERVE = os.environ.get("NUMISTA_SAFETY_RESERVE", "100")
+    NUMISTA_USER_DAILY_LIMIT = os.environ.get("NUMISTA_USER_DAILY_LIMIT", "40")
+    NUMISTA_USAGE_OFFSET = os.environ.get("NUMISTA_USAGE_OFFSET", "")
+    # AI model calls one customer may cause per UTC day (protects the OpenRouter key; one search is a few calls).
+    LLM_USER_DAILY_LIMIT = os.environ.get("LLM_USER_DAILY_LIMIT", "150")
+
+    # Museum pictures and records after Commons (app/integrations/open_sources.py). Each source
+    # is used only when its credentials are set; the "Pictures" switch in the search settings turns them all off.
+    SMITHSONIAN_API_KEY = os.environ.get("SMITHSONIAN_API_KEY", "")  # Smithsonian Open Access (api.data.gov key)
+    EUROPEANA_API_KEY = os.environ.get("EUROPEANA_API_KEY", "")
+
+    # Accounts that may download a chat's developer log (comma separated emails).
+    DEVELOPER_EMAILS = {e.strip().lower() for e in os.environ.get("DEVELOPER_EMAILS", "").split(",") if e.strip()}
+
+    # PostgreSQL: customers, chats, messages, Found list, graph checkpoints. Empty = everything in memory.
+    DATABASE_URL = os.environ.get("DATABASE_URL", "")
+
     # Shown on the legal pages (privacy policy, terms of service)
     APP_NAME = "BanknoteAI"
     OPERATOR_NAME = "Kostiantyn Lozhkin"
     CONTACT_EMAIL = "kostiantyn@lozhkin.dev"
-    LEGAL_UPDATED = "17 December 2026"
+    LEGAL_UPDATED = "19 December 2026"
+    PUBLIC_URL = "https://banknote.lozhkin.dev"
+
+    # Wikimedia Commons pictures (no key): its API etiquette asks for a User-Agent with the app's name and a
+    # contact (unnamed clients are throttled sooner). The operator's public contact, as on the legal pages.
+    COMMONS_USER_AGENT = f"{APP_NAME}/1.0 ({PUBLIC_URL}; {CONTACT_EMAIL})"

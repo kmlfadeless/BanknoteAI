@@ -1,0 +1,798 @@
+// Chat page: renders the history, deletes the chat, the buttons (banknote / coin, photo / description, modern / old / don't know) and
+// sends messages as JSON.
+// Assistant text supports **bold**, [links](https://...) and line breaks.
+(() => {
+  const script = document.currentScript;
+  const list = document.getElementById("messages");
+  const form = document.getElementById("composer");
+  const input = document.getElementById("text");
+  const kindPicker = document.getElementById("kind-picker");
+  const methodPicker = document.getElementById("method-picker");
+  const periodPicker = document.getElementById("period-picker");
+  const photoPanel = document.getElementById("photo-panel");
+  const photoFiles = document.getElementById("photo-files");
+  const photoPreviews = document.getElementById("photo-previews");
+  const photoProblem = document.getElementById("photo-problem");
+  const photoSend = document.getElementById("photo-send");
+  const photoDescribe = document.getElementById("photo-describe");
+  const placeholder = input.placeholder;
+
+  const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const render = (text) =>
+    escape(text)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/\n/g, "<br>");
+
+  function add(role, text, state = "") {
+    const div = document.createElement("div");
+    div.className = `msg msg-${role}` + (state ? ` msg-${state}` : "");
+    div.innerHTML = render(text);
+    list.appendChild(div);
+    return div;
+  }
+
+  // While a request runs: a spinning coin, the step the assistant is on right now (asked from the server about once
+  // a second: the graph's steps in plain words), the steps already done with a tick, the seconds so far, and a
+  // moving bar. Removed when the answer comes.
+  function working() {
+    const div = document.createElement("div");
+    div.className = "msg msg-assistant msg-working";
+    div.setAttribute("role", "status");
+    div.setAttribute("aria-live", "polite");
+    div.innerHTML =
+      '<div class="working-head"><span class="working-coin" aria-hidden="true"></span>' +
+      '<span class="working-now">Working on it</span><span class="working-time"></span></div>' +
+      '<ul class="working-done"></ul><div class="working-bar" aria-hidden="true"><span></span></div>';
+    list.appendChild(div);
+    const now = div.querySelector(".working-now");
+    const done = div.querySelector(".working-done");
+    const time = div.querySelector(".working-time");
+    const started = Date.now();
+    let shown = [];
+    let stopped = false;
+
+    function show(steps) {
+      if (!steps.length || steps.join("|") === shown.join("|")) return;
+      done.innerHTML = "";
+      steps.slice(0, -1).forEach((step) => {
+        const li = document.createElement("li");
+        li.textContent = step;
+        if (!shown.includes(step)) li.className = "fresh";
+        done.appendChild(li);
+      });
+      const current = steps[steps.length - 1];
+      if (now.textContent !== current) {
+        now.classList.remove("changed");
+        void now.offsetWidth; // restart the fade-in
+        now.textContent = current;
+        now.classList.add("changed");
+      }
+      shown = steps;
+      }
+
+    const tick = setInterval(() => {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      time.textContent = seconds >= 2 ? `${seconds} s` : "";
+    }, 500);
+    async function poll() {
+      if (stopped) return;
+      try {
+        const response = await fetch(script.dataset.progressUrl, { cache: "no-store" });
+        if (response.ok) {
+          const progress = await response.json();
+          if (!stopped && progress.running) show(progress.steps);
+        }
+      } catch (error) {
+        // the animation goes on without the step names
+      }
+      if (!stopped) setTimeout(poll, 800);
+    }
+    setTimeout(poll, 400);
+    return {
+      remove() {
+        stopped = true;
+        clearInterval(tick);
+        div.remove();
+      },
+    };
+  }
+
+  // A result list: every item with its pictures and short facts; its "More details" are asked from the server when
+  // opened (the full catalog data costs one request, the first time). The whole list is the answer (in Found);
+  // "This is mine" under an item narrows Found to it (not for a currency overview: the whole collection was asked).
+  // Only the latest list takes clicks; the text box stays open for questions and "not this one, it has ...".
+  const pickers = [];
+  function lockPickers() {
+    pickers.forEach((p) => {
+      p.querySelectorAll(".card-actions").forEach((a) => (a.hidden = true));
+      p.querySelectorAll("details.item-more:not([data-loaded])").forEach((d) => (d.hidden = true));
+      p.querySelectorAll(".figures-button").forEach((b) => b.remove()); // its numbers now mean the new list
+    });
+  }
+
+  function addPicker(picker, active) {
+    const div = document.createElement("div");
+    div.className = "msg msg-assistant msg-picker";
+    const intro = document.createElement("p");
+    intro.innerHTML = render(picker.intro);
+    const items = document.createElement("div");
+    items.className = "result-list";
+    const buttons = [];
+    picker.items.forEach((item) => {
+      const article = document.createElement("article");
+      article.className = "result-card";
+      article.dataset.number = item.number;
+      const pictures = document.createElement("span");
+      pictures.className = "result-pictures";
+      item.images.forEach((src, i) =>
+        pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (item.links || [])[i],
+                                     (item.fallbacks || [])[i], dropCredit(pictures))));
+      if (!item.images.length) {
+        const none = document.createElement("img");
+        none.src = script.dataset.noImage;
+        none.alt = "No image";
+        none.title = "No image";
+        none.className = "no-image";
+        pictures.appendChild(none);
+      }
+      const about = document.createElement("div");
+      about.className = "result-about";
+      const facts = [item.country, item.years, item.ids].filter(Boolean).join(" · ");
+      // The server's source line: "Source: Numista · N#…" for a catalog record, or our AI's unverified suggestion.
+      const link = item.url ? `[Numista · ${item.numista_id}](${item.url})` : `Numista · ${item.numista_id}`;
+      const source = item.source || `Source: ${link}`;
+      const saving = (picker.mine_label || "This is mine") !== "This is mine"; // a thematic list: "Save to Found"
+      about.innerHTML = `<span class="mine-badge" hidden>${saving ? "Saved" : "Yours"}</span>` +
+        render(`${item.number}. **${item.title}**`) +
+        (facts ? `<br>${escape(facts)}` : "") +
+        (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
+        (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
+        (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
+        `<br><span class="source">${render(source)}${museumLinks(item.museum)}</span>`;
+      if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
+      if (active && picker.mine_buttons) {
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        const mine = document.createElement("button");
+        mine.type = "button";
+        mine.className = "button confirm small";
+        mine.textContent = picker.mine_label || "This is mine";
+        mine.addEventListener("click", () =>
+          post(script.dataset.mineUrl, { number: item.number, revision: picker.revision },
+            saving ? `Save number ${item.number} to Found` : `Number ${item.number} is my ${kind}`, buttons,
+            () => markMine(div, [item.number], saving)));
+        actions.appendChild(mine);
+        buttons.push(mine);
+        about.appendChild(actions);
+      }
+      if (active && item.checkable && script.dataset.verifyUrl) { // one targeted catalog lookup, only on this click
+        let actions = about.querySelector(".card-actions");
+        if (!actions) {
+          actions = document.createElement("div");
+          actions.className = "card-actions";
+          about.appendChild(actions);
+        }
+        const check = document.createElement("button");
+        check.type = "button";
+        check.className = "button small";
+        check.textContent = "Check in catalog";
+        check.addEventListener("click", () =>
+          post(script.dataset.verifyUrl, { number: item.number, revision: picker.revision },
+            `Check number ${item.number} in the catalog`, buttons));
+        actions.appendChild(check);
+        buttons.push(check);
+      }
+      article.append(pictures, about);
+      items.appendChild(article);
+    });
+    const footer = document.createElement("p");
+    footer.innerHTML = render(picker.footer);
+    div.append(intro, items, footer);
+    if (active && picker.more_search) { // exactly one more catalog request, only on this click
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "button small";
+      more.textContent = "One more search";
+      more.addEventListener("click", () =>
+        post(script.dataset.moreUrl, { revision: picker.revision }, "One more search, please", buttons));
+      actions.appendChild(more);
+      buttons.push(more);
+      div.appendChild(actions);
+    }
+    list.appendChild(div);
+    pickers.push(div);
+    if (active) enrichPictures(div, picker.revision);
+    return div;
+  }
+
+  // Commons pictures arrive after the list is on screen. A newer list makes the answer stale: ignored.
+  async function enrichPictures(div, revision) {
+    if (!script.dataset.picturesUrl) return;
+    let data;
+    try {
+      data = await postJson(script.dataset.picturesUrl, { revision });
+    } catch {
+      return; // the list keeps the catalog's pictures
+    }
+    if (pickers[pickers.length - 1] !== div || data.revision !== revision) return;
+    Object.entries(data.items || {}).forEach(([number, item]) => {
+      const card = div.querySelector(`.result-card[data-number="${number}"]`);
+      if (!card) return;
+      const about = card.querySelector(".result-about");
+      const source = about.querySelector(".source");
+      if (item.museum && source && !source.querySelector(".museum-links")) {
+        source.insertAdjacentHTML("beforeend", museumLinks(item.museum));
+      }
+      if (!item.images) return;
+      const box = card.querySelector(".result-pictures");
+      const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].map((img) => img.src);
+      box.replaceChildren(...item.images.map((src, i) =>
+        picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box))));
+      if (item.credits && !about.querySelector(".picture-credit")) {
+        const source = about.querySelector(".source");
+        about.insertBefore(credits(item.credits), source);
+        about.insertBefore(document.createElement("br"), source);
+      }
+    });
+  }
+
+  // "One more search" under a reply without a list (nothing found): exactly one more catalog request.
+  function addMoreSearch(after) {
+    if (!after) return;
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "button small";
+    more.textContent = "One more search";
+    more.addEventListener("click", () => {
+      actions.remove();
+      post(script.dataset.moreUrl, {}, "One more search, please", [more]);
+    });
+    actions.appendChild(more);
+    after.appendChild(actions);
+  }
+
+  // What the reply cost: model calls, tokens, price (when known; "about" for an estimate), catalog requests.
+  function addUsage(after, usage) {
+    if (!after || !usage) return;
+    const parts = [];
+    if (usage.model_calls) parts.push(`${usage.model_calls} AI call${usage.model_calls > 1 ? "s" : ""}`);
+    const tokens = (usage.tokens_in || 0) + (usage.tokens_out || 0);
+    if (tokens) parts.push(`${tokens.toLocaleString("en")} tokens`);
+    if (usage.cost_usd != null) {
+      const about = usage.cost_source === "provider" && usage.cost_complete ? "" : "about ";
+      parts.push(`${about}$${usage.cost_usd.toFixed(4)}`);
+    } else if (usage.model_calls) {
+      parts.push("price unknown");
+    }
+    if (usage.catalog_requests) parts.push(`${usage.catalog_requests} catalog request${usage.catalog_requests > 1 ? "s" : ""}`);
+    if (!parts.length) return;
+    const line = document.createElement("small");
+    line.className = "usage-line";
+    line.textContent = parts.join(" · ");
+    after.appendChild(line);
+  }
+
+  // The item(s) marked as theirs: a badge on them, the others lose theirs.
+  function markMine(div, numbers, keep = false) { // keep: saving adds to the earlier saved items
+    const mine = [].concat(numbers).map(String);
+    div.querySelectorAll(".result-card").forEach((card) => {
+      const yours = mine.includes(card.dataset.number) || (keep && card.classList.contains("is-mine"));
+      card.classList.toggle("is-mine", yours);
+      card.querySelector(".mine-badge").hidden = !yours;
+    });
+  }
+
+  // The item's pages in museum collections (Smithsonian, Europeana), after its Numista link.
+  function museumLinks(list) {
+    if (!list || !list.length) return "";
+    const links = list.map((m) =>
+      `<a href="${escape(m.url)}" target="_blank" rel="noopener noreferrer">${escape(m.source)}</a>`);
+    return `<span class="museum-links"> · Museum record${list.length > 1 ? "s" : ""}: ${links.join(", ")}</span>`;
+  }
+
+  // Open-licence pictures: their source, authors and licences, linked to the file pages (the licences ask for it).
+  function credits(list) {
+    const line = document.createElement("small");
+    line.className = "picture-credit";
+    const named = list.map((c) => {
+      const who = [c.author, c.licence].filter(Boolean).join(", ");
+      const source = escape(c.source || "Wikimedia Commons");
+      return `<a href="${escape(c.page)}" target="_blank" rel="noopener noreferrer">${source}</a>` +
+        (who ? ` (${escape(who)})` : "");
+    });
+    line.innerHTML = `Picture${list.length > 1 ? "s" : ""}: ${named.join("; ")}`;
+    return line;
+  }
+
+  // A picture that fails to load: the other verified source if there is one (a Commons file that does not load
+  // gives way to the catalog's picture, and its credit line goes with it), else the "No image" placeholder.
+  function picture(src, alt, page, fallback = null, onFallback = null) {
+    const link = document.createElement("a");
+    link.href = page || src;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const img = document.createElement("img");
+    const placeholder = () => {
+      img.onerror = null;
+      img.src = script.dataset.noImage;
+      img.alt = img.title = "No image";
+      img.className = "no-image";
+      link.removeAttribute("href");
+    };
+    img.onerror = () => {
+      if (!fallback) return placeholder();
+      img.onerror = placeholder;
+      img.src = fallback;
+      link.href = fallback;
+      if (onFallback) onFallback();
+    };
+    img.src = src;
+    img.alt = alt;
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    link.appendChild(img);
+    return link;
+  }
+
+  const dropCredit = (box) => () => box.closest("article")?.querySelector(".picture-credit")?.remove();
+
+  function row(list, label, value) {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    if (value instanceof Node) dd.appendChild(value);
+    else dd.textContent = value;
+    list.append(dt, dd);
+    return dd;
+  }
+
+  async function postJson(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(answer.error || response.statusText || "server error");
+    return answer;
+  }
+
+  // "More details" (folded): asked from the server the first time it is opened. The printing figures only on a
+  // further click (one more catalog request).
+  function moreDetails(number, known = null, revision = undefined) {
+    const details = document.createElement("details");
+    details.className = "item-more";
+    const summary = document.createElement("summary");
+    summary.textContent = "More details";
+    const body = document.createElement("div");
+    details.append(summary, body);
+    if (known) {
+      details.dataset.loaded = "";
+      fillDetails(body, known, number, revision);
+      return details;
+    }
+    details.addEventListener("toggle", async () => {
+      if (!details.open || details.dataset.loading !== undefined || details.dataset.loaded !== undefined) return;
+      details.dataset.loading = "";
+      body.innerHTML = '<p class="details-loading"><span class="working-coin" aria-hidden="true"></span>' +
+        "Getting the catalog details…</p>";
+      try {
+        fillDetails(body, await postJson(script.dataset.detailsUrl, { number, revision }), number, revision);
+        details.dataset.loaded = "";
+      } catch (error) {
+        body.innerHTML = "";
+        const failed = document.createElement("p");
+        failed.className = "item-note";
+        failed.textContent = `Could not get the details: ${error.message}. Close and open again to retry.`;
+        body.appendChild(failed);
+      } finally {
+        delete details.dataset.loading;
+      }
+    });
+    return details;
+  }
+
+  function fillDetails(body, data, number, revision = undefined) {
+    body.innerHTML = "";
+    const rows = document.createElement("dl");
+    rows.className = "item-rows";
+    (data.more || []).forEach(([label, value]) => row(rows, label, value));
+    if (data.figures === "") row(rows, data.figures_label, "not known");
+    else if (data.figures) row(rows, data.figures_label, data.figures);
+    else if (data.figures === null) {
+      const ask = document.createElement("button");
+      ask.type = "button";
+      ask.className = "link-button figures-button";
+      ask.textContent = "Show printing figures";
+      const cell = row(rows, data.figures_label, ask);
+      ask.addEventListener("click", async () => {
+        ask.disabled = true;
+        ask.textContent = "Asking the catalog…";
+        try {
+          cell.textContent = (await postJson(script.dataset.figuresUrl, { number, revision })).figures;
+        } catch (error) {
+          ask.disabled = false;
+          ask.textContent = "Show printing figures";
+          cell.appendChild(document.createTextNode(` (${error.message})`));
+        }
+      });
+    }
+    if (rows.children.length) body.appendChild(rows);
+    if (data.about) {
+      const about = document.createElement("p");
+      about.textContent = data.about;
+      body.appendChild(about);
+    }
+    if (data.check) {  // the full record checked again against what was described (our own words)
+      const check = document.createElement("p");
+      check.className = "item-note";
+      check.textContent = data.check;
+      body.appendChild(check);
+    }
+    if (data.expired) {
+      const note = document.createElement("p");
+      note.className = "item-note";
+      note.textContent = "The catalog details are only kept for an hour; see the Numista link for them.";
+      body.appendChild(note);
+    }
+  }
+
+  // Cards of chats from before the list showed every item's details: shown as they were, without buttons.
+  function addCards(view) {
+    const div = document.createElement("div");
+    div.className = "msg msg-assistant msg-picker";
+    const several = view.cards.length > 1;
+    view.cards.forEach((card) => {
+      const article = document.createElement("article");
+      article.className = "item-card";
+      const title = document.createElement("h3");
+      title.textContent = (several ? `${card.number}. ` : "") + card.title;
+      article.appendChild(title);
+      if (card.images.length) {
+        const pictures = document.createElement("div");
+        pictures.className = "item-pictures";
+        card.images.forEach((src, i) =>
+          pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (card.links || [])[i],
+                                       (card.fallbacks || [])[i], dropCredit(pictures))));
+        article.appendChild(pictures);
+        if (card.credits) article.appendChild(credits(card.credits));
+      }
+      if (card.rows.length) {
+        const rows = document.createElement("dl");
+        rows.className = "item-rows";
+        card.rows.forEach(([label, value]) => row(rows, label, value));
+        article.appendChild(rows);
+      }
+      if (card.more && card.more.length) article.appendChild(moreDetails(card.number, { more: card.more }));
+      if (card.about) {
+        const about = document.createElement("p");
+        about.textContent = card.about;
+        article.appendChild(about);
+      }
+      const source = document.createElement("p");
+      source.className = "source";
+      source.innerHTML = render(card.url ? `Source: [Numista · ${card.numista_id}](${card.url})`
+                                        : `Source: Numista · ${card.numista_id}`) + museumLinks(card.museum);
+      article.appendChild(source);
+      div.appendChild(article);
+    });
+    const footer = document.createElement("p");
+    footer.innerHTML = render(view.footer);
+    div.appendChild(footer);
+    list.appendChild(div);
+    return div;
+  }
+
+  function addMessage(m, active = false) {
+    if (m.picker) return addPicker(m.picker, active);
+    if (m.card) return addCards(m.card);
+    const div = add(m.role, m.text);
+    if (m.photos?.length) div.appendChild(savedPhotos(m.photos));
+    return div;
+  }
+
+  // The customer's saved photos ("Save my photos" on): their thumbnails under what was read from them.
+  function savedPhotos(urls) {
+    const box = document.createElement("div");
+    box.className = "msg-photos";
+    urls.forEach((url, index) => {
+      const link = document.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = `Photo ${index + 1}`;
+      img.loading = "lazy";
+      link.appendChild(img);
+      box.appendChild(link);
+    });
+    return box;
+  }
+
+  // The latest list takes clicks while the chat is still about it.
+  const isActive = (m, phase) => Boolean(m.picker) && (phase === "results" || phase === "selected");
+
+  // The chat's name in the list: it changes with the first description.
+  function showTitle(title) {
+    const link = document.querySelector(".chat-list li[data-current] a");
+    if (!title || !link || link.title === title) return;
+    link.title = title;
+    link.firstChild.textContent = `${title} `;
+  }
+
+  // Kind: only its buttons. Period: its buttons, and the text box for typing the years instead. Before the first
+  // description: By photo / By description, and the text box. The upload step: the photo panel; the text box
+  // takes no text then.
+  let phaseNow = null;
+  let photoOffered = false;
+  function showPhase(phase) {
+    phaseNow = phase;
+    if (phase !== "results" && phase !== "selected") lockPickers();
+    kindPicker.hidden = phase !== "choose_kind";
+    methodPicker.hidden = phase !== "choose_method" && !(phase === "describe" && photoOffered);
+    periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
+    photoPanel.hidden = phase !== "await_photos";
+    const awaiting = phase === "await_photos";
+    input.disabled = awaiting;
+    form.querySelector("button").disabled = awaiting;
+    input.placeholder = awaiting ? "Waiting for your photos: drop them on the chat or choose the files" : placeholder;
+    const picker = phase === "choose_kind" ? kindPicker : phase === "choose_method" ? methodPicker : null;
+    form.hidden = picker !== null;
+    if (!picker && !awaiting) input.focus({ preventScroll: true });
+  }
+
+  // Following the conversation. While the customer waits, the page stays at the bottom: the waiting steps grow,
+  // the answer replaces them (unless the customer scrolls up to read). An answer taller than the window is shown
+  // from its start; a short one at the bottom.
+  let waiting = false;
+  let following = true;
+  const page = document.documentElement;
+  const nearBottom = () => window.innerHeight + window.scrollY >= page.scrollHeight - 80;
+  const toBottom = () => window.scrollTo({ top: page.scrollHeight, behavior: "instant" });
+  window.addEventListener("scroll", () => { if (waiting) following = nearBottom(); }, { passive: true });
+  new ResizeObserver(() => { if (waiting && following) toBottom(); }).observe(list);
+
+  function showReply(first) {
+    if (!first) return toBottom();
+    const top = first.getBoundingClientRect().top + window.scrollY;
+    if (page.scrollHeight - top > window.innerHeight) {
+      first.scrollIntoView({ block: "start", behavior: "instant" }); // below the fixed header (scroll-padding-top)
+    } else {
+      toBottom();
+    }
+  }
+
+  // The buttons of the question just answered go away at once (also when the answer was typed); the reply decides
+  // what comes next. One request at a time.
+  async function post(url, body, userText, controls, done = null, extra = null) {
+    if (waiting) return;
+    waiting = true;
+    following = true;
+    [kindPicker, methodPicker, periodPicker, photoPanel].forEach((p) => (p.hidden = true));
+    const sent = add("user", userText);
+    if (extra) sent.appendChild(extra);
+    const pending = working();
+    toBottom();
+    controls.forEach((c) => (c.disabled = true));
+    let first = null;
+    try {
+      const upload = body instanceof FormData; // photos: multipart, the browser sets the boundary
+      const response = await fetch(url, {
+        method: "POST",
+        headers: upload ? {} : { "Content-Type": "application/json" },
+        body: upload ? body : JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => ({}));
+      waiting = false;
+      pending.remove();
+      if (!response.ok) throw new Error(data.error || response.statusText || "server error");
+      if (data.user_text) { // what the photos were read as (as saved in the chat), above their thumbnails
+        sent.innerHTML = render(data.user_text);
+        if (extra) sent.appendChild(extra);
+      }
+      photoOffered = Boolean(data.photo_offered);
+      if (data.messages.some((m) => m.picker)) lockPickers();
+      kind = data.kind || kind;
+      const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
+      if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
+      if (data.usage) addUsage(added[added.length - 1], data.usage.message);
+      first = following ? added[0] : null;
+      if (done) done();
+      if (pickers.length) markMine(pickers[pickers.length - 1], data.mine || []);
+      foundCount = data.found_count ?? foundCount;
+      showTitle(data.chat_title);
+      showPhase(data.phase);
+      if (first) showReply(first);
+    } catch (error) {
+      waiting = false;
+      pending.remove();
+      if (extra) sent.remove(); // the photos stay selected for another try
+      showPhase(phaseNow); // the buttons come back: the question is still open
+      add("assistant", `Something went wrong: ${error.message}`, "error");
+      if (following) toBottom();
+    } finally {
+      waiting = false;
+      controls.forEach((c) => (c.disabled = false));
+    }
+  }
+
+  const view = JSON.parse(document.getElementById("view").textContent);
+  let foundCount = view.found_count || 0;
+  let kind = view.kind || "item";
+  const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
+  view.messages.forEach((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
+  if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);
+  photoOffered = Boolean(view.photo_offered);
+  showPhase(view.phase);
+  toBottom(); // an open chat starts at its latest message
+
+  const kindButtons = [...kindPicker.querySelectorAll("button")];
+  kindButtons.forEach((button) =>
+    button.addEventListener("click", () =>
+      post(script.dataset.kindUrl, { kind: button.dataset.kind }, button.querySelector("span").textContent, kindButtons),
+    ),
+  );
+  // By photo: the upload step (from the server). By description before the first description: just the text box.
+  const methodButtons = [...methodPicker.querySelectorAll("button")];
+  methodButtons.forEach((button) =>
+    button.addEventListener("click", () => {
+      if (button.dataset.method === "description" && phaseNow === "describe") {
+        methodPicker.hidden = true;
+        input.focus();
+        return;
+      }
+      post(script.dataset.methodUrl, { method: button.dataset.method }, button.querySelector("span").textContent,
+           methodButtons);
+    }),
+  );
+
+  // The upload step: one or two photos, chosen or dropped anywhere on the page; previews with a remove button.
+  // Checked here for a quick answer, and again on the server. Never sent anywhere but our server.
+  const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+  const PHOTO_BYTES = 8 * 1024 * 1024;
+  let photos = [];
+  function showPhotos(problem = "") {
+    photoPreviews.replaceChildren(...photos.map((file, index) => {
+      const figure = document.createElement("figure");
+      figure.className = "photo-preview";
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(file);
+      img.alt = `Photo ${index + 1}`;
+      img.onload = () => URL.revokeObjectURL(img.src);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Remove photo ${index + 1}`);
+      remove.addEventListener("click", () => { photos.splice(index, 1); showPhotos(); });
+      const caption = document.createElement("figcaption");
+      caption.textContent = `Photo ${index + 1}`;
+      figure.append(img, remove, caption);
+      return figure;
+    }));
+    photoProblem.textContent = problem;
+    photoProblem.hidden = !problem;
+    photoSend.disabled = photos.length === 0;
+  }
+  function addPhotos(files) {
+    let problem = "";
+    for (const file of files) {
+      if (!PHOTO_TYPES.includes(file.type)) problem = "Please choose JPEG, PNG or WebP photos.";
+      else if (file.size > PHOTO_BYTES) problem = "Each photo may be at most 8 MB.";
+      else if (photos.length >= 2) problem = "At most two photos: remove one first.";
+      else photos.push(file);
+    }
+    showPhotos(problem);
+  }
+  photoFiles.addEventListener("change", () => { addPhotos(photoFiles.files); photoFiles.value = ""; });
+  const draggingFiles = (event) => phaseNow === "await_photos" && [...event.dataTransfer.types].includes("Files");
+  document.addEventListener("dragover", (event) => {
+    if (!draggingFiles(event)) return;
+    event.preventDefault();
+    document.body.classList.add("photo-dragging");
+  });
+  document.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) document.body.classList.remove("photo-dragging");
+  });
+  document.addEventListener("drop", (event) => {
+    document.body.classList.remove("photo-dragging");
+    if (!draggingFiles(event)) return;
+    event.preventDefault();
+    addPhotos(event.dataTransfer.files);
+  });
+  // Pasted from the clipboard (Ctrl+V / Cmd+V anywhere on the page): one image per paste, or several at once.
+  document.addEventListener("paste", (event) => {
+    if (phaseNow !== "await_photos" || !event.clipboardData) return;
+    const images = [...event.clipboardData.items]
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (!images.length) return;
+    event.preventDefault();
+    addPhotos(images);
+  });
+  photoSend.addEventListener("click", () => {
+    if (!photos.length) return;
+    const body = new FormData();
+    photos.forEach((file) => body.append("photos", file));
+    const thumbs = document.createElement("div");
+    thumbs.className = "msg-photos";
+    photos.forEach((file, index) => {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(file); // this page only: the photos are not stored
+      img.alt = `Photo ${index + 1}`;
+      thumbs.appendChild(img);
+    });
+    const text = photos.length === 1 ? "1 photo" : `${photos.length} photos`;
+    post(script.dataset.photoUrl, body, text, [photoSend, photoDescribe], () => { photos = []; showPhotos(); },
+         thumbs);
+  });
+  photoDescribe.addEventListener("click", () =>
+    post(script.dataset.methodUrl, { method: "description" }, "By description", [photoSend, photoDescribe]));
+
+  const periodButtons = [...periodPicker.querySelectorAll("button")];
+  periodButtons.forEach((button) =>
+    button.addEventListener("click", () =>
+      post(script.dataset.periodUrl, { period: button.dataset.period }, button.textContent.trim(), periodButtons),
+    ),
+  );
+
+  // Delete (the button above the chat, or the cross in the chat list): always confirmed in the dialog, which also
+  // asks whether to keep the chat's items in Found (only when it has any).
+  const dialog = document.getElementById("delete-dialog");
+  let deleting = null;
+  function confirmDelete(item) {
+    const current = item.hasAttribute("data-current");
+    const count = current ? foundCount : Number(item.dataset.found || 0);
+    deleting = { item, current, url: item.dataset.deleteUrl };
+    document.getElementById("delete-name").textContent = item.querySelector("a").title;
+    document.getElementById("delete-found").hidden = count === 0;
+    document.getElementById("delete-count").textContent = count === 1 ? "1 item" : `${count} items`;
+    document.getElementById("delete-keep").hidden = count === 0;
+    document.getElementById("delete-all").textContent = count ? "Delete chat and Found items" : "Delete chat";
+    dialog.returnValue = "cancel";
+    dialog.showModal();
+  }
+  const currentItem = document.querySelector(".chat-list li[data-current]");
+  document.getElementById("delete-chat").addEventListener("click", () => confirmDelete(currentItem));
+  document.querySelectorAll(".chat-delete").forEach((button) =>
+    button.addEventListener("click", () => confirmDelete(button.closest("li"))),
+  );
+  dialog.addEventListener("close", async () => {
+    if (!deleting || (dialog.returnValue !== "all" && dialog.returnValue !== "keep")) return;
+    const { item, current, url } = deleting;
+    deleting = null;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keep_found: dialog.returnValue === "keep" }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || response.statusText);
+      if (current) window.location.assign(data.redirect);
+      else item.remove();
+    } catch (error) {
+      add("assistant", `Could not delete the chat: ${error.message}`, "error");
+    }
+  });
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    post(script.dataset.url, { text }, text, [form.querySelector("button")]);
+  });
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+})();

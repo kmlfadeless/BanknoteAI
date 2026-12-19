@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100" role="img" aria-label="Banknote">
+  <rect x="4" y="14" width="152" height="76" rx="6" fill="#d8efe0" stroke="#2f7d4f" stroke-width="3"/>
+  <rect x="12" y="22" width="136" height="60" rx="3" fill="none" stroke="#2f7d4f" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <ellipse cx="62" cy="52" rx="18" ry="22" fill="#a9d8b8" stroke="#2f7d4f" stroke-width="2"/>
+  <circle cx="62" cy="46" r="7" fill="#2f7d4f"/>
+  <path d="M49 66 q13 -14 26 0" fill="#2f7d4f"/>
+  <text x="128" y="44" font-family="Georgia, serif" font-size="20" font-weight="bold" fill="#2f7d4f" text-anchor="middle">20</text>
+  <rect x="104" y="56" width="40" height="4" rx="2" fill="#2f7d4f"/>
+  <rect x="110" y="64" width="28" height="4" rx="2" fill="#2f7d4f"/>
+  <text x="24" y="40" font-family="Georgia, serif" font-size="11" font-weight="bold" fill="#2f7d4f" text-anchor="middle">20</text>
+</svg>

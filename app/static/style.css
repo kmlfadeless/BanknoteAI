@@ -1,0 +1,346 @@
+/* BanknoteAI: "collector's classic". Warm paper, banknote green, gold; serif headings; catalog-entry cards.
+   No web fonts (nothing is loaded from other servers): system serif and sans-serif stacks. */
+
+:root {
+    --paper: #f6f1e5;
+    --paper-deep: #ede4d0;
+    --card: #fffdf8;
+    --ink: #1f2a24;
+    --muted: #5d6a61;
+    --line: #dccfb2;
+    --line-soft: #e8dfca;
+    --green: #1d4a37;
+    --green-mid: #2c6650;
+    --green-soft: #e3eee6;
+    --gold: #b08a35;
+    --gold-light: #e7d6a6;
+    --gold-pale: #f6eed6;
+    --danger: #9f2f27;
+    --danger-soft: #fbe9e6;
+    --radius: 10px;
+    --shadow: 0 1px 2px rgba(60, 45, 15, .06), 0 4px 14px rgba(60, 45, 15, .06);
+    --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* --- Page ------------------------------------------------------------------------------------------------------- */
+* { box-sizing: border-box; }
+html { background: var(--paper); }
+body { margin: 0; font-family: var(--sans); line-height: 1.6; color: var(--ink); background: var(--paper);
+       min-height: 100vh; display: flex; flex-direction: column; }
+[hidden] { display: none !important; }
+a { color: var(--green-mid); }
+a:hover { color: var(--green); }
+h1, h2, h3 { font-family: var(--serif); color: var(--green); line-height: 1.2; font-weight: 600; }
+h1 { font-size: 2rem; margin: .5rem 0 1rem; letter-spacing: .01em; }
+h2 { margin-top: 2rem; font-size: 1.3rem; }
+.page { width: 100%; max-width: 48rem; margin: 0 auto; padding: 0 1.25rem; }
+body.wide .page { max-width: 74rem; }
+main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
+.updated, .source { color: var(--muted); font-size: .88rem; }
+.flash { padding: .75rem 1rem; background: var(--gold-pale); border: 1px solid var(--gold-light);
+         border-left: 4px solid var(--gold); border-radius: 6px; }
+
+/* --- Header: a green band with a guilloche (security print) pattern ------------------------------------------- */
+.site-header { color: #f3ecd8; border-bottom: 3px solid var(--gold);
+               background-color: var(--green);
+               background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='28'%3E%3Cg fill='none' stroke='%23d8bf7a' stroke-opacity='.22' stroke-width='1'%3E%3Cpath d='M0 14 Q15 0 30 14 T60 14 T90 14 T120 14'/%3E%3Cpath d='M0 14 Q15 28 30 14 T60 14 T90 14 T120 14'/%3E%3Cpath d='M0 7 Q15 -7 30 7 T60 7 T90 7 T120 7'/%3E%3Cpath d='M0 21 Q15 35 30 21 T60 21 T90 21 T120 21'/%3E%3C/g%3E%3C/svg%3E"); }
+/* The header is as wide as the chat page on every page: in the 48rem text column the menu and the account did
+   not fit on one line. It still wraps on small screens. */
+.site-header .page { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+                     padding-top: .8rem; padding-bottom: .8rem; flex-wrap: wrap; max-width: 74rem; }
+.brand { display: flex; align-items: center; gap: .6rem; color: #f8f0d8; text-decoration: none;
+         font-family: var(--serif); font-size: 1.35rem; font-weight: 600; letter-spacing: .02em; }
+.brand:hover { color: #fff; }
+.brand img { width: 2.1rem; height: 2.1rem; flex: none; }
+.site-nav { display: flex; gap: .25rem; margin-left: 1.25rem; }
+.site-nav a { color: #eadfbf; text-decoration: none; padding: .3rem .75rem; border-radius: 999px; font-size: .95rem; }
+.site-nav a:hover, .site-nav a[aria-current=page] { background: rgba(255, 255, 255, .12); color: #fff; }
+.header-left { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
+.user { display: flex; align-items: center; gap: .6rem; font-size: .88rem; color: #e4dabd; margin: 0; }
+.user img { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--gold-light); }
+.user button { font: inherit; background: none; border: 1px solid rgba(231, 214, 166, .5); color: #f3ecd8;
+               border-radius: 999px; padding: .2rem .75rem; cursor: pointer; }
+.user button:hover { background: rgba(255, 255, 255, .1); }
+
+/* --- Footer ----------------------------------------------------------------------------------------------------- */
+.site-footer { border-top: 1px solid var(--line); background: var(--paper-deep); font-size: .88rem; color: var(--muted); }
+.site-footer .page { display: flex; gap: 1.25rem; padding-top: 1rem; padding-bottom: 1rem; flex-wrap: wrap; }
+.site-footer .author { margin-left: auto; }
+.site-footer a { color: inherit; }
+
+/* --- Buttons ---------------------------------------------------------------------------------------------------- */
+.button, button.button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+                         padding: .5rem 1.1rem; border: 1px solid var(--green); border-radius: 8px;
+                         background: var(--green); color: #fbf6e8; font: inherit; font-weight: 500;
+                         text-decoration: none; cursor: pointer; transition: background .15s, border-color .15s; }
+.button:hover { background: var(--green-mid); color: #fff; }
+.button:disabled { opacity: .45; cursor: default; }
+.button.secondary { background: transparent; color: var(--green); border-color: var(--line); }
+.button.secondary:hover { background: var(--green-soft); }
+.button.danger { background: transparent; color: var(--danger); border-color: #e3c1bb; }
+.button.danger:hover { background: var(--danger-soft); }
+.button.confirm { background: #23794a; border-color: #1b6a3f; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .12); }
+.button.confirm:hover { background: #1b6a3f; }
+.link-button { font: inherit; font-size: .85rem; background: none; border: 0; padding: 0; color: var(--danger);
+               cursor: pointer; text-decoration: underline; }
+
+/* --- Start page ------------------------------------------------------------------------------------------------- */
+.hero { text-align: center; padding: 2.5rem 1.5rem 2rem; margin: 1rem 0 2rem; background: var(--card);
+        border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); position: relative; }
+.hero::before { content: ""; position: absolute; inset: 8px; border: 1px solid var(--gold-light);
+                border-radius: 9px; pointer-events: none; }
+.hero h1 { font-size: 2.3rem; margin-top: 0; }
+.hero p { color: var(--muted); max-width: 32rem; margin: 0 auto 1.5rem; font-size: 1.05rem; }
+.hero .actions { display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
+.hero .emblem { width: 4rem; height: 4rem; margin-bottom: .5rem; }
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1rem; }
+.steps + .steps { margin-top: 1rem; }
+.step { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; }
+.step strong { font-family: var(--serif); color: var(--green); font-size: 1.05rem; display: block; }
+.step span { color: var(--muted); font-size: .92rem; }
+
+/* --- Chat layout and list of chats ------------------------------------------------------------------------------ */
+.chat-layout { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 2rem; align-items: start; }
+.chat-list { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; background: var(--card);
+             border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; box-shadow: var(--shadow); }
+.chat-list .button { display: flex; width: 100%; }
+.chat-list ul { list-style: none; margin: .75rem 0 0; padding: 0; }
+.chat-list li { position: relative; }
+.chat-list li a { display: block; padding: .45rem 1.9rem .45rem .65rem; border-radius: 7px; color: var(--ink);
+                  text-decoration: none; font-size: .9rem; overflow: hidden; text-overflow: ellipsis;
+                  white-space: nowrap; border-left: 3px solid transparent; }
+.chat-list li a:hover { background: var(--paper); }
+.chat-list li a[aria-current=page] { background: var(--gold-pale); border-left-color: var(--gold); font-weight: 600; }
+.chat-list time { display: block; font-size: .74rem; color: var(--muted); font-weight: 400; }
+.chat-delete { position: absolute; top: .4rem; right: .3rem; width: 1.5rem; height: 1.5rem; padding: 0; border: 0;
+               border-radius: 4px; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1;
+               cursor: pointer; opacity: 0; }
+.chat-list li:hover .chat-delete, .chat-delete:focus-visible, .chat-list li[data-current] .chat-delete { opacity: 1; }
+.chat-delete:hover { background: var(--danger-soft); color: var(--danger); }
+@media (hover: none) { .chat-delete { opacity: 1; } }
+.chat-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
+             border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+.chat-head h1 { margin: 0; font-size: 1.6rem; }
+.chat-actions { display: flex; gap: .5rem; }
+.chat-actions .button { padding: .35rem .85rem; font-size: .9rem; }
+@media (max-width: 52rem) {
+    .chat-layout { grid-template-columns: 1fr; gap: 1rem; }
+    .chat-list { position: static; max-height: 13rem; }
+}
+
+/* --- Messages --------------------------------------------------------------------------------------------------- */
+.messages { display: flex; flex-direction: column; gap: .8rem; margin: 1.25rem 0; }
+.msg { padding: .65rem .95rem; border-radius: 12px; max-width: 85%; box-shadow: 0 1px 2px rgba(60, 45, 15, .05); }
+.msg-user { align-self: flex-end; background: var(--green); color: #f8f2e2; border-bottom-right-radius: 4px; }
+.msg-user a { color: var(--gold-light); }
+.msg-assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--line);
+                 border-left: 3px solid var(--gold); border-bottom-left-radius: 4px; }
+.msg-pending { color: var(--muted); }
+.msg-error { background: var(--danger-soft); border-color: #e3c1bb; border-left-color: var(--danger); }
+.msg-picker { max-width: 100%; width: 100%; }
+.msg-picker > p { margin: .25rem 0; }
+
+/* --- Buttons in the chat: kind / method tiles, period choices ------------------------------------------------- */
+.kind-picker { display: flex; gap: 1rem; justify-content: center; margin: 1.25rem 0; flex-wrap: wrap; }
+.kind { display: flex; flex-direction: column; align-items: center; gap: .5rem; width: 11.5rem; padding: 1.1rem 1rem;
+        font: inherit; font-family: var(--serif); font-size: 1.05rem; font-weight: 600; color: var(--green);
+        background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: pointer;
+        box-shadow: var(--shadow); transition: transform .15s, border-color .15s; }
+.kind:hover, .kind:focus-visible { border-color: var(--gold); transform: translateY(-2px); }
+.kind:disabled { opacity: .5; cursor: wait; transform: none; }
+.kind small { font-family: var(--sans); font-weight: 400; font-size: .8rem; color: var(--muted); }
+.kind img { width: 8rem; height: 5rem; }
+.choice-picker { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 1rem; }
+.choice { padding: .5rem 1.1rem; border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+          color: var(--green); cursor: pointer; font: inherit; font-weight: 500; }
+.choice:hover { border-color: var(--gold); background: var(--gold-pale); }
+.choice small { color: var(--muted); font-weight: 400; }
+
+/* --- Upload step (identification by photo) --------------------------------------------------------------------- */
+.photo-panel { margin: .5rem 0 1rem; padding: 1rem; background: var(--card); border: 1px solid var(--line);
+               border-radius: 12px; box-shadow: var(--shadow); }
+.photo-drop { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: 1.4rem 1rem;
+              border: 2px dashed var(--line); border-radius: 10px; text-align: center; cursor: pointer;
+              color: var(--green); transition: border-color .15s, background .15s; }
+.photo-drop:hover, .photo-drop:focus-within, .photo-drop.is-over, body.photo-dragging .photo-drop {
+    border-color: var(--gold); background: var(--gold-pale); }
+.photo-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.photo-drop small, .photo-notice { color: var(--muted); font-size: .85rem; }
+.photo-previews { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: .75rem; }
+.photo-previews:empty { display: none; }
+.photo-preview { position: relative; margin: 0; }
+.photo-preview img { display: block; width: 9rem; height: 6rem; object-fit: cover; border-radius: 8px;
+                     border: 1px solid var(--line); }
+.photo-preview figcaption { font-size: .8rem; color: var(--muted); text-align: center; }
+.photo-preview button { position: absolute; top: .25rem; right: .25rem; width: 1.6rem; height: 1.6rem;
+                        border: 0; border-radius: 50%; background: rgba(0, 0, 0, .6); color: #fff; cursor: pointer; }
+.photo-problem { color: var(--danger); margin: .5rem 0 0; }
+.photo-notice { margin: .75rem 0 .5rem; }
+.photo-actions { display: flex; gap: .5rem; }
+.msg-photos { display: flex; gap: .4rem; margin-top: .4rem; }
+.msg-photos img { width: 5rem; height: 3.4rem; object-fit: cover; border-radius: 6px; }
+.composer textarea:disabled { background: var(--paper); color: var(--muted); cursor: not-allowed; }
+
+.account-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+/* --- My photos ------------------------------------------------------------------------------------------------- */
+.my-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 1rem; padding: 0;
+             list-style: none; }
+.my-photos li { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+                padding: .5rem; box-shadow: var(--shadow); }
+.my-photos img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 6px; }
+.my-photos p { margin: .4rem 0 0; font-size: .85rem; }
+.my-photos .remove-x { position: absolute; top: .9rem; right: .9rem; }
+
+/* --- Composer --------------------------------------------------------------------------------------------------- */
+.composer { display: flex; gap: .5rem; position: sticky; bottom: 0; padding: .75rem 0 1rem;
+            background: linear-gradient(to bottom, rgba(246, 241, 229, 0), var(--paper) 30%); }
+.composer textarea { flex: 1; font: inherit; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 10px;
+                     background: var(--card); color: var(--ink); resize: vertical; min-height: 2.9rem; }
+.composer textarea:focus { outline: 2px solid var(--gold-light); border-color: var(--gold); }
+
+/* --- Result list (tick and Choose) ------------------------------------------------------------------------------ */
+.result-list { display: grid; gap: .5rem; margin: .6rem 0; }
+.result-card { display: flex; align-items: flex-start; gap: .85rem; padding: .6rem .85rem; background: var(--paper);
+               border: 1px solid var(--line-soft); border-radius: 9px;
+               transition: border-color .15s, background .15s; }
+.result-card:hover { border-color: var(--gold); }
+.result-card.is-mine { border-color: var(--green-mid); background: var(--green-soft); }
+.result-about { flex: 1; min-width: 0; }
+.result-about .item-more { margin: .35rem 0 0; }
+.result-about .card-actions { margin-top: .4rem; }
+.button.small { padding: .3rem .8rem; font-size: .86rem; }
+.result-status { color: var(--muted, #666); }
+.mine-badge { float: right; margin-left: .5rem; padding: .05rem .5rem; border-radius: 999px; font-size: .75rem;
+              font-weight: 600; color: #fff; background: #23794a; }
+.details-loading { display: flex; align-items: center; gap: .5rem; color: var(--muted); font-size: .9rem; margin: 0; }
+.details-loading .working-coin { width: 1rem; height: 1rem; }
+.result-card strong { font-family: var(--serif); color: var(--green); font-size: 1.02rem; }
+.result-pictures { display: flex; gap: .3rem; flex: none; }
+.result-pictures img { height: 4rem; width: auto; max-width: 7rem; object-fit: contain; border-radius: 4px;
+                       background: var(--card); border: 1px solid var(--line-soft); }
+
+/* --- Item card (catalog entry) ---------------------------------------------------------------------------------- */
+.item-card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius);
+             padding: 1rem 1.15rem; margin: .5rem 0; position: relative; }
+.item-card::before { content: ""; position: absolute; inset: 5px; border: 1px solid var(--line-soft);
+                     border-radius: 7px; pointer-events: none; }
+.item-card h3 { margin: 0 0 .65rem; font-size: 1.25rem; }
+.item-pictures { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: .85rem; }
+.item-pictures img { height: 9.5rem; width: auto; max-width: 100%; object-fit: contain; border-radius: 6px;
+                     border: 1px solid var(--line); background: var(--card); box-shadow: var(--shadow); }
+.item-rows { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1.1rem; margin: 0 0 .6rem; }
+.item-rows dt { color: var(--muted); font-size: .85rem; text-transform: uppercase; letter-spacing: .04em;
+                padding-top: .1rem; }
+.item-rows dd { margin: 0; }
+.item-note { color: #8a5a00; font-size: .9rem; }
+.card-actions { display: flex; gap: .5rem; margin-top: .6rem; position: relative; }
+@media (max-width: 36rem) { .item-rows { grid-template-columns: 1fr; } .item-rows dd { margin-bottom: .35rem; } }
+
+/* --- Found ------------------------------------------------------------------------------------------------------ */
+.found { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: 1rem; }
+.found > li { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+              padding: 1rem 1.15rem; box-shadow: var(--shadow); }
+.found-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; padding-bottom: .5rem;
+              border-bottom: 1px solid var(--line-soft); margin-bottom: .5rem; }
+.found-head a { font-family: var(--serif); font-weight: 600; font-size: 1.08rem; }
+.found ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .6rem; }
+.found ul li { position: relative; padding: 0 2.2rem 0 .8rem; border-left: 2px solid var(--gold-light); }
+.remove-x { position: absolute; top: 0; right: 0; width: 1.7rem; height: 1.7rem; padding: 0; border: 1px solid transparent;
+            border-radius: 50%; background: none; color: var(--muted); font-size: 1.2rem; line-height: 1; cursor: pointer; }
+.remove-x:hover, .remove-x:focus-visible { color: var(--danger); background: var(--danger-soft); border-color: #e3c1bb; }
+.found-head .link-button { margin-left: auto; }
+.found ul strong { font-family: var(--serif); color: var(--green); }
+.tag { font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; color: var(--gold); font-weight: 700;
+       background: var(--gold-pale); border: 1px solid var(--gold-light); border-radius: 999px; padding: .05rem .55rem; }
+
+/* --- Dialog ----------------------------------------------------------------------------------------------------- */
+dialog { border: 1px solid var(--line); border-radius: 12px; padding: 1.4rem; max-width: 28rem; background: var(--card);
+         color: var(--ink); box-shadow: 0 12px 40px rgba(40, 30, 10, .25); }
+dialog::backdrop { background: rgba(29, 74, 55, .35); }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; margin-top: 1rem; }
+
+/* --- Legal pages ------------------------------------------------------------------------------------------------ */
+.legal { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem 1.75rem 1.5rem;
+         box-shadow: var(--shadow); }
+
+/* --- Pictures from Wikimedia Commons: credits; Found thumbnails or "No image" ------------------------------------ */
+.picture-credit { display: inline-block; color: var(--muted); font-size: .78rem; margin-top: .15rem; }
+.picture-credit a { color: inherit; }
+.item-card .picture-credit { display: block; margin: -.4rem 0 .7rem; position: relative; }
+.found ul li { display: flex; gap: .9rem; align-items: flex-start; }
+.found-pictures { display: flex; gap: .35rem; flex: none; }
+.found-pictures img { height: 4.5rem; width: auto; max-width: 8rem; object-fit: contain; border-radius: 4px;
+                      border: 1px solid var(--line-soft); background: var(--card); }
+.no-image { width: 7rem; height: 4.5rem; display: block; }
+.found-text { min-width: 0; }
+@media (max-width: 36rem) { .found ul li { flex-direction: column; } }
+.result-pictures .no-image { width: 5.5rem; height: 3.5rem; }
+
+/* --- "More details" on the item card (folded) ------------------------------------------------------------------- */
+.item-more { margin: .2rem 0 .6rem; position: relative; }
+.item-more summary { cursor: pointer; color: var(--green-mid); font-weight: 500; padding: .2rem 0; width: max-content; }
+.item-more summary:hover { color: var(--green); }
+.item-more[open] summary { margin-bottom: .45rem; }
+.item-more .item-rows { padding: .6rem .75rem; background: var(--card); border: 1px solid var(--line-soft); border-radius: 7px; }
+.figures-button { color: var(--green-mid); }
+
+/* --- Waiting for the assistant: spinning coin, current step, steps done, moving bar ------------------------------ */
+.msg-working { min-width: 17rem; padding: .7rem 1rem .8rem; border-left-color: var(--green-mid);
+               animation: working-in .25s ease-out; }
+.working-head { display: flex; align-items: center; gap: .65rem; }
+.working-coin { width: 1.55rem; height: 1.55rem; flex: none; border-radius: 50%;
+                background: radial-gradient(circle at 35% 30%, #f6e3a1, #d4ad4b 55%, #a5791f);
+                box-shadow: inset 0 0 0 2px #b9902f, inset 0 0 0 4px #f1d98c, 0 1px 3px rgba(0, 0, 0, .2);
+                animation: coin-flip 1.6s ease-in-out infinite; }
+.working-now { font-weight: 500; color: var(--green); }
+.working-now::after { content: ""; display: inline-block; width: 1.2em; text-align: left;
+                      animation: working-dots 1.4s steps(4, end) infinite; }
+.working-now.changed { animation: step-in .35s ease-out; }
+.working-time { margin-left: auto; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.working-done { list-style: none; margin: .45rem 0 0 2.2rem; padding: 0; font-size: .86rem; color: var(--muted); }
+.working-done:empty { display: none; }
+.working-done li::before { content: "✓"; color: #23794a; font-weight: 700; margin-right: .45rem; }
+.working-done li.fresh { animation: step-in .35s ease-out; }
+.working-bar { position: relative; height: 3px; margin-top: .65rem; border-radius: 3px; overflow: hidden;
+               background: var(--line-soft); }
+.working-bar span { position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 3px;
+                    background: linear-gradient(90deg, transparent, var(--gold), var(--green-mid), transparent);
+                    animation: working-slide 1.5s ease-in-out infinite; }
+@keyframes coin-flip { 0% { transform: rotateY(0); } 50% { transform: rotateY(180deg) scale(.92); }
+                       100% { transform: rotateY(360deg); } }
+@keyframes working-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@keyframes working-slide { 0% { left: -35%; } 100% { left: 100%; } }
+@keyframes step-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes working-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+    .working-coin, .working-bar span, .working-now::after, .msg-working, .working-now.changed,
+    .working-done li.fresh { animation: none; }
+    .working-now::after { content: "…"; }
+}
+
+/* --- Fixed header: the top menu stays while the page scrolls; in the chat also its title bar and the chat list --- */
+:root { --header-h: 4.1rem; } /* the header's real height is set by base.js */
+html { scroll-padding-top: calc(var(--header-h) + 3.5rem); }
+.site-header { position: sticky; top: 0; z-index: 20; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
+.chat-list { top: calc(var(--header-h) + 1rem); max-height: calc(100vh - var(--header-h) - 2rem); }
+.chat-head { position: sticky; top: var(--header-h); z-index: 10; background: var(--paper);
+             padding-top: .6rem; margin-top: -.6rem; }
+@media (max-width: 36rem) { /* small screens: the menu wraps; only it stays, to keep room for the chat */
+    .chat-head { position: static; }
+    html { scroll-padding-top: calc(var(--header-h) + .5rem); }
+}
+
+/* Search settings */
+.settings-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .9rem 1.1rem; margin: 1rem 0; }
+.settings-card h2 { margin: 0 0 .5rem; font-size: 1.05rem; }
+.setting { display: flex; gap: .7rem; align-items: flex-start; padding: .45rem 0; cursor: pointer; }
+.setting input { margin-top: .3rem; }
+.setting small { color: var(--muted); }
+.setting.is-off strong { color: var(--muted); }
+.setting-note { color: #9a5b13 !important; }
+
+.usage-line { display: block; margin-top: .35rem; color: var(--muted); font-size: .75rem; }
+details.settings-card summary { cursor: pointer; }

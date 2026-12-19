@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Chat · {{ app_name }}{% endblock %}
+{% block body_class %}wide{% endblock %}
+{% block content %}
+<div class="chat-layout">
+<nav class="chat-list" aria-label="Your chats">
+    <a class="button" href="{{ url_for('chat.new_chat') }}">New chat</a>
+    <ul>
+    {% for chat in chats %}
+        <li data-delete-url="{{ url_for('chat.delete_chat', chat_id=chat.id) }}" data-found="{{ chat.found_count }}"
+            {% if chat.id == chat_id %}data-current{% endif %}>
+            <a href="{{ url_for('chat.show_chat', chat_id=chat.id) }}" title="{{ chat.title }}"
+               {% if chat.id == chat_id %}aria-current="page"{% endif %}>{{ chat.title }}
+            <time datetime="{{ chat.updated_at.isoformat() }}">{{ chat.updated_at.strftime('%d %b %Y, %H:%M') }} UTC</time></a>
+            <button type="button" class="chat-delete" aria-label="Delete chat: {{ chat.title }}" title="Delete chat">×</button>
+        </li>
+    {% endfor %}
+    </ul>
+</nav>
+<section>
+<div class="chat-head">
+    <h1>Find a banknote or coin</h1>
+    <div class="chat-actions">
+        {% if developer %}<a class="button secondary" href="{{ url_for('chat.chat_log', chat_id=chat_id) }}"
+           title="Developer log of this chat (our own data only)">Load logs</a>{% endif %}
+        <button type="button" id="delete-chat" class="button danger">Delete chat</button>
+    </div>
+</div>
+<div id="messages" class="messages" aria-live="polite"></div>
+<div id="kind-picker" class="kind-picker" hidden>
+    <button type="button" class="kind" data-kind="banknote">
+        <img src="{{ url_for('static', filename='img/banknote.svg') }}" alt="">
+        <span>Banknote</span>
+    </button>
+    <button type="button" class="kind" data-kind="coin">
+        <img src="{{ url_for('static', filename='img/coin.svg') }}" alt="">
+        <span>Coin</span>
+    </button>
+</div>
+<div id="method-picker" class="kind-picker" hidden>
+    {% if photos %}<button type="button" class="kind" data-method="photo">
+        <img src="{{ url_for('static', filename='img/photo.svg') }}" alt="">
+        <span>By photo</span>
+        <small>One or two photos</small>
+    </button>{% endif %}
+    <button type="button" class="kind" data-method="description">
+        <img src="{{ url_for('static', filename='img/description.svg') }}" alt="">
+        <span>By description</span>
+        <small>Type it below</small>
+    </button>
+</div>
+<div id="photo-panel" class="photo-panel" hidden>
+    <label id="photo-drop" class="photo-drop">
+        <input type="file" id="photo-files" accept="image/jpeg,image/png,image/webp" multiple>
+        <strong>Drop one or two photos here</strong>
+        <span>or click to choose the files, or paste them (Ctrl+V)</span>
+        <small>The front and the back of one item work best. JPEG, PNG or WebP, up to 8 MB each.</small>
+    </label>
+    <div id="photo-previews" class="photo-previews"></div>
+    <p id="photo-problem" class="photo-problem" role="alert" hidden></p>
+    <p class="photo-notice">{% if store_photos %}Your photos are analyzed by our AI provider and saved with this chat
+        (only you see them; <a href="{{ url_for('chat.search_settings') }}">Search settings</a>).{% else %}Your photos
+        are analyzed by our AI provider and are not stored.{% endif %}</p>
+    <div class="photo-actions">
+        <button type="button" id="photo-send" class="button confirm" disabled>Search</button>
+        <button type="button" id="photo-describe" class="button secondary">Describe instead</button>
+    </div>
+</div>
+<div id="period-picker" class="choice-picker" hidden>
+    <button type="button" class="choice" data-period="modern">Modern <small>(still issued)</small></button>
+    <button type="button" class="choice" data-period="historical">Historical</button>
+    <button type="button" class="choice" data-period="unknown">Unknown</button>
+</div>
+<form id="composer" class="composer">
+    <textarea id="text" rows="2" maxlength="2000" placeholder="Describe the banknote or coin…" required></textarea>
+    <button type="submit" class="button">Send</button>
+</form>
+</section>
+</div>
+<dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form method="dialog">
+        <h2 id="delete-title" style="margin-top:0">Delete this chat?</h2>
+        <p id="delete-name" class="source"></p>
+        <p>Its messages are deleted for good. <span id="delete-found" hidden>It has <strong id="delete-count"></strong> in your
+        Found list.</span></p>
+        <div class="dialog-actions">
+            <button type="submit" class="button" value="cancel" autofocus>Cancel</button>
+            <button type="submit" class="button danger" value="all" id="delete-all">Delete chat</button>
+            <button type="submit" class="button danger" value="keep" id="delete-keep" hidden>Delete chat, keep in Found</button>
+        </div>
+    </form>
+</dialog>
+<script id="view" type="application/json">{{ view | tojson }}</script>
+<script src="{{ url_for('static', filename='chat.js') }}"
+        data-url="{{ url_for('chat.send_message', chat_id=chat_id) }}"
+        data-kind-url="{{ url_for('chat.choose_kind', chat_id=chat_id) }}"
+        data-method-url="{{ url_for('chat.choose_method', chat_id=chat_id) }}"
+        data-photo-url="{{ url_for('chat.submit_photo', chat_id=chat_id) }}"
+        data-period-url="{{ url_for('chat.choose_period', chat_id=chat_id) }}"
+        data-mine-url="{{ url_for('chat.mark_mine', chat_id=chat_id) }}"
+        data-more-url="{{ url_for('chat.more_search', chat_id=chat_id) }}"
+        data-verify-url="{{ url_for('chat.verify_candidate', chat_id=chat_id) }}"
+        data-pictures-url="{{ url_for('chat.enrich_pictures', chat_id=chat_id) }}"
+        data-details-url="{{ url_for('chat.item_details', chat_id=chat_id) }}"
+        data-no-image="{{ url_for('static', filename='img/no-image.svg') }}"
+        data-figures-url="{{ url_for('chat.printing_figures', chat_id=chat_id) }}"
+        data-progress-url="{{ url_for('chat.progress', chat_id=chat_id) }}"></script>
+{% endblock %}
