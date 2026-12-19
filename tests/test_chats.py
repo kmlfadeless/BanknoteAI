@@ -288,3 +288,55 @@ def test_an_unexpected_failure_still_answers_json_the_page_can_show(chat, client
     assert response.status_code == 500 and response.is_json
     assert "try again" in response.json["error"] and "UsageRecorder" not in response.json["error"]
     assert "UsageRecorder" in caplog.text  # the cause is in the server log
+
+
+# --- The account: Clear all data, Remove my account -----------------------------------------------------------------
+def account_with_data(chat):
+    from tests.test_photos import BACK, FRONT, FakeAnalyzer, photo
+
+    chat.service.set_store_photos("user-1", True)
+    chat.service.remember_user("user-1", "Ann", "ann@example.org")
+    describe(chat)
+    chat.service.mark_mine("user-1", chat.id, 1)
+    photo_chat = chat.service.new_chat("user-1")
+    chat.service.image_analyzer = FakeAnalyzer(red=FRONT, blue=BACK)
+    chat.service.choose_kind("user-1", photo_chat, "banknote")
+    chat.service.choose_period("user-1", photo_chat, "unknown")
+    chat.service.choose_method("user-1", photo_chat, "photo")
+    chat.service.submit_photos("user-1", photo_chat, [photo("red")])
+    assert chat.service.found("user-1") and chat.service.my_photos("user-1") and chat.service.stores_photos("user-1")
+    return photo_chat
+
+
+def test_clearing_all_data_needs_a_confirmation_and_keeps_the_account(chat, client):
+    photo_chat = account_with_data(chat)
+    chat.service.remember_user("user-2", "Bob", "bob@example.org")
+    assert client.post("/api/account/clear").status_code == 400  # no confirmation: nothing happens
+    assert client.post("/api/account/clear", json={"confirm": "remove"}).status_code == 400
+    assert chat.service.found("user-1")
+    answer = client.post("/api/account/clear", json={"confirm": "clear"})
+    assert answer.status_code == 200 and answer.get_json()["redirect"] == "/settings/search"
+    assert chat.service.chats("user-1") == [] and chat.service.found("user-1") == []
+    assert chat.service.my_photos("user-1") == [] and not chat.service.stores_photos("user-1")
+    assert not chat.service.owns("user-1", photo_chat) and chat.chats.users.get("user-1") is not None
+    assert chat.chats.users.get("user-2")  # nobody else's data
+    with client.session_transaction() as session:
+        assert session.get("user")  # still signed in
+
+
+def test_removing_the_account_deletes_it_and_signs_out(chat, client):
+    account_with_data(chat)
+    assert client.post("/api/account/remove", json={"confirm": "clear"}).status_code == 400
+    answer = client.post("/api/account/remove", json={"confirm": "remove"})
+    assert answer.status_code == 200 and answer.get_json()["redirect"] == "/"
+    assert "user-1" not in chat.chats.users and chat.service.chats("user-1") == []
+    assert chat.service.my_photos("user-1") == [] and chat.service.found("user-1") == []
+    with client.session_transaction() as session:
+        assert "user" not in session
+    page = client.get("/settings/search")
+    assert page.status_code == 302  # signed out
+
+
+def test_the_settings_page_offers_both_account_actions(chat, client):
+    page = client.get("/settings/search").get_data(as_text=True)
+    assert "Clear all data in the account" in page and "Remove my account" in page and 'id="account-dialog"' in page

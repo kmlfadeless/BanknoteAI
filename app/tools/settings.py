@@ -39,6 +39,10 @@ class InMemoryToolSettings:
         with self._lock:
             self._data.setdefault(user_id, {}).update(choices)
 
+    def forget(self, user_id: str) -> None:
+        with self._lock:
+            self._data.pop(user_id, None)
+
 
 class PostgresToolSettings:
     """Table user_tool_settings (app/db.py): our own data (the customer's switches)."""
@@ -51,6 +55,10 @@ class PostgresToolSettings:
             rows = conn.execute("SELECT tool, enabled FROM user_tool_settings WHERE user_id = %s",
                                 (user_id,)).fetchall()
         return {r["tool"]: r["enabled"] for r in rows}
+
+    def forget(self, user_id: str) -> None:
+        with self._pool.connection() as conn:
+            conn.execute("DELETE FROM user_tool_settings WHERE user_id = %s", (user_id,))
 
     def save(self, user_id: str, choices: dict[str, bool]) -> None:
         with self._pool.connection() as conn, conn.transaction():

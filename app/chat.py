@@ -302,6 +302,39 @@ def search_settings():
                            store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id))
 
 
+def _confirmed(word: str) -> bool:
+    """The account actions need {"confirm": "<word>"} as JSON: sent by the page after its dialog, never by a plain
+    form (a cross-site form cannot send JSON without the browser asking first)."""
+    return request.is_json and (request.get_json(silent=True) or {}).get("confirm") == word
+
+
+@bp.route("/api/account/clear", methods=["POST"])
+@login_required
+def clear_account():
+    """Clear all data in the account (confirmed in the page's dialog). The account stays."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not _confirmed("clear"):
+        return jsonify(error="Please confirm."), 400
+    service.clear_account(session["user"]["id"])
+    return jsonify(redirect=url_for("chat.search_settings"))
+
+
+@bp.route("/api/account/remove", methods=["POST"])
+@login_required
+def remove_account():
+    """Remove the account and all its data (confirmed in the page's dialog), then sign out."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not _confirmed("remove"):
+        return jsonify(error="Please confirm."), 400
+    service.remove_account(session["user"]["id"])
+    session.clear()
+    return jsonify(redirect=url_for("main.index"))
+
+
 @bp.route("/api/settings/photos", methods=["POST"])
 @login_required
 def save_photo_setting():

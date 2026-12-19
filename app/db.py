@@ -218,6 +218,11 @@ class PostgresChatStore:
         return {r["id"]: {"title": r["title"], "item_kind": r["item_kind"], "deleted": r["deleted_at"] is not None}
                 for r in rows}
 
+    def forget_user(self, user_id: str) -> None:
+        """The account row (name, email); everything that refers to it goes with it (ON DELETE CASCADE)."""
+        with self._pool.connection() as conn:
+            conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
+
     def delete(self, chat_id: str, keep_stub: bool) -> None:
         with self._pool.connection() as conn, conn.transaction():
             if keep_stub:

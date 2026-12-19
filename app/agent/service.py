@@ -119,14 +119,33 @@ class ChatService:
         with self._chat_locks[chat_id]:
             if not self.owns(user_id, chat_id):
                 raise ChatStateError("This chat does not exist.")
-            keep = keep_found and self.found_count(chat_id) > 0
-            self._store.delete_chat(chat_id, keep)
-            self._chats.delete(chat_id, keep_stub=keep)
-            self._graph.checkpointer.delete_thread(chat_id)
-            self._memory.forget(chat_id)
-            self.usage.forget(chat_id)
-            self.photos.delete_chat(chat_id)  # also when its items stay in Found
+            self._erase_chat(chat_id, keep_found and self.found_count(chat_id) > 0)
         self._chat_locks.pop(chat_id, None)
+
+    def _erase_chat(self, chat_id: str, keep: bool = False) -> None:
+        self._store.delete_chat(chat_id, keep)
+        self._chats.delete(chat_id, keep_stub=keep)
+        self._graph.checkpointer.delete_thread(chat_id)
+        self._memory.forget(chat_id)
+        self.usage.forget(chat_id)
+        self.photos.delete_chat(chat_id)  # also when its items stay in Found
+
+    def clear_account(self, user_id: str) -> None:
+        """"Clear all data in the account": every chat (also deleted ones kept for Found), the Found list, the
+        saved photos, the usage records and the settings (back to the defaults). The account stays. The daily
+        catalog request counter stays: it is a limit, not the customer's data."""
+        for chat_id in list(self._chats.titles(user_id)):
+            with self._chat_locks[chat_id]:
+                self._erase_chat(chat_id)
+            self._chat_locks.pop(chat_id, None)
+        self.preferences.forget(user_id)
+        if self.tool_settings is not None:
+            self.tool_settings.store.forget(user_id)
+
+    def remove_account(self, user_id: str) -> None:
+        """"Remove my account": all of the above, then the account itself (name and email)."""
+        self.clear_account(user_id)
+        self._chats.forget_user(user_id)
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
                           item_id: str | None = None) -> None:
