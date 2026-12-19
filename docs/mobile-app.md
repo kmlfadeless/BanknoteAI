@@ -1,0 +1,35 @@
+# The Android app
+
+The app (Kivy, repository `BanknoteAI-mobile`) uses this website's `/api/` calls. This page describes what the
+website does for it.
+
+## Sign-in
+
+Google allows its sign-in only in the phone's browser, never in an app's own web view. The app therefore signs
+in the standard way for native apps (RFC 8252 with PKCE; `app/services/app_tokens.py`, `app/auth.py`):
+
+1. The app makes a random *verifier* and opens `/app/login?challenge=<SHA-256 of it, base64url>` in the browser.
+2. The customer signs in with Google as on the website. The page after Google links to
+   `banknoteai://signed-in?code=<one-time code>`, which opens the app. The code is valid for 2 minutes and the sign-in
+   must finish within 10 minutes of step 1.
+3. The app sends `{"code", "verifier"}` to `POST /api/app/token` and gets `{"token", "user": {"name", "email"}}`.
+   Only the app that started the sign-in knows the verifier, so a code seen by anyone else is useless.
+4. Every later call sends `Authorization: Bearer <token>`.
+
+| Call | What it does |
+|---|---|
+| `GET /app/login?challenge=…` | starts the sign-in in the browser |
+| `POST /api/app/token` | code and verifier → app token |
+| `GET /api/app/me` | who the token signs in as (the app checks a saved token) |
+| `POST /api/app/logout` | revokes this token |
+
+Rules:
+
+- A token works only for `/api/` paths. A request with an `Authorization` header never uses the website's cookie,
+  and an invalid or missing token gets `401` with `{"error": …}`.
+- Only a SHA-256 hash of each token is stored (table `app_tokens`, or memory without a database). A token stays valid
+  for 90 days after its last use.
+- "Remove my account" revokes all of the customer's tokens. "Clear all data" keeps them, because the account stays.
+- The one-time codes are kept in memory: the app runs as one process. A restart during a sign-in only means signing in
+  again.
+- The code and the token never appear in logs: the access log has no query strings, and no headers are logged.

@@ -140,6 +140,18 @@ CREATE TABLE IF NOT EXISTS user_tool_settings (
     updated_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, tool)
 );
+
+-- Sign-ins of the Android app (app/services/app_tokens.py): a hash of each token, never the token itself.
+CREATE TABLE IF NOT EXISTS app_tokens (
+    token_hash    text PRIMARY KEY,               -- SHA-256 of the token
+    user_id       text NOT NULL,                  -- Google account id (deleted by "Remove my account")
+    name          text,
+    email         text,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    last_used_at  timestamptz NOT NULL DEFAULT now(),
+    expires_at    timestamptz NOT NULL            -- 90 days after the last use
+);
+CREATE INDEX IF NOT EXISTS app_tokens_by_user ON app_tokens (user_id);
 """
 
 
