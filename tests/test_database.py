@@ -248,3 +248,20 @@ def test_saved_photos_on_postgres_belong_to_their_chat_and_owner(pool):
     assert [p["id"] for p in photos.of_user("user-1")] == ["ph_two"] and photos.ids_of_chat(chat_id) == {"ph_two"}
     assert not photos.delete("user-2", "ph_two") and photos.delete("user-1", "ph_two")
     assert photos.of_user("user-1") == []
+
+
+def test_removing_an_account_on_postgres_leaves_nothing_of_it(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    service.remember_user("gone-user", "Gone", "gone@example.org")
+    chat_id = service.new_chat("gone-user")
+    service.choose_kind("gone-user", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=LIST)
+    service.send("gone-user", chat_id, "Demo Republic dollars")
+    service.preferences.set("gone-user", "store_photos", "1")
+    service.remove_account("gone-user")
+    with pool.connection() as conn:
+        for table in ("users WHERE id", "chats WHERE user_id", "search_results WHERE user_id",
+                      "user_preferences WHERE user_id", "chat_usage WHERE user_id"):
+            assert conn.execute(f"SELECT count(*) AS n FROM {table} = %s", ("gone-user",)).fetchone()["n"] == 0
+    assert service.chats("user-1") is not None  # the others' data is untouched

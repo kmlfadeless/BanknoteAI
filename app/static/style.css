@@ -178,6 +178,8 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .msg-photos img { width: 5rem; height: 3.4rem; object-fit: cover; border-radius: 6px; }
 .composer textarea:disabled { background: var(--paper); color: var(--muted); cursor: not-allowed; }
 
+.account-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+
 /* --- My photos ------------------------------------------------------------------------------------------------- */
 .my-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 1rem; padding: 0;
              list-style: none; }

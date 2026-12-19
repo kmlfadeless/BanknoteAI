@@ -107,6 +107,15 @@ class Preferences:
                                (user_id, key)).fetchone()
         return row["value"] if row else None
 
+    def forget(self, user_id: str) -> None:
+        if self._pool is None:
+            with self._lock:
+                for key in [k for k in self._memory if k[0] == user_id]:
+                    del self._memory[key]
+            return
+        with self._pool.connection() as conn:
+            conn.execute("DELETE FROM user_preferences WHERE user_id = %s", (user_id,))
+
     def set(self, user_id: str, key: str, value: str) -> None:
         if self._pool is None:
             with self._lock:

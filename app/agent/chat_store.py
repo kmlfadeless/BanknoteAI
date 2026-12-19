@@ -45,6 +45,9 @@ class ChatStore(Protocol):
     def delete(self, chat_id: str, keep_stub: bool) -> None:
         """Deletes the chat with its messages; with keep_stub only the stub stays (its items are kept in Found)."""
 
+    def forget_user(self, user_id: str) -> None:
+        """Forgets the account (name, email)."""
+
 
 class InMemoryChatStore:
     def __init__(self) -> None:
@@ -90,6 +93,10 @@ class InMemoryChatStore:
         with self._lock:
             return {c["id"]: {"title": c["title"], "item_kind": c["item_kind"], "deleted": bool(c["deleted_at"])}
                     for c in self.chats.values() if c["user_id"] == user_id}
+
+    def forget_user(self, user_id: str) -> None:
+        with self._lock:
+            self.users.pop(user_id, None)
 
     def delete(self, chat_id: str, keep_stub: bool) -> None:
         with self._lock:
