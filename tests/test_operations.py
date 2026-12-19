@@ -136,3 +136,11 @@ def test_the_legal_pages_name_the_picture_sources_the_photos_and_the_models():
         assert "Claude Haiku 5.5" in page and "google/gemini-3.8-flash" in page
     assert "sent to our AI provider" in privacy and "Save my photos" in privacy and "2 AI models" in privacy
     assert "You can choose between them in Search settings" in privacy and "Remove my account" in privacy
+
+
+
+def test_every_page_names_the_author_with_a_link_to_lozhkin_dev(client):
+    for path in ("/privacy", "/terms", "/help"):
+        page = " ".join(client.get(path).get_data(as_text=True).split())
+        assert 'Created by <a href="https://lozhkin.dev" target="_blank" rel="noopener">Kostiantyn Lozhkin</a>' in page
+    assert "About this project" in client.get("/help").get_data(as_text=True)

@@ -66,6 +66,7 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 /* --- Footer ----------------------------------------------------------------------------------------------------- */
 .site-footer { border-top: 1px solid var(--line); background: var(--paper-deep); font-size: .88rem; color: var(--muted); }
 .site-footer .page { display: flex; gap: 1.25rem; padding-top: 1rem; padding-bottom: 1rem; flex-wrap: wrap; }
+.site-footer .author { margin-left: auto; }
 .site-footer a { color: inherit; }
 
 /* --- Buttons ---------------------------------------------------------------------------------------------------- */
