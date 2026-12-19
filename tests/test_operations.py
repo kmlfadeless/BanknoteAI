@@ -117,3 +117,22 @@ def test_the_usage_recorder_survives_langchain_config_merging():
         {"tags": ["analysis"]})
     assert chain.invoke({"q": "a cow"}, config={"callbacks": [recorder]}).content == "ok"
     assert hash(recorder) and len(recorder.calls) == 1
+
+
+
+def test_the_legal_pages_name_the_picture_sources_the_photos_and_the_models():
+    from app import create_app
+    from config import Config
+
+    class Legal(Config):
+        TESTING, LLM_MODEL = True, "google/gemini-3.8-flash"
+        LLM_MODEL_CHOICES = "anthropic/claude-haiku-5.5|Claude Haiku 5.5|tools,structured"
+
+    client = create_app(Legal).test_client()
+    privacy = " ".join(client.get("/privacy").get_data(as_text=True).split())
+    terms = " ".join(client.get("/terms").get_data(as_text=True).split())
+    for page in (privacy, terms):
+        assert "Wikimedia Commons" in page and "Smithsonian Open Access" in page and "Europeana" in page
+        assert "Claude Haiku 5.5" in page and "google/gemini-3.8-flash" in page
+    assert "sent to our AI provider" in privacy and "Save my photos" in privacy and "2 AI models" in privacy
+    assert "You can choose between them in Search settings" in privacy and "Remove my account" in privacy

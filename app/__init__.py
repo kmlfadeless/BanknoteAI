@@ -47,9 +47,20 @@ def create_app(config_class: type = Config) -> Flask:
             image_settings={"recognition": app.config["ENABLE_IMAGE_RECOGNITION"], "ocr": app.config["ENABLE_OCR"]},
         )
 
+    from app.services.models import parse_choices
+
+    makers = {"google": "Google", "anthropic": "Anthropic", "openai": "OpenAI", "mistralai": "Mistral AI",
+              "meta-llama": "Meta"}
+    default_model = app.config.get("LLM_MODEL", "")
+    # The AI models a customer may choose (the legal pages name them): from the configuration, the default first.
+    ai_models = sorted(({"label": c.label, "maker": makers.get(c.id.split("/")[0], c.id.split("/")[0]),
+                         "default": c.id == default_model}
+                        for c in parse_choices(app.config.get("LLM_MODEL_CHOICES"), default_model)),
+                       key=lambda m: not m["default"])
+
     @app.context_processor
     def inject_site_info():
         keys = ("APP_NAME", "OPERATOR_NAME", "CONTACT_EMAIL", "LEGAL_UPDATED")
-        return {k.lower(): app.config[k] for k in keys}
+        return {k.lower(): app.config[k] for k in keys} | {"ai_models": ai_models}
 
     return app

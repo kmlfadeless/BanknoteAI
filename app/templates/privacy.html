@@ -15,8 +15,8 @@ have. Questions about this policy can be sent to
     <li><strong>Account data from Google sign-in.</strong> If you sign in with Google, we receive your name,
         email address, profile picture and a Google account identifier. We do not receive your Google password,
         and we do not request access to your Gmail, Drive, Calendar or other Google services.</li>
-    <li><strong>Content you provide.</strong> Messages, questions, images and files you submit to the app, and
-        the responses the app generates for you.</li>
+    <li><strong>Content you provide.</strong> Messages and questions you submit to the app, photos you upload
+        for a search by photo, and the responses the app generates for you.</li>
     <li><strong>Memory.</strong> The app’s AI assistant may store facts and preferences from your conversations
         so it can give more relevant answers later.</li>
     <li><strong>Technical and usage data.</strong> IP address, browser type, pages visited, timestamps, error
@@ -26,7 +26,8 @@ have. Questions about this policy can be sent to
 <h2>2. How we use your data</h2>
 <ul>
     <li>To sign you in and keep your session active.</li>
-    <li>To provide the app’s features, including generating AI responses to your requests.</li>
+    <li>To provide the app’s features, including generating AI responses to your requests and reading the photos
+        you upload for a search.</li>
     <li>To remember context between your sessions, if memory is used.</li>
     <li>To understand how the app is used, fix errors, improve it, and keep it secure.</li>
 </ul>
@@ -37,55 +38,84 @@ have. Questions about this policy can be sent to
 security and error data, on the basis of our legitimate interest in running and improving the app. Where
 we ask for your consent, you can withdraw it at any time.</p>
 
-<h2>4. Third-party services</h2>
+<h2>4. Photos you upload</h2>
+<p>When you search by photo, each photo is first reduced (at most 1280 pixels a side) and re-saved without its
+metadata, such as the camera model and the place where it was taken. It is then <strong>sent to our AI provider
+(OpenRouter, and through it the provider of the AI model in use)</strong>, which reads the banknote or coin on it for
+the search. The photo is not sent to the catalogue, to the picture sources, to LangSmith or to anyone else.</p>
+<p>By default the photo is <strong>not stored</strong>: it is used for the search and then forgotten; the chat
+keeps only what was read from it (for example “1000 hryvnia, Ukraine, 2019”). If you switch on <strong>Save my
+photos</strong> in Search settings, the reduced photo is saved with the chat, shown only to you, and deleted when you
+remove it on the My photos page, delete the chat, or clear your account.</p>
+
+<h2>5. AI models</h2>
+<p>The app uses {% if ai_models | length == 1 %}one AI model{% else %}{{ ai_models | length }} AI models{% endif %}
+through OpenRouter:
+{% for model in ai_models %}<strong>{{ model.label }}</strong> by {{ model.maker }}{% if model.default %} (the
+default){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% if ai_models | length > 1 %} You can choose
+between them in Search settings; your choice applies to your own messages only.{% endif %} The model you use receives
+your messages and, for a search by photo, your photos.</p>
+
+<h2>6. Third-party services</h2>
 <p>We share data with the providers needed to run the app:</p>
 <ul>
     <li><strong>Google</strong>, for sign-in. Google’s handling of your data is described in the
         <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</li>
-    <li><strong>AI model providers</strong> (such as OpenRouter and the model providers it routes to, for example
-        Google), which receive the content you submit so they can generate responses.</li>
+    <li><strong>AI model providers</strong>: OpenRouter and the providers of the models above, which receive the
+        content you submit, including your photos for a search by photo, so they can generate responses.</li>
     <li><strong>Numista</strong>, the coin and banknote catalogue we search. It receives the search details taken
         from your description (for example country, face value and years), not your name or email. See the
         privacy information on <a href="https://en.numista.com/">numista.com</a>.</li>
+    <li><strong>Wikimedia Commons</strong> (Wikimedia Foundation), <strong>Smithsonian Open Access</strong>
+        (Smithsonian Institution) and <strong>Europeana</strong> (Europeana Foundation), the sources of the
+        open-licence pictures and museum records shown with a result. They receive short search phrases built from
+        the item’s details (for example “1000 hryvnia 2019”), never your name, email, messages or photos. Their
+        pictures are loaded by your browser from their servers, so those servers see your IP address. See the
+        <a href="https://foundation.wikimedia.org/wiki/Policy:Privacy_policy">Wikimedia privacy policy</a>, the
+        <a href="https://www.si.edu/privacy">Smithsonian privacy statement</a> and the
+        <a href="https://www.europeana.eu/en/rights/privacy-statement">Europeana privacy statement</a>.</li>
     <li><strong>LangSmith</strong> (LangChain, Inc.), a monitoring service that records the app’s AI processing
-        steps, including the content you submit, so we can find errors and improve the answers. See the
-        <a href="https://www.langchain.com/privacy-policy">LangChain privacy policy</a>.</li>
+        steps, including the messages you submit (not your photos), so we can find errors and improve the answers.
+        See the <a href="https://www.langchain.com/privacy-policy">LangChain privacy policy</a>.</li>
     <li><strong>Contabo GmbH</strong>, which provides the virtual server (VPS) where the app and its data are
         hosted. See the <a href="https://contabo.com/en/legal/privacy/">Contabo privacy policy</a>.</li>
 </ul>
 <p>Some of these providers may process data outside the European Economic Area, under their own data
 protection terms.</p>
 
-<h2>5. Google user data</h2>
+<h2>7. Google user data</h2>
 <p>The app’s use of information received from Google APIs follows the
 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
 Policy</a>, including its Limited Use requirements. We use Google account data only to identify you in the
 app, and we do not transfer it to anyone except as described in this policy.</p>
 
-<h2>6. Cookies</h2>
+<h2>8. Cookies</h2>
 <p>The app uses cookies, including a session cookie that keeps you signed in. It may also use cookies or
 similar technologies to collect usage statistics.</p>
 
-<h2>7. How long we keep data</h2>
-<p>You can delete a chat at any time: its messages and search details are deleted at once. If you choose to keep
-its items in your Found list, only those items stay, until you remove them there. Records kept by our service
+<h2>9. How long we keep data</h2>
+<p>You can delete a chat at any time: its messages, search details and saved photos are deleted at once. If you
+choose to keep its items in your Found list, only those items stay, until you remove them there. In Search settings,
+<strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved photos, your usage
+records and your settings, and <strong>Remove my account</strong> deletes all of that and your account itself. Records kept by our service
 providers, such as the AI provider and our error and diagnostics tools, follow their own retention periods.</p>
 <p>We keep your data for as long as it is needed to run the app, or until you ask us to delete it. Because
 this is a study project, the app and its data may also be removed when the project ends.</p>
 
-<h2>8. Your rights</h2>
-<p>You can ask us to give you a copy of your data, correct it, delete it, restrict or object to its
+<h2>10. Your rights</h2>
+<p>You can delete your data yourself at any time (see above). You can also ask us to give you a copy of your data,
+correct it, delete it, restrict or object to its
 processing, or transfer it to another service. To do this, write to
 <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>. You can also revoke the app’s access to your
 Google account at any time in your <a href="https://myaccount.google.com/permissions">Google account
 settings</a>. If you live in the EU, you also have the right to complain to your local data protection
 authority.</p>
 
-<h2>9. Security</h2>
+<h2>11. Security</h2>
 <p>We take reasonable measures to protect your data, but no system is completely secure, and we cannot
 guarantee absolute security.</p>
 
-<h2>10. Changes to this policy</h2>
+<h2>12. Changes to this policy</h2>
 <p>We may update this policy. When we do, we will update the date at the top of this page.</p>
 </article>
 {% endblock %}
