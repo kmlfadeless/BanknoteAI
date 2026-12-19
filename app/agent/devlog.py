@@ -41,6 +41,7 @@ STATE_FIELDS = (
     "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
+    "photo_readings", "photo_hypotheses",
 )
 REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verification", "theme_status",
               "shared_hypothesis", "identification", "revision", "pictures", "open_sources")

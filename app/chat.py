@@ -8,7 +8,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
 from app.agent import devlog
 from app.services import failures
 from app.agent.service import ChatStateError
-from app.domain.images import ImageUnavailable
+from app.domain.images import MAX_BYTES, MAX_IMAGES
 from app.tools.settings import SettingsRefused
 
 bp = Blueprint("chat", __name__)
@@ -58,7 +58,7 @@ def show_chat(chat_id):
     if not service.owns(user_id, chat_id):
         abort(404)
     return render_template("chat.html", chat_id=chat_id, view=service.view(chat_id), chats=service.chats(user_id),
-                           developer=_is_developer())
+                           developer=_is_developer(), photos=service.photos_available(user_id))
 
 
 @bp.route("/api/chat/<chat_id>/delete", methods=["POST"])
@@ -227,16 +227,19 @@ def enrich_pictures(chat_id):
 @bp.route("/api/chat/<chat_id>/photo", methods=["POST"])
 @login_required
 def submit_photo(chat_id):
-    """Photo identification is not available yet: refused without reading or storing the upload."""
+    """One or two photos of the upload step (multipart field "photos"). Read in memory only: never saved."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(session["user"]["id"], chat_id):
         abort(404)
-    try:
-        return jsonify(service.submit_photo(session["user"]["id"], chat_id))
-    except ImageUnavailable as error:
-        return jsonify(error=error.message, reason=error.reason), 503
+    if (request.content_length or 0) > MAX_IMAGES * MAX_BYTES + 256 * 1024:
+        return jsonify(error="Please send at most two photos of up to 8 MB each."), 413
+    files = request.files.getlist("photos")
+    if len(files) > MAX_IMAGES:
+        return jsonify(error="Please send one or two photos."), 400
+    photos = [f.read(MAX_BYTES + 1) for f in files]  # one byte more: a larger file is refused, not cut
+    return _run(lambda: service.submit_photos(session["user"]["id"], chat_id, photos))
 
 
 @bp.route("/api/chat/<chat_id>/progress")

@@ -38,15 +38,31 @@
     </button>
 </div>
 <div id="method-picker" class="kind-picker" hidden>
-    <button type="button" class="kind" data-method="photo" disabled aria-describedby="photo-later">
+    {% if photos %}<button type="button" class="kind" data-method="photo">
         <img src="{{ url_for('static', filename='img/photo.svg') }}" alt="">
         <span>By photo</span>
-        <small id="photo-later">Coming soon</small>
-    </button>
+        <small>One or two photos</small>
+    </button>{% endif %}
     <button type="button" class="kind" data-method="description">
         <img src="{{ url_for('static', filename='img/description.svg') }}" alt="">
         <span>By description</span>
+        <small>Type it below</small>
     </button>
+</div>
+<div id="photo-panel" class="photo-panel" hidden>
+    <label id="photo-drop" class="photo-drop">
+        <input type="file" id="photo-files" accept="image/jpeg,image/png,image/webp" multiple>
+        <strong>Drop one or two photos here</strong>
+        <span>or click to choose the files</span>
+        <small>The front and the back of one item work best. JPEG, PNG or WebP, up to 8 MB each.</small>
+    </label>
+    <div id="photo-previews" class="photo-previews"></div>
+    <p id="photo-problem" class="photo-problem" role="alert" hidden></p>
+    <p class="photo-notice">Your photos are analyzed by our AI provider and are not stored.</p>
+    <div class="photo-actions">
+        <button type="button" id="photo-send" class="button confirm" disabled>Search</button>
+        <button type="button" id="photo-describe" class="button secondary">Describe instead</button>
+    </div>
 </div>
 <div id="period-picker" class="choice-picker" hidden>
     <button type="button" class="choice" data-period="modern">Modern <small>(still issued)</small></button>
@@ -77,6 +93,7 @@
         data-url="{{ url_for('chat.send_message', chat_id=chat_id) }}"
         data-kind-url="{{ url_for('chat.choose_kind', chat_id=chat_id) }}"
         data-method-url="{{ url_for('chat.choose_method', chat_id=chat_id) }}"
+        data-photo-url="{{ url_for('chat.submit_photo', chat_id=chat_id) }}"
         data-period-url="{{ url_for('chat.choose_period', chat_id=chat_id) }}"
         data-mine-url="{{ url_for('chat.mark_mine', chat_id=chat_id) }}"
         data-more-url="{{ url_for('chat.more_search', chat_id=chat_id) }}"

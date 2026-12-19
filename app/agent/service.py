@@ -7,15 +7,18 @@ short-term memory at that moment only. It is never in the saved state, so it nev
 from __future__ import annotations
 
 import atexit
+import contextvars
+import logging
 import threading
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import devlog, render
+from app.agent import devlog, render, vision
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
@@ -32,7 +35,7 @@ from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
-from app.domain.images import DisabledImageAnalyzer, ImageAnalyzer, ImageUnavailable, analyzer_for
+from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
 from app.services import budget, models, search_flow, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
@@ -41,7 +44,7 @@ from app.services.quota import InMemoryQuota, PostgresQuota, Quota, QuotaPolicy
 MAX_MESSAGE_LENGTH = 2000
 ITEM_KINDS = ("banknote", "coin")
 METHODS = ("description", "photo")
-AVAILABLE_METHODS = ("description",)  # identification by photo: later
+log = logging.getLogger(__name__)
 PERIODS = {"modern": "Modern", "historical": "Historical", "old": "Historical", "unknown": "Unknown"}
 
 
@@ -71,7 +74,7 @@ class ChatService:
         self.progress = Tracker()  # what a running request is doing: the waiting animation
         self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
         self.quota = None
-        self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # identification by photo: not yet
+        self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
         self.models: models.ModelPool | None = None  # allowed models and role defaults
         self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
         self.preferences = models.Preferences()  # the customer's model choice
@@ -141,7 +144,8 @@ class ChatService:
         messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
-                "found_count": self.found_count(chat_id), "mine": _mine(state)}
+                "found_count": self.found_count(chat_id), "mine": _mine(state),
+                "photo_offered": bool(state.get("photo_offered"))}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
         """A click on "Banknote" or "Coin". Program logic: no LLM call."""
@@ -150,21 +154,63 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(kind.capitalize())], "item_kind": kind},
                          lambda phase: phase == "choose_kind", "Banknote or coin was already chosen in this chat.")
 
+    def photos_available(self, user_id: str | None) -> bool:
+        """Identification by photo: the vision analyzer is on (ENABLE_IMAGE_RECOGNITION) and the customer has not
+        switched the "Identification by photo" tool off."""
+        tools = self.tools_on(user_id)
+        return self.image_analyzer.available() and (tools is None or "analyze_photo" in tools)
+
     def choose_method(self, user_id: str, chat_id: str, method: str) -> dict:
-        """A click on "By description" (or, later, "By photo"). Program logic: no LLM call."""
+        """A click on "By photo" (offered after the era, until the first description), or "By description" back
+        from the upload step. Program logic: no LLM call."""
         if method not in METHODS:
             raise ChatStateError("Choose how to identify the item.")
-        if method not in AVAILABLE_METHODS:
-            raise ChatStateError("Identification by photo is not available yet.")
-        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"By {method}")], "method": method},
-                         lambda phase: phase == "choose_method", "The way to identify was already chosen.")
+        if method == "photo" and not self.photos_available(user_id):
+            raise ChatStateError("Identification by photo is not available.")
 
-    def submit_photo(self, user_id: str, chat_id: str) -> dict:
-        """A photo sent directly (not through the page): refused while photo identification is unavailable. The
-        request body is never read or stored."""
-        if not self.image_analyzer.available():
-            raise ImageUnavailable()
-        raise ImageUnavailable("not_implemented", "Identification by photo is coming soon.")
+        def allowed(state: dict) -> bool:
+            phase = state.get("phase")
+            return phase == "choose_method" or (method == "photo" and phase == "describe"
+                                                and bool(state.get("photo_offered"))) \
+                or (method == "description" and phase == "await_photos")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"By {method}")], "method_choice": method},
+                         lambda phase: True, "The way to identify was already chosen.", allowed_state=allowed)
+
+    def submit_photos(self, user_id: str, chat_id: str, photos: list[bytes]) -> dict:
+        """One or two photos of the upload step: each is checked and shrunk in memory, read by ONE vision call
+        (within the turn's photo_reads budget, counted in the usage), and the readings are searched like a
+        description (graph node read_photos). The bytes are never stored, logged or traced."""
+        if not self.photos_available(user_id):
+            raise ChatStateError("Identification by photo is not available.")
+        if not 1 <= len(photos) <= MAX_IMAGES:
+            raise ChatStateError("Please send one or two photos.")
+        try:
+            prepared = [vision.prepare(p) for p in photos]
+        except vision.PhotoRejected as error:
+            raise ChatStateError(str(error)) from None
+        del photos
+
+        def read(state: dict, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
+            kind = state.get("item_kind") or "banknote"
+            turn.charge("photo_reads", len(prepared))
+            config = {"callbacks": [recorder], "metadata": {"langgraph_node": "read_photo"}}
+
+            def one(photo: str) -> vision.PhotoReading:
+                try:
+                    return self.image_analyzer.read(photo, kind, config)
+                except Exception as error:  # a failed call is an unread photo, never a failed chat; type only
+                    log.warning("photo reading failed: %s", type(error).__name__)
+                    return vision.PhotoReading(problem="it could not be analysed just now")
+            with ThreadPoolExecutor(max_workers=len(prepared)) as pool:  # each call in a copy of this run's context
+                contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
+                readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
+            prepared.clear()
+            text = vision.summary(readings, kind)
+            title = next((g[0].title for g in vision.groups(readings, kind) if g[0].title), None)
+            return {"messages": [HumanMessage(text)], "photo_readings": [r.model_dump() for r in readings]}, \
+                make_title(title or text)
+        return self._run(user_id, chat_id, None, lambda phase: phase == "await_photos",
+                         "Please choose \"By photo\" first.", prepare=read)
 
     def choose_period(self, user_id: str, chat_id: str, period: str) -> dict:
         """A click on Modern / Historical / Unknown: at the start, or when the dialogue asks about the period.
@@ -347,7 +393,7 @@ class ChatService:
     def send(self, user_id: str, chat_id: str, text: str) -> dict:
         text = text.strip()[:MAX_MESSAGE_LENGTH]
         return self._run(user_id, chat_id, {"messages": [HumanMessage(text)]},
-                         lambda phase: phase not in ("choose_kind", "choose_method"),
+                         lambda phase: phase not in ("choose_kind", "choose_method", "await_photos"),
                          "Please choose with the buttons first.", title=make_title(text))
 
     def developer_log(self, chat_id: str) -> dict:
@@ -364,20 +410,25 @@ class ChatService:
             entry.chat_deleted = chat["deleted"]
         return entries
 
-    def _run(self, user_id: str, chat_id: str, payload: dict, allowed: Callable[[str | None], bool],
-             refusal: str, title: str | None = None) -> dict:
+    def _run(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
+             refusal: str, title: str | None = None, allowed_state: Callable[[dict], bool] | None = None,
+             prepare: Callable | None = None) -> dict:
+        """prepare(state, turn, recorder) -> (payload, title): work before the graph within the same turn budget,
+        model choice and usage (the photos' vision calls)."""
         with self._chat_locks[chat_id]:  # one action per chat at a time
             state = self._state(chat_id)
-            if not allowed(state.get("phase")):
+            if not allowed(state.get("phase")) or (allowed_state is not None and not allowed_state(state)):
                 raise ChatStateError(refusal)
             before = len(state.get("messages", []))
             search_before = state.get("last_search")
-            self.progress.start(chat_id, payload.get("item_kind") or state.get("item_kind"))
+            self.progress.start(chat_id, (payload or {}).get("item_kind") or state.get("item_kind"))
             turn = budget.TurnBudget(budget.BudgetLimits(), user_id=user_id)
             recorder = usage.UsageRecorder(self.prices)
             try:
                 # Every metered call of this run is charged to this turn; the customer's model choice applies.
                 with budget.opened(turn), models.selected(self.model_of(user_id)):
+                    if prepare is not None:
+                        payload, title = prepare(state, turn, recorder)
                     result = self._graph.invoke(
                         payload,
                         self._config(chat_id) | self._trace_config(chat_id)
@@ -396,7 +447,8 @@ class ChatService:
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
-                and plans_left(result),
+                and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
+                "user_text": str(payload["messages"][0].content) if prepare is not None else None,
                 "chat_title": display_title(*self._title_of(user_id, chat_id)),
                 "usage": {"message": _usage_for_customer(turn_usage), "chat": chat_usage}}
 
@@ -470,7 +522,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
     registry = build_registry(tool_plugins)
     images = image_settings or {}
-    analyzer = analyzer_for(bool(images.get("recognition")), bool(images.get("ocr")))
+    analyzer = analyzer_for(bool(images.get("recognition")), bool(images.get("ocr")), model=chat_model)
     deployment = {"catalog": "numista" if numista_api_key else "demo", "image_recognition": analyzer.available()}
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,

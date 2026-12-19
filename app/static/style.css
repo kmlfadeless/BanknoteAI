@@ -145,7 +145,6 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
         box-shadow: var(--shadow); transition: transform .15s, border-color .15s; }
 .kind:hover, .kind:focus-visible { border-color: var(--gold); transform: translateY(-2px); }
 .kind:disabled { opacity: .5; cursor: wait; transform: none; }
-.kind[data-method=photo]:disabled { cursor: not-allowed; }
 .kind small { font-family: var(--sans); font-weight: 400; font-size: .8rem; color: var(--muted); }
 .kind img { width: 8rem; height: 5rem; }
 .choice-picker { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 1rem; }
@@ -153,6 +152,31 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
           color: var(--green); cursor: pointer; font: inherit; font-weight: 500; }
 .choice:hover { border-color: var(--gold); background: var(--gold-pale); }
 .choice small { color: var(--muted); font-weight: 400; }
+
+/* --- Upload step (identification by photo) --------------------------------------------------------------------- */
+.photo-panel { margin: .5rem 0 1rem; padding: 1rem; background: var(--card); border: 1px solid var(--line);
+               border-radius: 12px; box-shadow: var(--shadow); }
+.photo-drop { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: 1.4rem 1rem;
+              border: 2px dashed var(--line); border-radius: 10px; text-align: center; cursor: pointer;
+              color: var(--green); transition: border-color .15s, background .15s; }
+.photo-drop:hover, .photo-drop:focus-within, .photo-drop.is-over, body.photo-dragging .photo-drop {
+    border-color: var(--gold); background: var(--gold-pale); }
+.photo-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.photo-drop small, .photo-notice { color: var(--muted); font-size: .85rem; }
+.photo-previews { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: .75rem; }
+.photo-previews:empty { display: none; }
+.photo-preview { position: relative; margin: 0; }
+.photo-preview img { display: block; width: 9rem; height: 6rem; object-fit: cover; border-radius: 8px;
+                     border: 1px solid var(--line); }
+.photo-preview figcaption { font-size: .8rem; color: var(--muted); text-align: center; }
+.photo-preview button { position: absolute; top: .25rem; right: .25rem; width: 1.6rem; height: 1.6rem;
+                        border: 0; border-radius: 50%; background: rgba(0, 0, 0, .6); color: #fff; cursor: pointer; }
+.photo-problem { color: var(--danger); margin: .5rem 0 0; }
+.photo-notice { margin: .75rem 0 .5rem; }
+.photo-actions { display: flex; gap: .5rem; }
+.msg-photos { display: flex; gap: .4rem; margin-top: .4rem; }
+.msg-photos img { width: 5rem; height: 3.4rem; object-fit: cover; border-radius: 6px; }
+.composer textarea:disabled { background: var(--paper); color: var(--muted); cursor: not-allowed; }
 
 /* --- Composer --------------------------------------------------------------------------------------------------- */
 .composer { display: flex; gap: .5rem; position: sticky; bottom: 0; padding: .75rem 0 1rem;

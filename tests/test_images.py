@@ -9,13 +9,16 @@ from app.tools import build_registry
 from config import Config
 
 
-def test_the_flags_are_off_by_default_and_the_analyzer_is_disabled():
-    assert Config.ENABLE_IMAGE_RECOGNITION is False and Config.ENABLE_OCR is False
-    analyzer = analyzer_for(False, False)
+def test_recognition_is_on_by_default_with_the_vision_model_and_off_without_one():
+    from app.agent.vision import VisionAnalyzer
+
+    assert Config.ENABLE_IMAGE_RECOGNITION is True and Config.ENABLE_OCR is False
+    assert isinstance(analyzer_for(True, False, model=object()), VisionAnalyzer)
+    analyzer = analyzer_for(False, False, model=object())
     assert isinstance(analyzer, DisabledImageAnalyzer) and not analyzer.available()
     with pytest.raises(ImageUnavailable):
         analyzer.analyze([ImageInput(ImageInput.new_ref())])
-    assert isinstance(analyzer_for(True, True), DisabledImageAnalyzer)  # flags alone do not invent an analyzer
+    assert isinstance(analyzer_for(True, True), DisabledImageAnalyzer)  # no model: no analyzer
 
 
 def test_the_photo_tool_is_registered_but_never_offered_while_unavailable():
@@ -23,6 +26,7 @@ def test_the_photo_tool_is_registered_but_never_offered_while_unavailable():
     assert registry.get("analyze_photo") is not None
     assert "analyze_photo" not in registry.enabled({}, {"image_recognition": False})
     assert "analyze_photo" in registry.enabled({}, {"image_recognition": True})
+    assert registry.get("analyze_photo").for_model is False  # the customer's switch; photos never reach a tool call
 
 
 def test_photo_references_are_opaque_and_checked():
@@ -30,16 +34,6 @@ def test_photo_references_are_opaque_and_checked():
                        width=6000, height=5000)
     assert image.ref.startswith("img_") and len(image.ref) > 12
     assert image.problems() == ["only JPEG, PNG or WebP", "larger than 8 MB", "more than 24 megapixels"]
-
-
-def test_the_photo_method_and_direct_submissions_are_refused(chat):
-    from app.agent.service import ChatStateError
-
-    chat.choose()
-    with pytest.raises(ChatStateError, match="not available"):
-        chat.service.choose_method("user-1", chat.id, "photo")  # the photo method stays refused (unavailable)
-    with pytest.raises(ImageUnavailable):
-        chat.service.submit_photo("user-1", chat.id)
 
 
 class SyntheticAnalyzer:

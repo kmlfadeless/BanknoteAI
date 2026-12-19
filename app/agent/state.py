@@ -17,7 +17,8 @@ from app.agent.schemas import ItemKind, Method
 
 # choose_kind -> choose_method -> describe (-> choose_period) -> results -> selected. Kind, method and period are
 # buttons (no LLM). More details after a result search again within the same chat; a DIFFERENT item needs a new chat.
-Phase = Literal["choose_kind", "choose_method", "describe", "choose_period", "results", "selected"]
+Phase = Literal["choose_kind", "choose_era", "choose_method", "describe", "await_photos", "choose_period", "results",
+                "selected"]
 PeriodChoice = Literal["modern", "old", "unknown"]
 
 
@@ -29,6 +30,10 @@ class SearchState(TypedDict, total=False):
     criteria: dict  # SearchCriteria: everything the customer said about the item, over all messages
     period_asked: bool  # the Modern / Old / I don't know question was asked (once per chat)
     period_choice: PeriodChoice | None  # a click on one of those buttons (input of that run only)
+    method_choice: Method | None  # a click on "By photo" / "By description" (input of that run only)
+    photo_offered: bool  # "By photo" is offered: after the era, until the first description
+    photo_readings: list[dict] | None  # PhotoReading per photo (our model's words; input of that run only)
+    photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     verify_number: int | None  # the "Check in catalog" button under an AI suggestion (input of that run only)
     last_verify: dict  # the last such check: plan, reused or not, requests, outcome code (developer log)

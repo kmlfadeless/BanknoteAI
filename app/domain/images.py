@@ -106,7 +106,12 @@ class DisabledImageAnalyzer:
         raise ImageUnavailable()
 
 
-def analyzer_for(enable_recognition: bool, enable_ocr: bool) -> ImageAnalyzer:
-    """The analyzer for this deployment. Only the disabled one exists yet: switching the flags on without an
-    implementation still gives the disabled analyzer (and the photo button stays "Coming soon")."""
+def analyzer_for(enable_recognition: bool, enable_ocr: bool, model=None):
+    """The analyzer for this deployment: the vision model (app/agent/vision.py) when recognition is on and a model
+    is given; otherwise the disabled one (the "By photo" button is then not offered). OCR has no engine of its own:
+    the vision model reads the printed text."""
+    if enable_recognition and model is not None:
+        from app.agent.vision import VisionAnalyzer
+
+        return VisionAnalyzer(model)
     return DisabledImageAnalyzer()
