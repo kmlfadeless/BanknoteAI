@@ -9,7 +9,9 @@ if os.environ.get("BANKNOTEAI_NO_DOTENV") != "1":  # the offline test harness ne
 
 
 class Config:
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-insecure-key")
+    # Flask's key for signing the session cookie (Flask reads it as SECRET_KEY). FLASK_SECRET_KEY in the environment;
+    # the older name SECRET_KEY still works while a server or a .env has not been renamed yet.
+    SECRET_KEY = os.environ.get("FLASK_SECRET_KEY") or os.environ.get("SECRET_KEY") or "dev-insecure-key"
     DEBUG = os.environ.get("FLASK_DEBUG", "0") == "1"
 
     # Session cookie: HTTPS-only outside local development

@@ -155,3 +155,21 @@ def test_the_homepage_tells_what_the_app_does_now(client):
     for words in ("Upload a photo", "drop them on the chat, paste them", "Wikimedia Commons", "Smithsonian",
                   "Europeana", "Your AI model", "Save my photos", "everything in your account"):
         assert words in page, words
+
+
+@pytest.mark.parametrize("environment, key", [
+    ({"FLASK_SECRET_KEY": "new-name"}, "new-name"), ({"SECRET_KEY": "old-name"}, "old-name"),
+    ({"FLASK_SECRET_KEY": "new-name", "SECRET_KEY": "old-name"}, "new-name"), ({}, "dev-insecure-key")])
+def test_the_session_key_is_read_as_flask_secret_key_and_the_old_name_still_works(monkeypatch, environment, key):
+    import importlib
+
+    import config
+
+    monkeypatch.delenv("FLASK_SECRET_KEY", raising=False)
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)  # never the developer's .env
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    assert importlib.reload(config).Config.SECRET_KEY == key
+    monkeypatch.undo()
+    importlib.reload(config)
