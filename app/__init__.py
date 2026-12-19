@@ -7,6 +7,10 @@ from config import Config
 def create_app(config_class: type = Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
+    if not app.config.get("SECRET_KEY"):
+        if not (app.debug or app.testing):  # a public default key would let anyone forge a session cookie
+            raise RuntimeError("FLASK_SECRET_KEY is not set")
+        app.config["SECRET_KEY"] = "dev-insecure-key"
 
     # In production the app runs behind a reverse proxy that terminates HTTPS.
     # This makes Flask build https:// URLs (needed for the Google callback URL).
@@ -39,7 +43,8 @@ def create_app(config_class: type = Config) -> Flask:
             commons_user_agent=app.config["COMMONS_USER_AGENT"],
             open_source_settings={k: app.config[k] for k in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY")},
             quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
-                                                      "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET")},
+                                                      "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET",
+                                                      "LLM_USER_DAILY_LIMIT")},
             model_choices=app.config["LLM_MODEL_CHOICES"],
         )
 

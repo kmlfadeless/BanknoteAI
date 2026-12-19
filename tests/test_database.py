@@ -265,3 +265,22 @@ def test_removing_an_account_on_postgres_leaves_nothing_of_it(pool):
                       "user_preferences WHERE user_id", "chat_usage WHERE user_id"):
             assert conn.execute(f"SELECT count(*) AS n FROM {table} = %s", ("gone-user",)).fetchone()["n"] == 0
     assert service.chats("user-1") is not None  # the others' data is untouched
+
+
+def test_the_daily_ai_model_limit_is_shared_through_the_database(pool):
+    from datetime import UTC, datetime
+
+    from app.services.quota import PostgresModelAllowance, QuotaRefused
+
+    now = lambda: datetime(2026, 12, 19, 12, tzinfo=UTC)  # noqa: E731
+    first = PostgresModelAllowance(pool, 5, now=now)
+    first.check("pg-ann")
+    first.add("pg-ann", 3)
+    PostgresModelAllowance(pool, 5, now=now).add("pg-ann", 2)  # another process adds to the same count
+    with pytest.raises(QuotaRefused, match="today's limit of AI answers"):
+        first.check("pg-ann")
+    first.check("pg-bob")
+    with pool.connection() as conn:  # only the counts: provider, customer, day, number
+        row = conn.execute("SELECT used FROM api_quota_user WHERE provider = 'openrouter' AND user_id = 'pg-ann'") \
+            .fetchone()
+    assert row["used"] == 5

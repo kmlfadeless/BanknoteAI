@@ -29,6 +29,6 @@ docker run --rm --network "$NET" \
   -e BANKNOTEAI_NO_DOTENV=1 -e BANKNOTEAI_OFFLINE_TESTS=1 \
   -e DATABASE_URL="postgresql://test:test@$DB:5432/test" \
   -e NUMISTA_API_KEY= -e OPENROUTER_API_KEY= -e GOOGLE_CLIENT_ID= -e GOOGLE_CLIENT_SECRET= \
-  -e LANGSMITH_TRACING=false -e LANGSMITH_API_KEY= -e LANGCHAIN_TRACING_V2=false -e COMMONS_USER_AGENT= \
+  -e LANGSMITH_TRACING=false -e LANGSMITH_API_KEY= -e LANGCHAIN_TRACING_V2=false \
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
   "$IMAGE" python -m pytest -q -p no:cacheprovider "$@"

@@ -117,19 +117,28 @@ jobs:
             || { echo "::error::DEPLOY_KNOWN_HOSTS has no entry for DEPLOY_HOST"; exit 1; }
 
       # The app secrets go to the server on stdin (KEY=value lines); the server stores them root-only.
-      # The Flask session key (FLASK_SECRET_KEY; the server may still use the older name SECRET_KEY) is generated on
-      # the server and never leaves it.
+      # The Flask session key (FLASK_SECRET_KEY) and the database password are generated on the server and never
+      # leave it. OPENROUTER_API_KEY is required; the catalog and museum keys are optional.
       - name: Deploy the image
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NUMISTA_API_KEY: ${{ secrets.NUMISTA_API_KEY }}
+          SMITHSONIAN_API_KEY: ${{ secrets.SMITHSONIAN_API_KEY }}
+          EUROPEANA_API_KEY: ${{ secrets.EUROPEANA_API_KEY }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           [ -n "${GOOGLE_CLIENT_ID}" ]     || { echo "::error::Secret GOOGLE_CLIENT_ID is not set"; exit 1; }
           [ -n "${GOOGLE_CLIENT_SECRET}" ] || { echo "::error::Secret GOOGLE_CLIENT_SECRET is not set"; exit 1; }
-          printf 'GHCR_USER=%s\nGHCR_TOKEN=%s\nGOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\n' \
-            "${GITHUB_ACTOR}" "${GHCR_TOKEN}" "${GOOGLE_CLIENT_ID}" "${GOOGLE_CLIENT_SECRET}" \
+          [ -n "${OPENROUTER_API_KEY}" ]   || { echo "::error::Secret OPENROUTER_API_KEY is not set"; exit 1; }
+          {
+            printf 'GHCR_USER=%s\nGHCR_TOKEN=%s\n' "${GITHUB_ACTOR}" "${GHCR_TOKEN}"
+            printf 'GOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\n' "${GOOGLE_CLIENT_ID}" "${GOOGLE_CLIENT_SECRET}"
+            printf 'OPENROUTER_API_KEY=%s\nNUMISTA_API_KEY=%s\n' "${OPENROUTER_API_KEY}" "${NUMISTA_API_KEY}"
+            printf 'SMITHSONIAN_API_KEY=%s\nEUROPEANA_API_KEY=%s\n' "${SMITHSONIAN_API_KEY}" "${EUROPEANA_API_KEY}"
+          } \
             | ssh -i "${HOME}/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
                 "banknote@${DEPLOY_HOST}" "deploy ${DIGEST}"
 

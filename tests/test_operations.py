@@ -1,5 +1,6 @@
 """Usage and cost reporting, model choice, help, and the lifecycle of short-term memory."""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -158,9 +159,8 @@ def test_the_homepage_tells_what_the_app_does_now(client):
 
 
 @pytest.mark.parametrize("environment, key", [
-    ({"FLASK_SECRET_KEY": "new-name"}, "new-name"), ({"SECRET_KEY": "old-name"}, "old-name"),
-    ({"FLASK_SECRET_KEY": "new-name", "SECRET_KEY": "old-name"}, "new-name"), ({}, "dev-insecure-key")])
-def test_the_session_key_is_read_as_flask_secret_key_and_the_old_name_still_works(monkeypatch, environment, key):
+    ({"FLASK_SECRET_KEY": "new-name"}, "new-name"), ({"SECRET_KEY": "old-name"}, ""), ({}, "")])
+def test_the_session_key_is_read_as_flask_secret_key_only(monkeypatch, environment, key):
     import importlib
 
     import config
@@ -173,3 +173,48 @@ def test_the_session_key_is_read_as_flask_secret_key_and_the_old_name_still_work
     assert importlib.reload(config).Config.SECRET_KEY == key
     monkeypatch.undo()
     importlib.reload(config)
+
+
+def test_without_flask_secret_key_the_app_starts_only_in_debug_mode_or_tests():
+    from app import create_app
+
+    class Production:
+        SECRET_KEY, DEBUG, TESTING, OPENROUTER_API_KEY = "", False, False, ""
+
+    with pytest.raises(RuntimeError, match="FLASK_SECRET_KEY"):
+        create_app(Production)
+
+    class Debug(Production):
+        DEBUG = True
+
+    assert create_app(Debug).config["SECRET_KEY"] == "dev-insecure-key"
+
+
+def test_a_customer_gets_a_daily_limit_of_ai_model_calls():
+    from app.services.quota import InMemoryModelAllowance, QuotaRefused
+
+    day = [datetime(2026, 12, 19, 10, tzinfo=UTC)]
+    allowance = InMemoryModelAllowance(5, now=lambda: day[0])
+    allowance.check("ann")
+    allowance.add("ann", 4)
+    allowance.check("ann")  # 4 of 5: one more action may start (and may go a few calls over)
+    allowance.add("ann", 3)
+    with pytest.raises(QuotaRefused, match="today's limit of AI answers"):
+        allowance.check("ann")
+    allowance.check("bob")  # per customer
+    day[0] = datetime(2026, 12, 20, 0, 1, tzinfo=UTC)
+    allowance.check("ann")  # a new UTC day
+
+
+def test_the_daily_model_limit_refuses_the_next_action_with_a_message(chat):
+    from app.services.quota import InMemoryModelAllowance
+
+    from app.agent.service import ChatStateError
+
+    chat.service.model_allowance = InMemoryModelAllowance(1)
+    chat.service.model_allowance.add("user-1", 1)
+    chat_id = chat.service.new_chat("user-2")  # opening a chat calls no model: never refused
+    assert chat_id
+    with pytest.raises(ChatStateError, match="today's limit of AI answers"):
+        chat.choose()
+    chat.service.choose_kind("user-2", chat_id, "banknote")  # another customer still may
