@@ -48,6 +48,8 @@ developer log.
 - `LLM_MODEL_CHOICES`: the allowlist shown to customers, in the form `id|label|capabilities` separated by commas.
 - Every role uses `LLM_MODEL` unless the customer chose another allowed model; a role the chosen model cannot do
   (tools, structured output, vision) keeps `LLM_MODEL`. Hidden reasoning is "low" for every call.
+- `LLM_USER_DAILY_LIMIT` (default 150): AI model calls one customer may cause per UTC day; the next action is
+  refused with a message. Also set a spending limit on the OpenRouter key itself.
 - Cost per model call is taken from OpenRouter's usage accounting (`extra_body.usage.include`). If it is missing,
   the cost is "unknown" and the totals are marked incomplete.
 - Under each reply: model calls, tokens and cost. `/api/chat/<id>/usage` gives the chat's totals. These are

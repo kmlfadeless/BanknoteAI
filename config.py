@@ -9,9 +9,9 @@ if os.environ.get("BANKNOTEAI_NO_DOTENV") != "1":  # the offline test harness ne
 
 
 class Config:
-    # Flask's key for signing the session cookie (Flask reads it as SECRET_KEY). FLASK_SECRET_KEY in the environment;
-    # the older name SECRET_KEY still works while a server or a .env has not been renamed yet.
-    SECRET_KEY = os.environ.get("FLASK_SECRET_KEY") or os.environ.get("SECRET_KEY") or "dev-insecure-key"
+    # Flask's key for signing the session cookie (Flask reads it as SECRET_KEY). Required in production: without it
+    # the app does not start; in debug mode and tests a development key is used (app/__init__.py).
+    SECRET_KEY = os.environ.get("FLASK_SECRET_KEY", "")
     DEBUG = os.environ.get("FLASK_DEBUG", "0") == "1"
 
     # Session cookie: HTTPS-only outside local development
@@ -40,6 +40,8 @@ class Config:
     NUMISTA_SAFETY_RESERVE = os.environ.get("NUMISTA_SAFETY_RESERVE", "100")
     NUMISTA_USER_DAILY_LIMIT = os.environ.get("NUMISTA_USER_DAILY_LIMIT", "40")
     NUMISTA_USAGE_OFFSET = os.environ.get("NUMISTA_USAGE_OFFSET", "")
+    # AI model calls one customer may cause per UTC day (protects the OpenRouter key; one search is a few calls).
+    LLM_USER_DAILY_LIMIT = os.environ.get("LLM_USER_DAILY_LIMIT", "150")
 
     # Museum pictures and records after Commons (app/integrations/open_sources.py). Each source
     # is used only when its credentials are set; the "Pictures" switch in the search settings turns them all off.

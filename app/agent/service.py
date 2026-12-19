@@ -40,7 +40,8 @@ from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, 
 from app.services import budget, models, photos as photo_store, search_flow, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
-from app.services.quota import InMemoryQuota, PostgresQuota, Quota, QuotaPolicy
+from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
+                                QuotaPolicy, QuotaRefused)
 
 MAX_MESSAGE_LENGTH = 2000
 ITEM_KINDS = ("banknote", "coin")
@@ -75,6 +76,7 @@ class ChatService:
         self.progress = Tracker()  # what a running request is doing: the waiting animation
         self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
         self.quota = None
+        self.model_allowance = None  # AI model calls per customer and day (create_chat_service); None: no limit
         self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
         self.models: models.ModelPool | None = None  # allowed models and role defaults
         self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
@@ -93,7 +95,7 @@ class ChatService:
             return unused
         chat_id = uuid.uuid4().hex
         self._chats.create(chat_id, user_id)
-        self._run(user_id, chat_id, {"messages": []}, lambda phase: phase is None, "")
+        self._run(user_id, chat_id, {"messages": []}, lambda phase: phase is None, "", metered=False)
         return chat_id
 
     def owns(self, user_id: str, chat_id: str) -> bool:
@@ -477,13 +479,18 @@ class ChatService:
 
     def _run(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
              refusal: str, title: str | None = None, allowed_state: Callable[[dict], bool] | None = None,
-             prepare: Callable | None = None) -> dict:
+             prepare: Callable | None = None, metered: bool = True) -> dict:
         """prepare(state, turn, recorder) -> (payload, title): work before the graph within the same turn budget,
         model choice and usage (the photos' vision calls)."""
         with self._chat_locks[chat_id]:  # one action per chat at a time
             state = self._state(chat_id)
             if not allowed(state.get("phase")) or (allowed_state is not None and not allowed_state(state)):
                 raise ChatStateError(refusal)
+            if metered and self.model_allowance is not None:
+                try:
+                    self.model_allowance.check(user_id)
+                except QuotaRefused as error:
+                    raise ChatStateError(str(error)) from error
             before = len(state.get("messages", []))
             search_before = state.get("last_search")
             self.progress.start(chat_id, (payload or {}).get("item_kind") or state.get("item_kind"))
@@ -503,6 +510,11 @@ class ChatService:
             finally:
                 self.progress.finish(chat_id)
             turn_usage = recorder.summary(turn.summary())
+            if self.model_allowance is not None:
+                try:
+                    self.model_allowance.add(user_id, int(turn_usage.get("model_calls") or 0))
+                except Exception:  # the answer is kept; the next check fails closed if the store is down
+                    logging.getLogger(__name__).exception("model call counter not updated")
             chat_usage = self.usage.record(user_id, chat_id, turn_usage)
             # Saved in our own words (message.content): Numista data is only added when shown (_as_dict).
             saved = [("user" if isinstance(m, HumanMessage) else "assistant", str(m.content))
@@ -564,6 +576,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     policy = QuotaPolicy.from_settings(settings.get("NUMISTA_MONTHLY_LIMIT"), settings.get("NUMISTA_SAFETY_RESERVE"),
                                        settings.get("NUMISTA_USER_DAILY_LIMIT"), settings.get("NUMISTA_USAGE_OFFSET"))
     quota: Quota = InMemoryQuota(policy)
+    daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
+    model_allowance = InMemoryModelAllowance(daily_model_calls)
     tools = make_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
     atexit.register(memory.start_janitor().set)  # scheduled expiry of catalog data
@@ -580,6 +594,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
         photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy)
+        model_allowance = PostgresModelAllowance(pool, daily_model_calls)
         settings_store = PostgresToolSettings(pool)
         preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
     else:
@@ -600,6 +615,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
+    service.model_allowance = model_allowance
     # The tool switches are no longer on the settings page: the deployment's defaults apply to everyone (switches
     # saved earlier are ignored, not deleted).
     service.tool_settings = ToolSettings(registry, settings_store, deployment, customer_switches=False)
