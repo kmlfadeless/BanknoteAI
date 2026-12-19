@@ -8,8 +8,8 @@ WELCOME = (
 ASK_ERA = "A {kind}. Is it modern (still issued) or historical? Choose below, or choose Unknown."
 
 ASK_PHOTOS = (
-    "Please upload one or two photos of the {kind}: ideally the front and the back. Drop them on the chat or choose "
-    "the files below."
+    "Please upload one or two photos of the {kind}: ideally the front and the back. Drop them on the chat, paste them "
+    "(Ctrl+V), or choose the files below."
 )
 
 PHOTOS_UNREADABLE = (
