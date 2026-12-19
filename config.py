@@ -75,4 +75,4 @@ class Config:
     APP_NAME = "BanknoteAI"
     OPERATOR_NAME = "Kostiantyn Lozhkin"
     CONTACT_EMAIL = "kostiantyn@lozhkin.dev"
-    LEGAL_UPDATED = "17 December 2026"
+    LEGAL_UPDATED = "19 December 2026"
