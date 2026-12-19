@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name check --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
-            -e FLASK_DEBUG=0 -e SECRET_KEY=ci-only "${IMAGE}:${GITHUB_SHA}"
+            -e FLASK_DEBUG=0 -e FLASK_SECRET_KEY=ci-only "${IMAGE}:${GITHUB_SHA}"
           for attempt in $(seq 1 30); do
             status="$(docker inspect --format '{{.State.Health.Status}}' check)"
             [ "${status}" = "healthy" ] && { echo "healthy"; docker rm -f check > /dev/null; exit 0; }
@@ -117,7 +117,8 @@ jobs:
             || { echo "::error::DEPLOY_KNOWN_HOSTS has no entry for DEPLOY_HOST"; exit 1; }
 
       # The app secrets go to the server on stdin (KEY=value lines); the server stores them root-only.
-      # The Flask SECRET_KEY is generated on the server and never leaves it.
+      # The Flask session key (FLASK_SECRET_KEY; the server may still use the older name SECRET_KEY) is generated on
+      # the server and never leaves it.
       - name: Deploy the image
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
