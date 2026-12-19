@@ -23,6 +23,18 @@ in the standard way for native apps (RFC 8252 with PKCE; `app/services/app_token
 | `GET /api/app/me` | who the token signs in as (the app checks a saved token) |
 | `POST /api/app/logout` | revokes this token |
 
+The app's screens read what the website's pages show, as JSON (`app/chat.py`). The buttons use the same `/api/`
+calls as the website's pages.
+
+| Call | What it returns |
+|---|---|
+| `GET /api/chats` | the chat list, last active first |
+| `POST /api/chats/new` | `{"id"}` of a new chat |
+| `GET /api/chat/<id>` | the chat page's view (messages, phase, …), its title, and whether "By photo" is offered |
+| `GET /api/found` | the Found list |
+| `GET /api/photos` | the saved photos ("My photos") |
+| `GET /api/settings` | the AI model choices, "Save my photos", and whether photos are offered |
+
 Rules:
 
 - A token works only for `/api/` paths. A request with an `Authorization` header never uses the website's cookie,
