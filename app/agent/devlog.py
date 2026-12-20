@@ -112,8 +112,7 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
             "numista_max_issuers": numista.MAX_ISSUERS_PER_SEARCH,
             "short_term_memory_seconds": DEFAULT_TTL_SECONDS,
         },
-        "langsmith": ({"project": os.environ.get("LANGSMITH_PROJECT", "default"), "thread_id": chat_id}
-                      if os.environ.get("LANGSMITH_TRACING", "").lower() == "true" else None),
+        "langsmith": _langsmith(chat_id),
         "customer": CUSTOMER,
         "usage": usage or {},
         "failures": failures.of_chat(chat_id),  # sanitized: route and exception type only
@@ -121,6 +120,17 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
         "results": [{k: r.get(k) for k in RESULT_FIELDS} for r in results],
         "final_state": {k: _shape(k, final[k]) for k in STATE_FIELDS if k in final},
     })
+
+
+def _langsmith(chat_id: str) -> dict | None:
+    """Where this chat's traces are, when tracing is on: the agent environment (LANGSMITH_AGENT_ID and
+    LANGSMITH_AGENT_ENVIRONMENT), or a project when no agent is set; the thread is the chat."""
+    if os.environ.get("LANGSMITH_TRACING", "").lower() != "true":
+        return None
+    agent, environment = os.environ.get("LANGSMITH_AGENT_ID"), os.environ.get("LANGSMITH_AGENT_ENVIRONMENT")
+    where = ({"agent_id": agent, "agent_environment": environment} if agent or environment
+             else {"project": os.environ.get("LANGSMITH_PROJECT", "default")})
+    return where | {"thread_id": chat_id}
 
 
 def to_json(log: dict) -> str:

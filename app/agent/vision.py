@@ -14,8 +14,9 @@ Commons, museum sources): ONE call, the photos and those pictures only, never ca
 
 Privacy: the bytes exist only in memory during the request (and, reduced, in `RecentPhotos`). They are re-encoded (EXIF, including any location,
 removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
-sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call). What is kept
-is the typed reading: our model's words about the photo.
+sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call; LangSmith gets a
+metadata-only run around it: counts, whether it worked, time). What is kept is the typed reading: our model's words
+about the photo.
 """
 
 from __future__ import annotations
@@ -198,9 +199,12 @@ class VisionAnalyzer:
                     HumanMessage(content=[{"type": "text", "text": f"The customer's photo of a {kind}:"},
                                           {"type": "image_url",
                                            "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"}}])]
-        with tracing_context(enabled=False):
-            answer = reader.invoke(messages, config=config)
-        return PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+        with _metadata_run("vision_read_photo", config, {"kind": kind, "photos": 1}) as span:
+            with tracing_context(enabled=False):  # the photo would be in the trace
+                answer = reader.invoke(messages, config=config)
+            reading = PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+            span.add_outputs({"read": reading.problem is None})
+        return reading
 
     def same_note(self, photos: list[str], references: list[str], kind: str, config: dict | None = None) -> set[int]:
         """ONE call: which of the reference pictures (base64 JPEG) show the item of the customer's photos. The
@@ -218,10 +222,24 @@ class VisionAnalyzer:
         for number, reference in enumerate(references, 1):
             content += [{"type": "text", "text": f"Reference picture {number}:"}, image(reference)]
         messages = [SystemMessage(prompts.SAME_NOTE_SYSTEM.format(kind=kind)), HumanMessage(content=content)]
-        with tracing_context(enabled=False):
-            answer = reader.invoke(messages, config=config)
-        same = SameNote.model_validate(answer).same if answer else []
-        return {n - 1 for n in same if isinstance(n, int) and 1 <= n <= len(references)}
+        with _metadata_run("vision_same_note", config,
+                           {"kind": kind, "photos": len(photos), "references": len(references)}) as span:
+            with tracing_context(enabled=False):  # the photos and pictures would be in the trace
+                answer = reader.invoke(messages, config=config)
+            same = SameNote.model_validate(answer).same if answer else []
+            matching = {n - 1 for n in same if isinstance(n, int) and 1 <= n <= len(references)}
+            span.add_outputs({"matching": len(matching)})
+        return matching
+
+
+def _metadata_run(name: str, config: dict | None, inputs: dict):
+    """A LangSmith run that only says a vision call happened: counts in, counts out, time and errors; never a
+    picture or a reading. The caller's chat (config metadata `thread_id`) puts it in the chat's thread."""
+    from langsmith import trace
+
+    thread = ((config or {}).get("metadata") or {}).get("thread_id")
+    return trace(name, run_type="chain", inputs=inputs, tags=["metadata_only"],
+                 metadata={"thread_id": thread} if thread else None)
 
 
 # --- From readings to the search ---------------------------------------------------------------------------------

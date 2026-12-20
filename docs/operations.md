@@ -62,6 +62,17 @@ Check the model ids in `.env.example` against the provider before production.
 Runs are traced in LangSmith when `LANGSMITH_TRACING` is on: one thread per chat, our data only. Developers
 (`DEVELOPER_EMAILS`) can download a chat's log (**Load logs**).
 
+Where traces go: an agent environment of the EU workspace (agent addressing), set by `LANGSMITH_ENDPOINT`
+(`https://eu.api.smith.langchain.com`), `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT`, with the secret
+`LANGSMITH_API_KEY`. Both agent settings are needed and `LANGSMITH_PROJECT` must not be set beside them: with half an
+address, or an address and a project, the SDK traces nothing (only a warning at start-up). In production these come
+from the GitHub environment `production` (variables, `LANGSMITH_API_KEY` a secret) through the deploy workflow.
+
+What appears per message: the `banknote_chat` trace with every graph node, the model calls (OpenRouter, with token
+counts), the search agent's and the QA agent's tool calls, and the graph's own tools. The ranking step and the vision
+calls run with tracing off (catalog names, photos) and appear only as metadata-only runs (`ranking_agent`,
+`vision_read_photo`, `vision_same_note`, tag `metadata_only`): counts, tool names, list numbers, outcomes and time.
+
 ### Redaction and privacy of diagnostics (`app/services/redaction.py`)
 
 - **Removed everywhere** (application logs, exception tracebacks, gunicorn logs, developer exports, LangSmith
