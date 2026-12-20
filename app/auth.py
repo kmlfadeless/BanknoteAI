@@ -6,6 +6,7 @@ from flask import (Blueprint, abort, current_app, flash, g, jsonify, make_respon
                    request, session, url_for)
 
 from app.services.app_tokens import CHALLENGE_PATTERN
+from app.services.google_id import GoogleIdTokens, InvalidIdToken
 
 bp = Blueprint("auth", __name__)
 
@@ -115,6 +116,39 @@ def app_token():
     user = service.sign_in_codes.redeem(str(body.get("code") or ""), str(body.get("verifier") or ""))
     if user is None:
         return jsonify(error="The sign-in has expired. Please sign in again."), 400
+    service.remember_user(user["id"], user.get("name"), user.get("email"))
+    response = jsonify(token=service.app_tokens.issue(user), user={"name": user["name"], "email": user["email"]})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _google_ids() -> GoogleIdTokens:
+    """The one-tap sign-in's checks (app/services/google_id.py), for the website's Google client."""
+    return current_app.extensions.setdefault("google_id_tokens",
+                                             GoogleIdTokens(current_app.config["GOOGLE_CLIENT_ID"]))
+
+
+@bp.route("/api/app/google/nonce", methods=["POST"])
+def app_google_nonce():
+    """A single-use nonce for the phone's Google account sheet (10 minutes)."""
+    if _service() is None or not current_app.config["GOOGLE_CLIENT_ID"]:
+        return jsonify(error="Google sign-in is not configured."), 503
+    response = jsonify(nonce=_google_ids().nonces.issue())
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.route("/api/app/google", methods=["POST"])
+def app_google():
+    """The app's one-tap sign-in: Google's ID token (with a nonce from above) for an app token."""
+    service = _service()
+    if service is None or not current_app.config["GOOGLE_CLIENT_ID"]:
+        return jsonify(error="Google sign-in is not configured."), 503
+    body = request.get_json(silent=True) or {}
+    try:
+        user = _google_ids().verify(body.get("id_token"))
+    except InvalidIdToken as error:
+        return jsonify(error=str(error)), 400
     service.remember_user(user["id"], user.get("name"), user.get("email"))
     response = jsonify(token=service.app_tokens.issue(user), user={"name": user["name"], "email": user["email"]})
     response.headers["Cache-Control"] = "no-store"
