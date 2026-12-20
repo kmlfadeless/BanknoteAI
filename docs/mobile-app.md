@@ -13,8 +13,14 @@ there; without a release it disables the button and says the app is not availabl
 
 ## Sign-in
 
-Google allows its sign-in only in the phone's browser, never in an app's own web view. The app therefore signs
-in the standard way for native apps (RFC 8252 with PKCE; `app/services/app_tokens.py`, `app/auth.py`):
+Two ways, both ending with the same app token:
+
+- **One tap** (phones with Google Play services): the phone's own Google account sheet (Android Credential
+  Manager). See "One-tap sign-in" below.
+- **In the browser** (the fallback, e.g. GrapheneOS without Google Play, Huawei): below.
+
+Google allows its sign-in only in the phone's browser, never in an app's own web view. The browser sign-in is
+therefore the standard way for native apps (RFC 8252 with PKCE; `app/services/app_tokens.py`, `app/auth.py`):
 
 1. The app makes a random *verifier* and opens `/app/login?challenge=<SHA-256 of it, base64url>` in the browser.
 2. The customer signs in with Google as on the website. The page after Google links to
@@ -30,6 +36,25 @@ in the standard way for native apps (RFC 8252 with PKCE; `app/services/app_token
 | `POST /api/app/token` | code and verifier → app token |
 | `GET /api/app/me` | who the token signs in as (the app checks a saved token) |
 | `POST /api/app/logout` | revokes this token |
+| `POST /api/app/google/nonce` | a single-use nonce for the one-tap sign-in (10 minutes) |
+| `POST /api/app/google` | `{"id_token"}` from the account sheet → app token, as `/api/app/token` |
+
+### One-tap sign-in
+
+`app/services/google_id.py`. The app asks for a nonce, then shows the account sheet with the website's **Web** client
+ID as `serverClientId` and that nonce. Google returns an ID token, which the app sends to `POST /api/app/google`.
+The website accepts it only if:
+
+- it is signed with one of Google's current keys (fetched from Google and cached as long as Google allows; fetched
+  again when a token names a key that is not in the cache, since Google rotates its keys);
+- the issuer is Google, the audience is `GOOGLE_CLIENT_ID`, it has not expired (a minute's leeway for the phone's
+  clock), and the email is verified;
+- its nonce was issued here and not used before (nonces live in memory, at most 10,000).
+
+The account is Google's `sub`, the same as after the website's own Google sign-in. The ID token is checked and
+dropped, never stored or logged. Google needs an **Android** OAuth client in the same Google Cloud project, with the
+app's package name `dev.lozhkin.banknoteai` and the SHA-1 fingerprint of the key that signs the APK; that client has
+no secret, and the app does not use its ID.
 
 The app's screens read what the website's pages show, as JSON (`app/chat.py`). The buttons use the same `/api/`
 calls as the website's pages.
