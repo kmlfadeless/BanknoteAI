@@ -1,10 +1,12 @@
 // The "Mobile app" page: the version and size of the APK the server offers (nginx serves /download/, not the app).
-// Until the first release there is none: the button is then disabled.
+// Until the first release there is none: the button is then disabled and the QR code (wide screens) hidden.
 (async () => {
   const button = document.getElementById("apk-download");
   const status = document.getElementById("apk-status");
+  const qr = document.getElementById("apk-qr");
   if (!button || !status) return;
   const unavailable = () => {
+    if (qr) qr.hidden = true;
     button.removeAttribute("href");
     button.setAttribute("aria-disabled", "true");
     button.classList.add("disabled");
