@@ -71,8 +71,10 @@ UNITS = {
     "kopek": "kopek kopeks kopeck kopecks kopeyka kopeyki kopeek kopiyka kopiyky kopiyok kapeek kapeyek kapeika "
              "kapeyka kapeiki kopeika kopeiki",
     "ruble": "ruble rubles rouble roubles rubel rubleu rubley rublei rubli",
-    "hryvnia": "hryvnia hryvnias hryvnya hryven hryvni",
-    "karbovanets": "karbovanets karbovantsi karbovantsiv",
+    "hryvnia": "hryvnia hryvnias hryvnya hryvna hryven hryvni hrivna hrivnia hriven hrywnia hrywen hrywni grivna "
+               "grivnas griven",
+    "shah": "shah shahy shahiv shagiv",
+    "karbovanets": "karbovanets karbovantsi karbovantsiv karbovanetz karbowanez karbowanetz karbowanzi karbovantsy",
     "cent": "cent cents",
     "dollar": "dollar dollars",
     "euro": "euro euros",
@@ -134,14 +136,26 @@ _FILLERS = {"thousand", "million", "billion", "trillion", "milliard", "new", "of
 
 
 def unit_of(text: str | None) -> str | None:
-    """The printed unit after the first number: "50 Kapeek" -> "kapeek", "1/2 Penny" -> "penny"; None if none."""
+    """The printed unit after the first number: "50 Kapeek" -> "kapeek", "1/2 Penny" -> "penny"; None if none.
+    A unit from the table further on wins over a word before it: "20 Demo Dollars" -> "dollars"."""
     match = _NUMBER.search(text or "")
     if not match:
         return None
-    for word in re.findall(r"[^\W\d_]+", (text or "")[match.end():].lower()):
-        if word not in _FILLERS:
-            return word
-    return None
+    found = [word for word in re.findall(r"[^\W\d_]+", (text or "")[match.end():].lower()) if word not in _FILLERS]
+    return next((word for word in found if fold(word) in _CANONICAL), found[0] if found else None)
+
+
+# ISO 4217 codes (current and historical) of the units above, as file names use them ("10UAH2015avers.jpg").
+ISO_CODES = {"hryvnia": ("uah",), "karbovanets": ("uak",), "ruble": ("rub", "rur", "sur", "byn", "byr"),
+             "euro": ("eur",), "dollar": ("usd", "cad", "aud", "nzd", "hkd", "sgd"), "pound": ("gbp",),
+             "franc": ("chf", "frf", "bef"), "mark": ("dem",), "markka": ("fim",), "krone": ("dkk", "nok", "sek"),
+             "rupee": ("inr", "pkr", "lkr", "npr"), "yen": ("jpy",), "yuan": ("cny",), "lira": ("itl", "try"),
+             "schilling": ("ats",)}
+
+
+def canonical_unit(word: str | None) -> str | None:
+    """The table's name of a printed unit: "Hryven" -> "hryvnia"; None if not in the table."""
+    return _CANONICAL.get(fold(word)) if word else None
 
 
 def _close(a: str, b: str) -> bool:
@@ -150,9 +164,12 @@ def _close(a: str, b: str) -> bool:
     return a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b[:4]) and b.startswith(a[:4])))
 
 
-def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str] = ()) -> bool | None:
+def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str] = (),
+              record: bool = False) -> bool | None:
     """True / False when the printed units can be compared, None when one is missing or unknown (missing evidence).
-    Two units from the table are compared by the table only: a model-suggested alias never overrides it."""
+    Two units from the table are compared by the table only: a model-suggested alias never overrides it.
+    record: b is a catalog record's unit. When ours (a) is a unit from the table and the record prints another word
+    that is none of its spellings ("10 hryven" against "10 Shahiv"), that is another currency: False."""
     if not a or not b:
         return None
     known_a, known_b = _CANONICAL.get(fold(a)), _CANONICAL.get(fold(b))
@@ -161,6 +178,10 @@ def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str]
     if any(_close(c, b) or (known_b and _CANONICAL.get(fold(c)) == known_b)
            for c in (a, *aliases) if c):
         return True
+    if record and known_a and not known_b:
+        if len(fold(b)) < 3:
+            return None
+        return any(same_name(b, spelling) for spelling in UNITS[known_a].split())
     return None
 
 
@@ -190,5 +211,5 @@ def compare_denominations(ours: str | None, theirs: str | None, aliases: tuple[s
         return None
     if a != b:
         return "conflict"
-    unit = same_unit(our_unit or unit_of(ours), their_unit or unit_of(theirs), aliases)
+    unit = same_unit(our_unit or unit_of(ours), their_unit or unit_of(theirs), aliases, record=True)
     return "match" if unit else "conflict" if unit is False else "amount"

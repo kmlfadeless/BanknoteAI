@@ -1,4 +1,5 @@
 Flask==3.1.2
+Werkzeug==3.1.9  # imported directly (ProxyFix, app/__init__.py); Flask's own version
 gunicorn==23.0.0
 python-dotenv==1.2.1
 Authlib==1.9.12
@@ -9,8 +10,12 @@ langchain==1.7.0
 langchain-core==1.9.5
 langchain-openai==1.8.10
 langsmith==0.17.0
+openai==3.74.1  # imported directly (LengthFinishReasonError, app/agent/llm.py); langchain-openai's version
+pydantic==2.14.4  # the schemas of the tools, the state and the answers; langchain-core's version
 langgraph-checkpoint-postgres==3.3.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
 Pillow==12.1.0
+numpy==2.5.5  # the picture comparison (app/agent/picture_check.py); OpenCV's version
+opencv-python-headless==5.1.0.95  # same printed design: the photo vs catalog pictures (app/agent/picture_check.py), CPU only
 tzdata==2026.6  # the zones of the times shown (app/services/timezones.py), independent of the system's zone files

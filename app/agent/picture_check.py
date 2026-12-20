@@ -85,6 +85,125 @@ def alike(ours: list[Signature], theirs: list[Signature]) -> bool:
                for a in ours for b in theirs for bits, colour in [distance(a, b)] for max_bits, max_colour in TIERS)
 
 
+# --- Same printed design: feature matching (OpenCV ORB), for the customer's photo -----------------------------------
+# Keypoints of both pictures (greyscale, at most MATCH_SIDE px), matched (ratio test) and checked for one consistent
+# perspective (RANSAC homography): the points that agree. Robust to a photo at an angle, on a table, in other light.
+# Calibrated on Commons pictures of the 10 hryvnia issues (20 Dec 2026), simulated photos (tilted, on wood, JPEG 70):
+# the same design 130-650 points (also another scan of it: a 2006 photo vs the 2015 scan 300), another design 0-6.
+MATCH_SIDE = 800
+SAME_DESIGN = 25  # points from which two pictures show the same design
+OTHER_DESIGN = 15  # below: another design (chance agreements of many keypoints stay under it)
+FULL_SCORE = 120  # points that count as a score of 1
+
+
+@dataclass(frozen=True)
+class Design:
+    keypoints: tuple
+    descriptors: object  # numpy array
+
+
+def design(data: bytes) -> Design | None:
+    """The picture's keypoints; None if it cannot be read (or OpenCV is not installed)."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return None
+    try:
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L")
+        image.thumbnail((MATCH_SIDE, MATCH_SIDE))
+        keypoints, descriptors = cv2.ORB_create(nfeatures=3000).detectAndCompute(np.array(image), None)
+    except Exception as error:
+        log.info("picture features: %s", type(error).__name__)
+        return None
+    if descriptors is None or len(keypoints) < 8:
+        return None
+    return Design(tuple(keypoints), descriptors)
+
+
+def matched_points(a: Design, b: Design) -> int:
+    """How many keypoints of the two pictures agree on one perspective (0: none)."""
+    import cv2
+    import numpy as np
+
+    pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(a.descriptors, b.descriptors, k=2)
+    good = [m for m, n in (p for p in pairs if len(p) == 2) if m.distance < 0.75 * n.distance]
+    if len(good) < 8:
+        return 0
+    source = np.float32([a.keypoints[m.queryIdx].pt for m in good])
+    target = np.float32([b.keypoints[m.trainIdx].pt for m in good])
+    _, mask = cv2.findHomography(source, target, cv2.RANSAC, 6.0)
+    return int(mask.sum()) if mask is not None else 0
+
+
+def photo_designs(photos_b64: list[str]) -> list[Design]:
+    """The customer's photos (base64 JPEG, in memory) as keypoints; unreadable ones are skipped."""
+    import base64
+
+    out = []
+    for photo in photos_b64:
+        try:
+            found = design(base64.b64decode(photo))
+        except Exception:
+            found = None
+        if found is not None:
+            out.append(found)
+    return out
+
+
+MAX_PHOTO_PICTURES = 6  # pictures compared with the customer's photos in the one vision call
+REFERENCE_SIDE = 640  # pixels: a reference picture as sent to the vision model
+
+
+class PhotoCheck:
+    """A second check, by our vision model: do open-licence pictures show the item of the customer's photos? Used
+    when the catalog's picture could not confirm them (not downloadable, or no picture). ONE call for all of them
+    (app/agent/vision.py `same_note`); only the customer's photos and those pictures are sent, never catalog data.
+    (photos, pictures, kind, config) -> (the pictures that show it, a verdict for the developer log)."""
+
+    def __init__(self, same_note, timeout: float = 6.0, session: requests.Session | None = None):
+        self._same_note = same_note
+        self._session = session or requests.Session()
+        self._session.headers["User-Agent"] = "banknote-finder/1.0 (picture check)"
+        self._timeout = timeout
+
+    def __call__(self, photos: list[str], found: list[Picture], kind: str,
+                 config: dict | None = None) -> tuple[list[Picture], str]:
+        if not photos or not found:
+            return [], ""
+        asked = found[:MAX_PHOTO_PICTURES]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            downloaded = list(pool.map(self._reference, [p.image for p in asked]))
+        usable = [(p, d) for p, d in zip(asked, downloaded) if d]
+        if not usable:
+            return [], "not checked (pictures not downloaded)"
+        try:
+            same = self._same_note(photos, [d for _, d in usable], kind, config)
+        except Exception as error:  # no answer: nothing confirmed, never a failed list
+            log.warning("photo check failed: %s", type(error).__name__)
+            return [], f"not checked ({type(error).__name__})"
+        kept = [p for i, (p, _) in enumerate(usable) if i in same]
+        return kept, f"{len(kept)} of {len(usable)} show the photographed note"
+
+    def _reference(self, url: str) -> str | None:
+        """The picture as a small base64 JPEG; None if it cannot be downloaded or read."""
+        import base64
+
+        try:
+            response = self._session.get(url, timeout=self._timeout)
+            response.raise_for_status()
+            if len(response.content) > MAX_BYTES or not response.headers.get("Content-Type", "").startswith("image/"):
+                return None
+            with Image.open(io.BytesIO(response.content)) as image:
+                image.thumbnail((REFERENCE_SIDE, REFERENCE_SIDE))
+                out = io.BytesIO()
+                image.convert("RGB").save(out, "JPEG", quality=80)
+            return base64.b64encode(out.getvalue()).decode("ascii")
+        except Exception as error:
+            log.info("photo check download: %s", type(error).__name__)
+            return None
+
+
 class PictureCheck:
     """Called by the graph (`Dependencies.pictures_check`): (Commons pictures, Numista picture links) ->
     (the Commons pictures that look like one of Numista's, a short verdict for the developer log)."""
@@ -101,14 +220,55 @@ class PictureCheck:
         if self._clock() < self._refused_until:
             return found, "not checked (Numista refuses picture downloads)"
         with ThreadPoolExecutor(max_workers=4) as pool:  # Numista's first: without them nothing to compare
-            theirs = [s for group in pool.map(self._signatures, numista[:2]) if group for s in group]
+            theirs = [r for r in pool.map(self._read, numista[:2]) if r is not None]
             if not theirs:
                 return found, "not checked (no Numista picture)"
-            ours_all = list(pool.map(self._signatures, [p.image for p in found]))
-        kept = [p for p, ours in zip(found, ours_all) if ours and alike(ours, theirs)]
+            ours_all = list(pool.map(self._read, [p.image for p in found]))
+        kept = [p for p, ours in zip(found, ours_all) if ours is not None and self._same(ours, theirs)]
         return kept, f"{len(kept)} of {len(found)} look alike"
 
-    def _signatures(self, url: str) -> list[Signature] | None:
+    def _read(self, url: str) -> tuple[list[Signature], Design | None] | None:
+        """One download: the picture's signatures and its keypoints."""
+        data = self._download(url)
+        if not data:
+            return None
+        try:
+            return signature(data), design(data)
+        except Exception as error:
+            log.info("picture check: %s", type(error).__name__)
+            return None
+
+    @staticmethod
+    def _same(ours, theirs) -> bool:
+        """Alike by the signatures, or the same printed design by feature matching (a photo at an angle, another
+        scan: the signatures miss about a third of those)."""
+        if alike(ours[0], [s for sig, _ in theirs for s in sig]):
+            return True
+        return ours[1] is not None and any(d is not None and matched_points(ours[1], d) >= SAME_DESIGN
+                                           for _, d in theirs)
+
+    def photo_similarity(self, photos: list[Design], numista: list[str]) -> dict:
+        """The customer's photos vs the item's catalog pictures (front, back; downloaded into memory only, never
+        kept): {"score": 0..1, "points": matched points, "same_design": bool} or {"score": None, "why": ...}.
+        Only these numbers leave this function (the ranking agent gets them, never the pictures)."""
+        if not photos:
+            return {"score": None, "why": "no customer photo"}
+        if self._clock() < self._refused_until:
+            return {"score": None, "why": "catalog pictures unavailable"}
+        if not numista:
+            return {"score": None, "why": "the catalog has no picture"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            theirs = [d for d in pool.map(self._design, numista[:2]) if d is not None]
+        if not theirs:
+            return {"score": None, "why": "catalog picture not downloadable"}
+        points = max(matched_points(a, b) for a in photos for b in theirs)
+        return {"score": round(min(1.0, points / FULL_SCORE), 2), "points": points, "same_design": points >= SAME_DESIGN}
+
+    def _design(self, url: str) -> Design | None:
+        data = self._download(url)
+        return design(data) if data else None
+
+    def _download(self, url: str) -> bytes | None:
         try:
             response = self._session.get(url, timeout=self._timeout)
             refused = response.status_code in (403, 429) or response.headers.get("cf-mitigated")
@@ -121,7 +281,7 @@ class PictureCheck:
             response.raise_for_status()
             if len(response.content) > MAX_BYTES or not response.headers.get("Content-Type", "").startswith("image/"):
                 return None
-            return signature(response.content)
-        except Exception as error:  # an unreadable picture: not compared
-            log.info("picture check: %s", type(error).__name__)
+            return response.content
+        except Exception as error:  # not downloadable: not compared
+            log.info("picture download: %s", type(error).__name__)
             return None

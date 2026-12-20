@@ -8,7 +8,7 @@
 - Every structured model answer is read leniently: valid decimal / fractional / zero values never raise.
 """
 
-from app.agent import countries, prompts
+from app.agent import countries, replies
 from app.agent.llm import describe_criteria
 from app.agent.overview import of_currency, of_value
 from app.agent.schemas import (
@@ -203,7 +203,7 @@ def test_a_rejected_item_returns_only_after_a_correction_of_what_it_was_rejected
 
 def test_a_reconsidered_item_is_explained_in_the_list():
     ref = ResultRef(id="a", number=2, kind="banknote", numista_id="N#1", reconsidered=["denomination"])
-    text = prompts.results_texts([ref], {"item_kind": "banknote"}, SearchObjective(), countries.name_of, [], False)
+    text = replies.results_texts([ref], {"item_kind": "banknote"}, SearchObjective(), countries.name_of, [], False)
     assert "Number 2: you ruled it out earlier" in text["footer"] and "the face value" in text["footer"]
 
 

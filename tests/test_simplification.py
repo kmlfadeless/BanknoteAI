@@ -11,6 +11,7 @@ J: model calls in a normal search
 """
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +21,7 @@ from app.domain.objective import SearchMode, SearchObjective, ThemeTerm
 from app.services import search_flow
 from app.services.redaction import redact, redact_obj, sensitive_key
 from app.tools import build_registry
-from app.tools.settings import InMemoryToolSettings, ToolSettings
+from app.tools.settings import InMemoryToolSettings
 from tests.test_scenarios import FIXTURE, FixtureCatalog, found_visible, note
 
 ALL = build_registry().enabled({}, {})
@@ -121,6 +122,10 @@ def test_b_comparator_and_ranking_agree_on_units():
     ("50 kopecks", "50 Kapeek", "match"), ("1 Rouble", "1 Ruble", "match"), ("1 rupee", "1 Rupees", "match"),
     ("1/2 Penny", "½ Penny", "match"), ("2½ Shillings", "2 1/2 shillings", "match"),
     ("100", "200", "conflict"), ("10 Rupees", None, None),
+    # A currency we know against a record printing another word: another currency (the 10 hryven search).
+    ("10 hryven", "10 Shahiv", "conflict"), ("10 hryven", "10 Karbowanez", "conflict"),
+    ("10 hryven", "10 Hryven", "match"), ("10 hryvnia", "10 Hrywen", "match"),
+    ("10 hryven", "10 Lorem", "conflict"), ("10 lorem", "10 Hryven", "amount"),  # only a known unit of ours rules out
 ])
 def test_c_unit_pairs(ours, theirs, expected):
     assert compare_denominations(ours, theirs) == expected
@@ -200,8 +205,8 @@ def test_g_switched_off_knowledge_is_not_used_by_direct_calls():
 
 
 def test_g_switched_off_theme_notes_give_no_reference_hypotheses_in_a_chat(fx):
-    fx.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "demo"})
-    fx.service.tool_settings.update("user-1", {"search_theme_knowledge": False})
+    on = build_registry().enabled({"search_theme_knowledge": False}, {"catalog": "demo"})
+    fx.service.tool_settings = SimpleNamespace(enabled=lambda user_id: on, store=InMemoryToolSettings())
     squirrel_search(fx)
     assert all(i["source"] != "reference" for i in fx.state()["identifications"])
 

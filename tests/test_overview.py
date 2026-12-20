@@ -1,6 +1,6 @@
 """A currency in general: all its items in one list, from ONE catalog request (app/agent/overview.py)."""
 
-from app.agent import prompts
+from app.agent import replies
 from app.agent.overview import by_face_value, of_currency, years_text
 from app.agent.schemas import CurrencyOverview, ItemDetails, NoteName
 
@@ -70,7 +70,7 @@ def test_an_overview_without_a_place_asks_for_the_country(chat):
     chat.brain.overview_info = None
     chat.start()
     reply = chat.say("show me all the old banknotes", intent="overview", criteria_update={})
-    assert reply["messages"][-1]["text"] == prompts.OVERVIEW_NEED_PLACE
+    assert reply["messages"][-1]["text"] == replies.OVERVIEW_NEED_PLACE
 
 
 NAMED = DEMO_DOLLAR.model_copy(update={"notes": [

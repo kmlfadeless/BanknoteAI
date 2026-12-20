@@ -1,0 +1,18 @@
+{
+ "photos": [
+  {
+   "chat_id": "chat-1",
+   "chat_title": "20 Demo Dollars 2003, Demo Republic",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "id": "photo-2",
+   "url": "/api/chat/chat-1/photos/photo-2"
+  },
+  {
+   "chat_id": "chat-1",
+   "chat_title": "20 Demo Dollars 2003, Demo Republic",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "id": "photo-1",
+   "url": "/api/chat/chat-1/photos/photo-1"
+  }
+ ]
+}

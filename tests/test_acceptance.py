@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from app.agent import prompts
+from app.agent import replies
 from app.agent.numista import NumistaCatalog
 from app.agent.schemas import Identification
 from app.services.quota import InMemoryQuota, QuotaPolicy
@@ -106,7 +106,7 @@ def test_429_pauses_the_catalog_and_the_chat_stays_usable(chat):
     chat.graph_deps.catalog = numista
     chat.start()
     reply = chat.say(intent="describe", criteria_update=UAH_100)
-    assert prompts.CATALOG_PAUSED in reply["messages"][-1]["text"]
+    assert replies.CATALOG_PAUSED in reply["messages"][-1]["text"]
     again = chat.say("what else can you tell me?", intent="describe", criteria_update={"denomination": "200"})
     assert session.count("/types") == 1  # paused: nothing more is sent, but the chat still answers
     assert again["messages"]
@@ -117,7 +117,7 @@ def test_an_exhausted_quota_keeps_the_chat_usable_without_requests(chat):
     session = with_numista(chat, [[note(1001, "100 Hryven")]], quota=quota)
     chat.start()
     reply = chat.say(intent="describe", criteria_update=UAH_100)
-    assert session.calls == [] and prompts.CATALOG_PAUSED in reply["messages"][-1]["text"]
+    assert session.calls == [] and replies.CATALOG_PAUSED in reply["messages"][-1]["text"]
 
 
 def test_a_double_click_on_more_details_sends_one_request(chat):

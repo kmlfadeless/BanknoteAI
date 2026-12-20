@@ -77,7 +77,7 @@ class NumistaCatalog:
         return [self._from_search_hit(h, kind).model_copy(update={"requested_number": wanted}) for h in found]
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
-               year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
+               year_to: int | None, trace: list[dict], value: str | None = None) -> list[ItemDetails]:
         zero_euro = ZERO_EURO_CODE in codes  # its notes of all countries: the country is filtered locally
         issuer = next(iter(self._issuer_codes([ZERO_EURO_CODE] if zero_euro else codes, country_name, year_from,
                                               year_to)), None)
@@ -90,6 +90,8 @@ class NumistaCatalog:
             trace.append({"skipped": "browse", "reason": "no catalog issuer for the place"})
             return []  # all countries of a period: too broad for one page
         params = self._base_params(kind) | {"issuer": issuer} | self._date(year_from, year_to)
+        if value:  # the face value as a word of the title ("10" finds "10 Hryven", not "100 Hryven")
+            params |= {"q": value}
         return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,

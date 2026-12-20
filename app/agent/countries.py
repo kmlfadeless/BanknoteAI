@@ -164,11 +164,6 @@ def in_regions(code: str, regions: list[str]) -> bool:
     return bool(entry and set(entry.regions) & set(regions))
 
 
-def countries_in_regions(regions: list[str], year_from: int | None = None, year_to: int | None = None) -> list[str]:
-    return [c.code for c in countries().values()
-            if set(c.regions) & set(regions) and c.status != "fantasy" and c.active_in(year_from, year_to)]
-
-
 def _without_years(name: str) -> str:
     """"Russian Empire (1547-1917)" -> "Russian Empire"; "Ukraine (civil war)" stays as it is."""
     return re.sub(r"\([^)]*\d[^)]*\)", " ", name)

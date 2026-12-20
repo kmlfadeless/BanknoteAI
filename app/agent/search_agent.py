@@ -33,7 +33,7 @@ from app.agent.compare import Comparator
 from app.agent.schemas import Identification, ItemKind, SearchCriteria
 from app.services import budget
 from app.tools.builtin import SEARCH_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
 
 log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
@@ -160,7 +160,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
     """The loop: model -> tool calls -> observations -> model ..., until a catalog lookup ran, the model decided to
     ask or to stop, or a limit was reached. Failures are reported as outcomes, never turned into a search here."""
     context.services["search"] = job
-    tools = registry.as_langchain(context, SEARCH_AGENT_TOOLS)
+    tools = registry.offered(context, SEARCH_AGENT_TOOLS)
     names = [t.name for t in tools]
     agent_run = AgentRun(tools_offered=names)
     if not any(n in names for n in CATALOG_TOOLS):
@@ -189,6 +189,8 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
             return agent_run
         for call in reply.tool_calls:
             try:
+                if call["name"] not in names:  # only the tools of this step
+                    raise ToolRefused(call["name"], "not a tool of the search step")
                 if job.settled:  # nothing after a lookup or a decision runs in this turn (recorded as refused)
                     raise ToolRefused(call["name"], "this turn already has a catalog lookup or a decision")
                 observation = registry.call(call["name"], call.get("args") or {}, context)
@@ -196,9 +198,11 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
             except ToolRefused as error:
                 observation, status = {"refused": error.reason}, "refused"
             except Exception as error:  # a tool failure is an observation, not a crash
-                log.warning("search tool %s failed: %s", call["name"], type(error).__name__)
+                log.warning("search tool %s failed: %s", known_tool(call["name"], registry.names()),
+                            type(error).__name__)
                 observation, status = {"error": type(error).__name__}, "error"
-            agent_run.steps.append({"tool": call["name"], "args": _safe_args(call.get("args")), "outcome": status})
+            agent_run.steps.append({"tool": known_tool(call["name"], registry.names()), "args": _safe_args(call.get("args")),
+                                    "outcome": status})
             if call["name"] in KNOWLEDGE_TOOLS and status == "ok":
                 agent_run.retrieval.append(call["name"])
             messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),

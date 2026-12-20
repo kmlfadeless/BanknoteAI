@@ -61,7 +61,7 @@ from app.agent.graph import Dependencies, build_graph
 from app.agent.memory import ShortTermMemory
 from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis
 from app.agent.service import ChatService
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 
 
 class ScriptedBrain:
@@ -143,7 +143,7 @@ def chat():
     brain, qa, store, clock, catalog = ScriptedBrain(), FakeQAAgent(), InMemoryResultsStore(), Clock(), DemoCatalog()
     pictures = FakePictures()
     memory = ShortTermMemory(ttl_seconds=3600, clock=clock)
-    deps = Dependencies(brain=brain, tools=make_tools(pictures), store=store, qa_agent=qa, catalog=catalog,
+    deps = Dependencies(brain=brain, tools=make_graph_tools(pictures), store=store, qa_agent=qa, catalog=catalog,
                         memory=memory, comparator=LocalComparator())
     chats = InMemoryChatStore()
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, chats, catalog)
@@ -184,6 +184,11 @@ def chat():
 INTEGRATION_FIXTURES = {"chat", "fx", "client", "pool", "app"}
 
 
+def pytest_addoption(parser):
+    parser.addoption("--export-api-fixtures", action="store_true", default=False,
+                     help="write the /api/ contract responses to tests/fixtures/api/ (tests/test_api_contract.py)")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "integration: offline end-to-end test (graph, service, web app, database)")
     config.addinivalue_line("markers", "llm: live model test through OpenRouter (make test-llm only)")
@@ -202,4 +207,4 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture(autouse=True)
 def no_retry_wait(monkeypatch):
     """Commons retries a busy search after a pause: none in tests."""
-    monkeypatch.setattr("app.agent.pictures.RETRY_AFTER", 0)
+    monkeypatch.setattr("app.agent.pictures.RETRY_AFTER", (0, 0))

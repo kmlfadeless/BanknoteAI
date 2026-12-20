@@ -137,6 +137,15 @@ def test_browse_is_one_request_per_country_and_needs_a_country():
     assert catalog(empty).browse("coin", [], "", None, None, []) == [] and empty.calls == []
 
 
+def test_browse_with_a_face_value_asks_only_for_that_value_in_the_same_one_request():
+    session = FakeSession(search_results=[[hit(TYPE_420)]])
+    trace = []
+    catalog(session).browse("banknote", ["ca"], "Canada", None, None, trace, value="10")
+    [params] = [p for path, p in session.calls if path == "/types"]
+    assert params["issuer"] == "canada" and params["q"] == "10" and "date" not in params
+    assert trace[-1]["query"]["q"] == "10"  # our own parameter, in the developer log
+
+
 def test_a_search_sends_one_request_even_when_nothing_is_found():
     session = FakeSession(search_results=[[], [hit(TYPE_420)]])
     assert catalog(session).search("coin", SearchCriteria(countries=["ca"], denomination="7 Shillings"), limit=5) == []

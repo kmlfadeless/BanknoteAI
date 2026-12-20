@@ -7,8 +7,9 @@ and one catalog lookup per turn.
 *Why:* catalog quota and data terms must hold whatever the model does.
 
 **D2. One automatic catalog search per turn.**
-More searches happen only by an explicit choice (**One more search**). Details and figures run on their own
-buttons and are reused.
+More searches happen only by an explicit choice (**One more search**). Besides that search, a turn may read up to
+two metadata lists (issuers, object types; cached) and preload the details of one confidently matched item. Details
+and figures otherwise run on their own buttons (one request each) and are reused.
 *Why:* the Numista quota is small (2000 a month). A double click or a retry must not spend it.
 
 **D3. Evidence, not the model's order, ranks results.**
@@ -16,7 +17,7 @@ buttons and are reused.
 an outcome (strong, tentative, ambiguous, weak, empty), and separate statuses for verification and theme. Country
 and years alone are never strong while the defining visual feature is unverified.
 *Why:* the order is explainable and testable. A number the customer typed is not evidence; the record must carry
-it.
+it. Since D27, evidence decides which results are shown; the model's ranking step then orders them.
 
 **D4. Our own reference data for RAG, in JSON.**
 Countries, aliases and issuer notes are validated JSON with sources, retrieved by hybrid local search.
@@ -26,8 +27,11 @@ Countries, aliases and issuer notes are validated JSON with sources, retrieved b
 See [operations.md](operations.md).
 *Why:* Numista's terms.
 
-**D6. Tools are switchable per user, and plugins come from one package.**
-*Why:* the course asks for a tool UI and plugins. Limiting plugins to `app.plugins.*` keeps loading safe.
+**D6. Tools are LangChain `@tool` functions in a small registry, and plugins come from one package.**
+The registry decides per run which tools an agent may use (deployment, phase, dependencies), checks every call
+again and charges the turn's budget once. Per-customer switches existed for a while and were removed (D25).
+*Why:* function calling the standard LangChain way, with permissions and limits decided by the server, not the
+model. Limiting plugins to `app.plugins.*` keeps loading safe.
 
 **D7. Search by photo: one vision call per photo, photos not kept by default.**
 First prepared and switched off; now always on. Each photo (at most two) is read by one vision call of the chosen
@@ -92,9 +96,9 @@ model answer into a tool loop and make the request budget harder to bound; a sep
 *Why:* one call, an explicit input for the search step, and the fast paths (the customer's catalogue number, one
 plan for the customer's country) skip the search model entirely.
 
-**D18. Switches apply to direct calls too.**
-(The switches are no longer offered to customers, see D25; the rule still holds in the code.) The tool switches gate
-our knowledge wherever it is used: reference hypotheses and theme notes need `search_theme_knowledge`, issuer notes
+**D18. A tool that is off is off for direct calls too.**
+(Tools are off only when the deployment lacks them, see D25.) The enabled set gates our knowledge wherever it is
+used: reference hypotheses and theme notes need `search_theme_knowledge`, issuer notes
 and the "which issuer?" question need `search_issuer_knowledge`, not only the search step's tool calls. Internal
 operations (the country finder, ranking, unit comparison) are not tools and cannot be switched off.
 
@@ -145,8 +149,8 @@ does not prove when an item circulated.
 
 **D25. Search settings keep only what a customer understands.**
 The page offers the AI model (two allowed models) and "Save my photos", plus clearing all data and removing the
-account (each confirmed). The tool switches and local-only mode were removed from the page; switches saved earlier
-are ignored. Temperature, output tokens and reasoning effort stay fixed in code.
+account (each confirmed). The tool switches and local-only mode were removed; switches saved earlier are ignored
+and deleted with the account. Temperature, output tokens and reasoning effort stay fixed in code.
 *Why:* customers are not expected to know what a tool or a temperature is; the developer settings stay in
 configuration.
 
@@ -156,3 +160,18 @@ Wikimedia Commons User-Agent is built from the app's name and contact, and the s
 (`FLASK_SECRET_KEY`): without it the app does not start in production. A daily limit of AI model calls per
 customer (`LLM_USER_DAILY_LIMIT`, default 150) protects the OpenRouter key.
 *Why:* every setting is a way to misconfigure production; a missing key must stop a deploy, not weaken it.
+
+**D27. The model ranks the shown results with tools; the server checks its reasons.**
+After the search, `app/agent/ranking_agent.py` gives the model photo similarity, fit to the description and its own
+free-picture searches as tools, and it orders the results. The server keeps every result in the list, keeps a reason
+only if a tool's result supports it, and keeps a result of the photo's design before one of another design.
+*Catalog data and external models (the site owner's rule, 20 Dec 2026):* from a catalog record, only the item's
+name, its years and its standard catalogue number (Pick for banknotes, Krause-Mishler for coins) may go to an
+external model, and only where useful: today, the ranking brief and its picture searches. Not the Numista N#, not a
+record link, not descriptions, catalog pictures, printing or mintage figures or any other field. Models refer to
+results by their list numbers; the conversation they see is our replies without N# and links
+(`render.for_model`). Our own hypotheses, scores, comparisons, list numbers and the customer's words are ours and may
+be sent. The N# and links stay where they are needed: catalog lookups, the database, cards, Found, the source line
+and the web and Android API.
+*Why:* the local ranking could not tell apart notes of one value (10 hryven of 1918 and of 2004) and never used the
+customer's photo; the N# tells a model nothing it needs.

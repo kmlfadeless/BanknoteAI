@@ -210,7 +210,7 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
     if customer.value is not None:
         if record.value is None:
             evidence.append(Code.VALUE_UNKNOWN)
-        elif record.value == customer.value and same_unit(customer.unit, record.unit) is not False:
+        elif record.value == customer.value and same_unit(customer.unit, record.unit, record=True) is not False:
             evidence.append(Code.VALUE_MATCH)
             points += weights.value
         elif "denomination" not in customer.soft:
@@ -284,7 +284,7 @@ def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], link
         if hypothesis.value is not None and record.value is not None:
             # Equal amounts are not the same face value: 50 kopeks are not 50 rubles. An unknown unit is no
             # contradiction. The customer's own amount is counted once (above), the hypothesis adds its unit.
-            unit = same_unit(hypothesis.unit, record.unit, hypothesis.unit_aliases)
+            unit = same_unit(hypothesis.unit, record.unit, hypothesis.unit_aliases, record=True)
             if hypothesis.value != record.value or unit is False:
                 h_codes.append(Code.HYPOTHESIS_VALUE_CONFLICT)
                 h_points -= weights.hypothesis_field

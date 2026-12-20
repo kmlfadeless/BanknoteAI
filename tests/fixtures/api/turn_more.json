@@ -1,0 +1,65 @@
+{
+ "chat_title": "Demo Republic dollars",
+ "found_count": 1,
+ "kind": "banknote",
+ "messages": [
+  {
+   "picker": {
+    "footer": "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
+    "intro": "I found one possible banknote. Open **More details** to compare it with yours:",
+    "items": [
+     {
+      "ai": false,
+      "checkable": false,
+      "country": "Demo Republic",
+      "ids": "",
+      "images": [],
+      "note": "",
+      "number": 1,
+      "numista_id": "N#D3",
+      "source": "Source: Numista · N#D3",
+      "status": "not verified · catalog confirms: face value",
+      "title": "50 Demo Dollars (Demo Republic)",
+      "url": null,
+      "years": "2010"
+     }
+    ],
+    "mine_buttons": true,
+    "mine_label": "This is mine",
+    "more_search": true,
+    "revision": 2
+   },
+   "role": "assistant",
+   "text": "I found one possible banknote. Open **More details** to compare it with yours:\n1. **50 Demo Dollars (Demo Republic)**, 2010\n   Source: Numista · N#D3\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
+  }
+ ],
+ "mine": [],
+ "more_search": true,
+ "phase": "results",
+ "photo_offered": false,
+ "usage": {
+  "chat": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_usd": 0.0,
+   "currency": "USD",
+   "messages": 4,
+   "model_calls": 0,
+   "picture_queries": 4,
+   "tokens_in": 0,
+   "tokens_out": 0
+  },
+  "message": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_source": "unknown",
+   "cost_usd": null,
+   "currency": "USD",
+   "model_calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0
+  }
+ },
+ "user_photos": null,
+ "user_text": null
+}

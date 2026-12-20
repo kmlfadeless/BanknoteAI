@@ -19,7 +19,7 @@ from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore
 from app.agent.schemas import SearchCriteria
 from app.agent.service import ChatService
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 from app.tools import build_registry
 from tests.conftest import FakePictures, LIVE_LLM
 from tests.live import budget
@@ -37,7 +37,7 @@ def workflow(model, fixture):
     # Same in-memory production wiring as tests/live/test_live_llm.py. No external catalog or image client.
     registry = build_registry(None)
     store, memory = InMemoryResultsStore(), ShortTermMemory(ttl_seconds=3600)
-    deps = Dependencies(brain=LlmBrain(model), tools=make_tools(FakePictures()), store=store,
+    deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store,
                         qa_agent=build_qa_agent(model, registry), catalog=fixture, memory=memory,
                         comparator=LocalComparator(), registry=registry, search_model=model, lazy_pictures=True)
     graph = build_graph(deps, checkpointer=InMemorySaver())

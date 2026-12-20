@@ -1,0 +1,7 @@
+{
+ "token": "app-token-1",
+ "user": {
+  "email": "ann@example.org",
+  "name": "Ann"
+ }
+}

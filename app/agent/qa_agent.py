@@ -1,19 +1,20 @@
 """Agent that answers questions about the item(s) found in a chat (results and selected phases).
 
-The model gets a short index of the listed items (number, N#, our title) and retrieves what it needs through tools:
+The model gets a short index of the listed items (list number, catalog record yes/no, our title) and retrieves what it needs through tools:
 `get_identification` (our hypothesis for one item), `compare_identifications`, the reference notes and currency
-finder (app/knowledge), the period reader and plugins such as the calendar converter. The tools offered are the
-customer's enabled ones (Search settings), and every call is checked again by the registry. All tool results are
-our own data: the model is an external provider (no Numista data allowed).
+finder (app/knowledge) and plugins such as the calendar converter: the `@tool`s of `QA_TOOLS` (app/tools/builtin.py)
+that are on in this deployment. LangChain's `create_agent` runs them; the middleware passes every call through the
+registry (permission checked again, tool budget, log). The run's `ToolContext` reaches the tools in the agent's
+config, never in the model's arguments. All tool results are our own data: the model is an external provider (no
+Numista data allowed).
 """
 
 from __future__ import annotations
 
-import threading
-
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import ensure_config
 
 from app.agent.middleware import BanknoteQAMiddleware, QAContext
 from app.knowledge.retriever import search_knowledge
@@ -26,7 +27,6 @@ class QAAgent:
 
     def __init__(self, model: BaseChatModel, registry: ToolRegistry, knowledge=search_knowledge) -> None:
         self._model, self._registry, self._knowledge = model, registry, knowledge
-        self._lock = threading.Lock()
 
     def tool_context(self, context: QAContext) -> ToolContext:
         enabled = context.enabled_tools if context.enabled_tools is not None else self._registry.enabled({}, {})
@@ -35,13 +35,13 @@ class QAAgent:
 
     def invoke(self, payload: dict, context: QAContext):
         tool_context = self.tool_context(context)
-        tools = self._registry.as_langchain(tool_context, QA_TOOLS)
+        tools = self._registry.offered(tool_context, QA_TOOLS)
         model = self._model.for_role("qa") if hasattr(self._model, "for_role") else self._model
         agent = create_agent(
             model,
             tools=tools,
             middleware=[
-                BanknoteQAMiddleware(),
+                BanknoteQAMiddleware(self._registry, tool_context),
                 # Cost and loop protection for one answer.
                 ModelCallLimitMiddleware(run_limit=5, exit_behavior="end"),
                 ToolCallLimitMiddleware(run_limit=6, exit_behavior="continue"),
@@ -49,7 +49,10 @@ class QAAgent:
             context_schema=QAContext,
             name="qa_agent",
         )
-        result = agent.invoke(payload, context=context)
+        # The run's config as the graph node has it (callbacks, thread), plus the tools' context.
+        config = ensure_config()
+        config = {"configurable": {**config.get("configurable", {}), **tool_context.config()["configurable"]}}
+        result = agent.invoke(payload, context=context, config=config)
         result["tool_calls"] = tool_context.calls  # our own log: tool, outcome, ms
         return result
 

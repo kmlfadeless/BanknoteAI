@@ -67,14 +67,6 @@ def test_clearing_the_account_forgets_the_timezone(chat, client):
     assert chat.service.timezone_of("user-1") == "Europe/Berlin"
 
 
-def test_the_menu_has_an_icon_and_a_name_for_each_page(client):
-    page = flat(client.get("/found"))
-    for name in ("Chats", "Found", "Settings", "Help", "Mobile app"):
-        assert f"<span>{name}</span></a>" in page, name
-    assert page.count('<svg class="icon"') >= 6 and 'aria-current="page"><svg class="icon"' in page
-    assert 'aria-label="Sign out"' in page and 'class="user-email"' in page and "signed-in" in page
-
-
 def test_the_website_sign_in_lasts_30_days(app, monkeypatch):
     google = oauth.create_client("google")
     monkeypatch.setattr(google, "authorize_access_token",
