@@ -27,8 +27,18 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
    - `identify_item` uses the photo hypotheses instead of the identification call; then the usual search,
      ranking, pictures and result cards.
 
+5. Pictures of the results (`app/services/enrichment.py`): Commons pictures that fit a catalog result by their
+   names but that Numista's picture could not confirm (not downloadable, no picture; or, for a strong match without
+   conflicts, the local comparison failed) are compared with the customer's photos by ONE vision call
+   (`VisionAnalyzer.same_note`, `picture_check.PhotoCheck`: at most 6 pictures, 3 a result, sent as 640 px JPEGs).
+   Those that show the photographed item are shown as checked; the verdict is `photo_check` in the developer log.
+   The call is within the turn's model calls, counted in the chat's usage (not as a message) and in the daily AI
+   limit. Only the photos and those open-licence pictures are sent: never catalog data.
+
 ## Privacy
 
+The reduced photos also stay in the server's memory for at most an hour (`vision.RecentPhotos`, forgotten when the
+chat is deleted) for the picture check of step 5: never on disk.
 The bytes live only in memory during the request. They go to the LLM provider (OpenRouter) only: never to the
 catalog or the picture sources, never to the database, the checkpoints, the logs, the developer log or LangSmith
 (the vision call runs with tracing off). The page says: "Your photos are analyzed by our AI provider and are not

@@ -47,8 +47,11 @@ we ask for your consent, you can withdraw it at any time.</p>
 <p>When you search by photo, each photo is first reduced (at most 1280 pixels a side) and re-saved without its
 metadata, such as the camera model and the place where it was taken. It is then <strong>sent to our AI provider
 (OpenRouter, and through it the provider of the AI model in use)</strong>, which reads the banknote or coin on it for
-the search. The photo is not sent to the catalogue, to the picture sources, to LangSmith or to anyone else.</p>
-<p>By default the photo is <strong>not stored</strong>: it is used for the search and then forgotten; the chat
+the search. After the search, the AI model may also compare your photo with freely licensed pictures of the results
+(for example from Wikimedia Commons), to show only pictures of your banknote or coin. The photo is not sent to the
+catalogue, to the picture sources, to LangSmith or to anyone else.</p>
+<p>By default the photo is <strong>not stored</strong>: it is used for the search and then forgotten (for that
+comparison, the reduced photo stays in our server’s memory for at most one hour, never on disk); the chat
 keeps only what was read from it (for example “1000 hryvnia, Ukraine, 2019”). If you switch on <strong>Save my
 photos</strong> in Settings, the reduced photo is saved with the chat, shown only to you, and deleted when you
 remove it on the My photos page, delete the chat, or clear your account.</p>

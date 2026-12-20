@@ -81,6 +81,10 @@ class Dependencies:
     # (the pictures that look alike, a verdict for the log). The default keeps them all (tests, no network).
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] = field(
         default=lambda found, numista: (found, ""))
+    # The customer's photos vs the open-licence pictures the catalog's picture could not confirm (ChatService
+    # `check_with_photo`): (chat id, pictures, kind) -> (the pictures that show the photographed item, a verdict).
+    # None: no such check (tests, no vision model).
+    photo_check: Callable[[str, list[Picture], str], tuple[list[Picture], str]] | None = None
     registry: ToolRegistry = field(default_factory=build_registry)  # typed tools and plugins (app/tools)
     search_model: object | None = None  # a chat model with bind_tools: the tool-calling search step (None: plans)
     knowledge: Callable[..., list[dict]] = search_knowledge  # our reference notes (app/knowledge)

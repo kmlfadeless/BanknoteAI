@@ -9,6 +9,10 @@ The sources, in priority order: Wikimedia Commons, then the museum sources whose
 * Museum records: Smithsonian and Europeana are always asked (when configured), also for items that already have a
   picture or every fact, so the item gets the link to its page there. Smithsonian's record keeps all its facts;
   Europeana's adds its link and only the facts still missing.
+* A search by photo: Commons pictures that fit a result by their names but that the catalog's picture could not
+  confirm (no picture to compare with, or not downloadable; or, for a strong match, a comparison that failed) are
+  compared with the customer's photos by our vision model, one call (`Dependencies.photo_check`): those that show
+  the photographed item are shown as checked.
 One switch (`find_pictures`, off in local-only mode) turns them all off.
 """
 
@@ -23,6 +27,7 @@ from app.agent.state import MAX_RESULTS_SHOWN
 from app.services import budget
 
 OPEN_SOURCE_QUERIES = 2  # per fallback source: its best queries
+PHOTO_CHECK_PER_ITEM = 3  # a result's pictures compared with the customer's photos (front and back first)
 
 
 def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) -> dict:
@@ -57,6 +62,10 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
         if verdict:
             checked[ref.numista_id] = verdict
     report = {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}
+    if deps.photo_check is not None and found:
+        by_photo = _check_with_photo(deps, chat_id, shown, found, checked, state["item_kind"])
+        if by_photo:
+            report["photo_check"] = by_photo
     if deps.open_sources:  # the developer log shows which fallback sources were on and what each one did
         report["active"] = [source.name for source in deps.open_sources]
         report["sources"] = _cascade(deps, chat_id, shown, queries, turn) if queries else {
@@ -80,6 +89,39 @@ def _match(deps, chat_id: str, ref: ResultRef, found: list[Picture]) -> tuple[li
     state_of = "verified" if verdict and not verdict.startswith("not checked") else "unverified"
     return ([p.model_copy(update={"check": state_of}) for p in pictures.front_and_back(kept)], verdict,
             len(fitting) - len(kept))
+
+
+def _check_with_photo(deps, chat_id: str, shown: list[ResultRef], found: list[Picture], checked: dict[str, str],
+                      kind: str) -> str:
+    """The pictures the catalog's picture did not confirm, compared with the customer's photos (one vision call for
+    all results): only for catalog results without a confirmed picture, whose catalog picture could not be compared
+    or, for a strong match without conflicts, did not look alike (that comparison misses about a third of the same
+    notes: photos at an angle, other scans). The verdict for the developer log; "" when nothing was asked."""
+    asked: list[tuple[ResultRef, list[Picture]]] = []
+    for ref in shown:
+        if ref.ai_only or any(p.check == "verified" for p in ref.pictures):
+            continue
+        item = deps.memory.get(chat_id, ref.catalog_key)
+        if item is None:
+            continue
+        verdict = checked.get(ref.numista_id, "")
+        compared = bool(verdict) and not verdict.startswith("not checked")
+        if compared and not (ref.confidence == "strong" and not ref.conflicts):
+            continue
+        fitting = pictures.fitting(item, found)
+        first = pictures.front_and_back(fitting)
+        candidates = (first + [p for p in fitting if p not in first])[:PHOTO_CHECK_PER_ITEM]
+        if candidates:
+            asked.append((ref, candidates))
+    if not asked:
+        return ""
+    kept, verdict = deps.photo_check(chat_id, [p for _, group in asked for p in group], kind)
+    confirmed = {p.image for p in kept}
+    for ref, group in asked:
+        mine = [p for p in group if p.image in confirmed]
+        if mine:
+            ref.pictures = [p.model_copy(update={"check": "verified"}) for p in pictures.front_and_back(mine)]
+    return verdict
 
 
 def _cascade(deps, chat_id: str, shown: list[ResultRef], queries: list[str], turn) -> dict:
