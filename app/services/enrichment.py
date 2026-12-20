@@ -2,13 +2,12 @@
 `find_pictures` tool), used by the graph's `find_pictures` node or after the list is published
 (`ChatService.enrich_pictures`).
 
-The sources, in priority order: Wikimedia Commons, then the museum sources whose credentials are set
-(Smithsonian Open Access, Europeana: app/integrations/open_sources.py).
+The sources, in priority order: Wikimedia Commons, then the museum source when its credentials are set
+(Smithsonian Open Access: app/integrations/open_sources.py).
 * Pictures: an item keeps the pictures of the first source whose pictures fit it and pass the check (Commons,
-  Smithsonian, Europeana; Numista's in memory otherwise): a later source never replaces them.
-* Museum records: Smithsonian and Europeana are always asked (when configured), also for items that already have a
-  picture or every fact, so the item gets the link to its page there. Smithsonian's record keeps all its facts;
-  Europeana's adds its link and only the facts still missing.
+  Smithsonian; Numista's in memory otherwise): a later source never replaces them.
+* Museum records: Smithsonian is always asked (when configured), also for items that already have a picture, so the
+  item gets the link to its page there, with the record's facts.
 * A search by photo: Commons pictures that fit a result by their names but that the catalog's picture could not
   confirm (no picture to compare with, or not downloadable; or, for a strong match, a comparison that failed) are
   compared with the customer's photos by our vision model, one call (`Dependencies.photo_check`): those that show
@@ -186,13 +185,11 @@ def _search(source, queries: list[str]) -> tuple[list, dict]:
 
 
 def _add_facts(ref: ResultRef, facts: OpenSourceFact) -> bool:
-    """One record per museum (its link, the item's page there). The first record keeps all its facts; a later one
-    (Europeana after Smithsonian) keeps its link and only the facts none of the earlier records has, never
-    overwriting them. False: that museum's record is already there."""
+    """One record per museum (its link, the item's page there), with all its facts. False: that museum's record is
+    already there."""
     if any(f.source == facts.source for f in ref.open_sources):
         return False
-    known = {name for f in ref.open_sources for name in OpenSourceFact.FIELDS if getattr(f, name)}
-    ref.open_sources.append(facts.model_copy(update={name: "" for name in known}))
+    ref.open_sources.append(facts)
     return True
 
 

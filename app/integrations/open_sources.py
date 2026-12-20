@@ -1,10 +1,10 @@
-"""Open-licence pictures and museum records beyond Wikimedia Commons: the museum sources of the picture enrichment
-(app/services/enrichment.py), in this order after Commons:
+"""Open-licence pictures and museum records beyond Wikimedia Commons: the museum source of the picture enrichment
+(app/services/enrichment.py), after Commons:
 
-1. Smithsonian Open Access (`SMITHSONIAN_API_KEY`): CC0 pictures and CC0 museum metadata (the National Numismatic
-   Collection first, then the whole Smithsonian if it has nothing);
-2. Europeana (`EUROPEANA_API_KEY`): open-licence pictures; its metadata is CC0.
+- Smithsonian Open Access (`SMITHSONIAN_API_KEY`): CC0 pictures and CC0 museum metadata (the National Numismatic
+  Collection first, then the whole Smithsonian if it has nothing).
 
+(Europeana was a second source until 20 Dec 2026; records saved from it still load: app/agent/schemas.py.)
 A source exists only when its credentials are set (`configured_sources`). What is sent: the same short queries as
 for Commons, made from OUR OWN data only (app/agent/pictures.py `queries`): no Numista data leaves the app. What
 comes back may be saved with a result (pictures with author and licence; museum facts with their link): it is never
@@ -13,8 +13,7 @@ Numista's data.
 Every source: one short timeout, answers cached in memory for a day, and any error (network, 401, 429, an unexpected
 answer) gives no finds, never a failed search. Errors are logged by type only: a request URL may carry a key.
 
-The parsers follow the APIs' record structure (Smithsonian Open Access v1.0, Europeana Search API v2 with
-`profile=rich`); they read every field defensively (a missing or differently shaped field is skipped),
+The parser follows the API's record structure (Smithsonian Open Access v1.0); it reads every field defensively (a missing or differently shaped field is skipped),
 and only the fields named below are kept. `status(query)` says what the last search of a query returned (raw hits,
 usable records, the error's kind) for the developer log.
 """
@@ -167,59 +166,6 @@ def _labelled(entries: list, labels: tuple[str, ...]) -> str:
     return "; ".join(dict.fromkeys(f for f in found if f))
 
 
-# --- Europeana ---------------------------------------------------------------------------------------------------
-# Open licences only (the search asks for reusability=open): the rights statement's link -> its short name.
-OPEN_RIGHTS = (("publicdomain/zero", "CC0"), ("publicdomain/mark", "Public Domain Mark"),
-               ("licenses/by-sa/", "CC BY-SA"), ("licenses/by/", "CC BY"))
-
-
-class EuropeanaSource(OpenSource):
-    """`GET https://api.europeana.eu/record/v2/search.json` with `reusability=open` and `media=true`. The record's
-    API link carries the key: never kept; the public page is built from the record id."""
-
-    API = "https://api.europeana.eu/record/v2/search.json"
-    PAGE = "https://www.europeana.eu/item"
-    name = "europeana"
-
-    def __init__(self, api_key: str, **kwargs):
-        super().__init__(**kwargs)
-        self._key = api_key
-
-    def _search(self, query: str) -> tuple[list[OpenFind], int]:
-        body = self._get(self.API, {"wskey": self._key, "query": query, "reusability": "open", "media": "true",
-                                    "rows": ROWS, "profile": "rich"})
-        if body.get("success") is False:
-            raise ValueError("unsuccessful answer")
-        items = [item for item in body.get("items") or [] if isinstance(item, dict)]
-        return [f for f in (self._find(item) for item in items) if f], len(items)
-
-    def _find(self, item: dict) -> OpenFind | None:
-        """`id` (the public page: PAGE + id; `link` and `guid` may carry the key: never read), `title`,
-        `edmPreview` / `edmIsShownBy`, `rights`, `dcCreator` / `dataProvider` / `edmDataProvider`, `year`,
-        `dcDescription`, `dcFormat` (lists of strings, sometimes language maps)."""
-        record = _text(item.get("id"))
-        if not re.fullmatch(r"/[\w\-./]+", record):
-            return None
-        page = f"{self.PAGE}{record}"
-        title = _first(item.get("title"))
-        image = _link(_first(item.get("edmPreview")) or _first(item.get("edmIsShownBy")))
-        rights = _first(item.get("rights"))
-        licence = next((name for part, name in OPEN_RIGHTS if part in rights), "")
-        version = re.search(r"/(\d\.\d)/?$", rights)
-        if licence.startswith("CC BY") and version:  # "CC BY-SA 4.0": the licence asks for its version
-            licence += f" {version.group(1)}"
-        if not (title and image and licence):
-            return None
-        author = _first(item.get("dcCreator")) or _first(item.get("dataProvider")) or _first(
-            item.get("edmDataProvider"))
-        picture = Picture(file=title, image=image, page=page, author=author[:200], licence=licence,
-                          side=_side(title), source="europeana")
-        facts = OpenSourceFact(source="Europeana", url=page, licence="CC0", title=title[:200],
-                               years=_first(item.get("year"))[:100], material=_first(item.get("dcFormat"))[:200],
-                               notes=_first(item.get("dcDescription"))[:TEXT_LIMIT])
-        return OpenFind(picture=picture, facts=facts)
-
-
 # --- Helpers and configuration -----------------------------------------------------------------------------------
 def _text(value) -> str:
     return " ".join(str(value).split()) if isinstance(value, (str, int, float)) else ""
@@ -229,15 +175,6 @@ def _link(value) -> str:
     """A web link from another service, or "": only http(s) links ever reach a page (never "javascript:")."""
     text = _text(value)
     return text if re.match(r"https?://[^\s\"'<>]+$", text) else ""
-
-
-def _first(value) -> str:
-    """Europeana fields are lists (sometimes language maps): the first plain value."""
-    if isinstance(value, list):
-        return next((t for t in (_text(v) for v in value) if t), "")
-    if isinstance(value, dict):
-        return next((_first(v) for v in value.values() if _first(v)), "")
-    return _text(value)
 
 
 def _side(title: str) -> str:
@@ -251,6 +188,4 @@ def configured_sources(settings: dict) -> list[OpenSource]:
     found: list[OpenSource] = []
     if settings.get("SMITHSONIAN_API_KEY"):
         found.append(SmithsonianSource(settings["SMITHSONIAN_API_KEY"]))
-    if settings.get("EUROPEANA_API_KEY"):
-        found.append(EuropeanaSource(settings["EUROPEANA_API_KEY"]))
     return found

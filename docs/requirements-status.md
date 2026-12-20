@@ -44,7 +44,7 @@ Bonus points ask for at least 2 medium and 1 hard task: 6 medium and 3 hard are 
 |---|---|---|---|
 | 1 | Token usage and costs | Done | Under each reply: model calls, tokens and cost; chat totals at `/api/chat/<id>/usage`. The cost comes from OpenRouter's usage accounting; calls without a reported cost are marked unknown (`app/services/usage.py`). |
 | 2 | Long-term or short-term memory | Done | Long-term: the PostgreSQL checkpointer (chat state), chats, Found, saved photos, preferences. Short-term: catalog data in process memory only, with an expiry (`app/agent/memory.py`), as the Numista terms require. |
-| 3 | One more tool calling an external API | Done | `search_catalog` / `search_by_catalog_number` (Numista), `search_free_pictures` and the graph's `find_pictures` (Wikimedia Commons), museum records (Smithsonian Open Access, Europeana). |
+| 3 | One more tool calling an external API | Done | `search_catalog` / `search_by_catalog_number` (Numista), `search_free_pictures` and the graph's `find_pictures` (Wikimedia Commons), museum records (Smithsonian Open Access). |
 | 4 | User authentication and personalisation | Done | Google sign-in (web and app). Per customer: AI model, "Save my photos", timezone, Found, My photos, chat history; clearing all data and removing the account each need a confirmation. |
 | 5 | Users rate responses; feedback improves the agent | Not done | No rating buttons. **This is mine** confirms a result but is not used to tune the agent. |
 | 6 | 5+ tools, a UI to enable or disable them, a plugin system | Partly | **Done:** 15 model-callable LangChain `@tool`s in three agent groups plus 3 capability flags, in a registry with server-side permissions ([tools.md](tools.md)); a plugin system (`app/plugins/`, example `convert_calendar_year`). **Not any more:** the on/off switches were on the settings page and were removed to keep it simple; tools follow the deployment. **Comment:** plugins are added by the developer, not by customers at runtime. |
@@ -59,7 +59,7 @@ Bonus points ask for at least 2 medium and 1 hard task: 6 medium and 3 hard are 
 | 2 | LLM observability (LangSmith, Langfuse) | Done | LangSmith: one `banknote_chat` trace per message with graph nodes, model calls and the search and QA agents' tool calls; ranking and vision as metadata-only runs; one thread per chat; redaction; traces sent to an agent environment (EU). **Verified:** offline (what would be sent) and one synthetic trace delivered to the production agent environment. **Not yet verified:** traces of the deployed application, which need the deploy with `LANGSMITH_AGENT_ID` (and the infrastructure change that accepts it). |
 | 3 | AI evaluation report with Ragas or DeepEval | Not done | Live model tests on manual cases (`tests/live/`, scenarios in `tests/live/extended/scenarios.json`) and the offline suite exist, but no Ragas or DeepEval report and no measured accuracy. |
 | 4 | An agent that learns from user feedback | Not done | Depends on Medium 5 (ratings). |
-| 5 | External data sources to enrich knowledge | Done | Numista (search, details, printing figures), Wikimedia Commons pictures, Smithsonian Open Access and Europeana museum records; each metered with its own limits. |
+| 5 | External data sources to enrich knowledge | Done | Numista (search, details, printing figures), Wikimedia Commons pictures, Smithsonian Open Access museum records; each metered with its own limits. |
 
 ## LLM critique (Easy 1)
 
