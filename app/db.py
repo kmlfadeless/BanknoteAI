@@ -76,7 +76,7 @@ CREATE INDEX IF NOT EXISTS search_results_found ON search_results (user_id) WHER
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS pictures jsonb NOT NULL DEFAULT '[]';
 -- An AI suggestion's status ("AI suggestion, not verified in the catalog"), its numista_id is '' until matched.
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT '';
--- Museum records that show the item (Smithsonian Open Access, Europeana: link and CC0 facts), never Numista's data.
+-- Museum records that show the item (Smithsonian Open Access, Europeana in older rows: link and CC0 facts), never Numista's data.
 ALTER TABLE search_results ADD COLUMN IF NOT EXISTS open_sources jsonb NOT NULL DEFAULT '[]';
 
 -- Catalog request allowance (app/services/quota.py): aggregate counters only, no catalog content.

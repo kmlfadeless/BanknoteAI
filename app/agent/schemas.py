@@ -418,7 +418,8 @@ class Identifications(BaseModel):
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------
 # Where an open-licence picture comes from: its name on the page ("" = Wikimedia Commons, also in older rows).
-# "openverse": only pictures saved before that source was removed (19 Dec 2026), so those rows still load.
+# "openverse" and "europeana": only pictures saved before those sources were removed (19 and 20 Dec 2026), so those
+# rows still load and keep their credit.
 PICTURE_SOURCES = {"": "Wikimedia Commons", "smithsonian": "Smithsonian Open Access", "europeana": "Europeana",
                    "openverse": "Openverse"}
 
@@ -434,7 +435,7 @@ class Picture(BaseModel):
     author: str = ""
     licence: str = ""
     side: Literal["obverse", "reverse", ""] = ""
-    source: Literal["", "smithsonian", "europeana", "openverse"] = ""  # "": Wikimedia Commons; "openverse": legacy
+    source: Literal["", "smithsonian", "europeana", "openverse"] = ""  # "": Commons; europeana, openverse: legacy
     # Compared with the catalog's own picture (in memory only): verified (looks alike), unverified (could not be
     # compared). Rejected ones (look different) are never shown or saved.
     check: Literal["verified", "unverified", ""] = ""
@@ -445,10 +446,10 @@ class Picture(BaseModel):
 
 
 class OpenSourceFact(BaseModel):
-    """A museum record that shows the item (Smithsonian Open Access, Europeana): its link and its open (CC0) facts.
-    Saved with the result. Never Numista's data: only what that museum's record says."""
+    """A museum record that shows the item (Smithsonian Open Access): its link and its open (CC0) facts. Saved with
+    the result. Never Numista's data: only what that museum's record says."""
 
-    source: Literal["Smithsonian", "Europeana"]
+    source: Literal["Smithsonian", "Europeana"]  # "Europeana": records saved before 20 Dec 2026 (still shown)
     url: str  # the record's public page
     licence: str = "CC0"  # of the metadata
     title: str = ""  # the record's own title
@@ -507,7 +508,7 @@ class ResultRef(BaseModel):
     shared_hypothesis: int = 0  # how many listed records share this hypothesis (0/1: none)
     revision: int = 0  # the published list this reference belongs to (stale list actions are refused)
     pictures: list[Picture] = Field(default_factory=list)  # open licence (app/services/enrichment.py)
-    # Museum records that show the item (Smithsonian first, Europeana filling only what it lacks): our saved data.
+    # Museum records that show the item (Smithsonian; Europeana in rows saved earlier): our saved data.
     open_sources: list[OpenSourceFact] = Field(default_factory=list)
     # Rejected earlier in this chat, shown again because the customer since corrected these fields (said so).
     reconsidered: list[str] = Field(default_factory=list)

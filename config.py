@@ -47,10 +47,8 @@ class Config:
     # AI model calls one customer may cause per UTC day (protects the OpenRouter key; one search is a few calls).
     LLM_USER_DAILY_LIMIT = os.environ.get("LLM_USER_DAILY_LIMIT", "150")
 
-    # Museum pictures and records after Commons (app/integrations/open_sources.py). Each source
-    # is used only when its credentials are set; the "Pictures" switch in the search settings turns them all off.
+    # Museum pictures and records after Commons (app/integrations/open_sources.py), used only when the key is set.
     SMITHSONIAN_API_KEY = os.environ.get("SMITHSONIAN_API_KEY", "")  # Smithsonian Open Access (api.data.gov key)
-    EUROPEANA_API_KEY = os.environ.get("EUROPEANA_API_KEY", "")
 
     # Accounts that may download a chat's developer log (comma separated emails).
     DEVELOPER_EMAILS = {e.strip().lower() for e in os.environ.get("DEVELOPER_EMAILS", "").split(",") if e.strip()}
