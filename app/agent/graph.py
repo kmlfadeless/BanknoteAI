@@ -28,7 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
-from app.agent import countries, overview, prompts, render, vision
+from app.agent import countries, overview, prompts, render, replies, vision
 from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain, describe_criteria
@@ -93,7 +93,7 @@ class Dependencies:
     # The fallback open-licence sources after Commons, in priority order (app/integrations/open_sources.py): only
     # those whose credentials are set. Switched on and off with `find_pictures`.
     open_sources: list = field(default_factory=list)
-    # The ranking step (app/tools/ranking_agent.py, runs with `search_model`): the customer's photos of the chat (in
+    # The ranking step (app/agent/ranking_agent.py, runs with `search_model`): the customer's photos of the chat (in
     # memory, base64 JPEG) and our photo-vs-catalog-picture similarity ((photo signatures, catalog links) -> score).
     customer_photos: Callable[[str], list[str]] | None = None
     picture_similarity: Callable[[list, list[str]], dict] | None = None
@@ -210,11 +210,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     # --- Nodes: start of a chat, buttons (program logic, no LLM) ----------------------------------------------
     def ask_item_kind(state: SearchState) -> dict:
         """The first message of a chat, before any customer input. The page shows the Banknote / Coin buttons."""
-        return {**_say(prompts.WELCOME), "phase": "choose_kind"}
+        return {**_say(replies.WELCOME), "phase": "choose_kind"}
 
     def set_item_kind(state: SearchState) -> dict:
         """A click on Banknote or Coin: the kind came with the run's input. Next: Modern / Historical / Unknown."""
-        return {**_say(prompts.ASK_ERA.format(kind=state["item_kind"])), "phase": "choose_era",
+        return {**_say(replies.ASK_ERA.format(kind=state["item_kind"])), "phase": "choose_era",
                 "method": "description", "objective": SearchObjective().model_dump(mode="json")}
 
     def set_era(state: SearchState) -> dict:
@@ -237,8 +237,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if state.get("phase") == "choose_method":
             update["objective"] = SearchObjective().model_dump(mode="json")
         if state.get("method_choice") == "photo":
-            return {**_say(prompts.ASK_PHOTOS.format(kind=kind)), **update, "phase": "await_photos", "method": "photo"}
-        return {**_say(prompts.ASK_DESCRIPTION.format(kind=kind)), **update, "phase": "describe",
+            return {**_say(replies.ASK_PHOTOS.format(kind=kind)), **update, "phase": "await_photos", "method": "photo"}
+        return {**_say(replies.ASK_DESCRIPTION.format(kind=kind)), **update, "phase": "describe",
                 "method": "description"}
 
     def read_photos(state: SearchState) -> dict:
@@ -250,7 +250,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         found = vision.groups(readings, kind)
         if not found:
             reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
-            return {**_say(prompts.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None}
+            return {**_say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None}
         analysis = InputAnalysis(intent="describe", criteria_update=vision.criteria_update(found))
         result, _ = apply_message({**state, "analysis": analysis.model_dump(), "phase": "describe"}, scan_text=False)
         hypotheses = [i.model_dump() for i in (vision.identification(g) for g in found) if i]
@@ -259,14 +259,14 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 "agent_question": None, "search_decision": None}
 
     def ask_description(state: SearchState) -> dict:
-        return _say(prompts.ASK_DESCRIPTION.format(kind=state["item_kind"]))
+        return _say(replies.ASK_DESCRIPTION.format(kind=state["item_kind"]))
 
     def ask_period(state: SearchState) -> dict:
         """Chosen by the clarification policy when the period is the most useful open question: buttons Modern /
         Old / I don't know (the customer may also type the years)."""
         objective = dialogue.ask_record(objective_of(state), dialogue.Decision("ask_period", ["period"],
                                                                                decision_of(state).code))
-        return {**_say(prompts.ASK_PERIOD.format(kind=state["item_kind"])), "phase": "choose_period",
+        return {**_say(replies.ASK_PERIOD.format(kind=state["item_kind"])), "phase": "choose_period",
                 "period_asked": True, "objective": objective.model_dump(mode="json"),
                 "clarification_rounds": state.get("clarification_rounds", 0) + 1}
 
@@ -287,11 +287,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                              "statuses": dialogue.statuses(objective, criteria)}}
 
     def ask_years(state: SearchState) -> dict:
-        return _say(prompts.ASK_YEARS)
+        return _say(replies.ASK_YEARS)
 
     # --- Nodes: reading a message -----------------------------------------------------------------------------
     def reply_not_english(state: SearchState) -> dict:
-        return _say(prompts.NOT_ENGLISH)
+        return _say(replies.NOT_ENGLISH)
 
     def analyze_input(state: SearchState) -> dict:
         items = "; ".join(
@@ -308,10 +308,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def defect_notice(state: SearchState) -> dict:
         analysis = _analysis(state).model_copy(update={"mentions_defect": False})
-        return {**_say(prompts.DEFECT_NOTICE), "analysis": analysis.model_dump()}
+        return {**_say(replies.DEFECT_NOTICE), "analysis": analysis.model_dump()}
 
     def reply_off_topic(state: SearchState) -> dict:
-        return _say(prompts.OFF_TOPIC.format(target=state["item_kind"]))
+        return _say(replies.OFF_TOPIC.format(target=state["item_kind"]))
 
     def apply_message(state: SearchState, scan_text: bool = True) -> tuple[dict, dialogue.TurnResult]:
         """Applies the analyzer's typed reading of the message (what is the issuer, where it was bought, what is ruled
@@ -448,7 +448,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if decision.action == "ask" and decision.fields and not catalog_listed(state) \
                 and not len(state.get("catalog_hits") or []) > MAX_RESULTS_SHOWN:
             objective = dialogue.ask_record(objective, decision)
-            return {**_say(prompts.question_for(decision.fields[0], objective.mode, state["item_kind"])),
+            return {**_say(replies.question_for(decision.fields[0], objective.mode, state["item_kind"])),
                     "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
         too_many = len(state.get("catalog_hits", [])) > MAX_RESULTS_SHOWN
         reason = prompts.REASON_TOO_MANY if too_many else prompts.REASON_TOO_BROAD
@@ -458,16 +458,16 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def acknowledge(state: SearchState) -> dict:
         """The message changed nothing that a new search could use ("any" after a list): no request."""
         objective = objective_of(state)
-        return _say(prompts.ACKNOWLEDGE.format(objective=prompts.describe_objective(
+        return _say(replies.ACKNOWLEDGE.format(objective=replies.describe_objective(
             objective, _criteria(state), state["item_kind"], countries.name_of)))
 
     def explain_insufficient(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """Nothing a search could start from, and nothing left worth asking: say so honestly (no request)."""
         objective, criteria = objective_of(state), _criteria(state)
         notes = search_flow.knowledge_notes(deps, criteria, objective, tools_on(runtime))
-        text = prompts.INSUFFICIENT.format(kind=state["item_kind"])
+        text = replies.INSUFFICIENT.format(kind=state["item_kind"])
         if notes:
-            text += "\n\n" + "\n".join([prompts.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
+            text += "\n\n" + "\n".join([replies.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
         return _say(text)
 
     # --- Nodes: search ----------------------------------------------------------------------------------------
@@ -512,10 +512,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                   theme_status="unverified" if objective_of(state).required_themes() else "",
                                   revision=revision))
         if not refs:
-            return _say(prompts.NOTHING_ELSE_ON_PAGE)
-        message = render.results_message(refs, state["item_kind"], intro=prompts.CONSIDERED_INTRO,
-                                         footer=prompts.CONSIDERED_FOOTER, revision=revision,
-                                         mine_label=prompts.SAVE_LABEL)
+            return _say(replies.NOTHING_ELSE_ON_PAGE)
+        message = render.results_message(refs, state["item_kind"], intro=replies.CONSIDERED_INTRO,
+                                         footer=replies.CONSIDERED_FOOTER, revision=revision,
+                                         mine_label=replies.SAVE_LABEL)
         save_results(state, runtime, refs, visible=False)
         return {"messages": [message], "results": [r.model_dump() for r in refs], "result_revision": revision,
                 "published_revision": revision, "considered": considered[MAX_RESULTS_SHOWN:], "phase": "results",
@@ -555,7 +555,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def rank_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """Our model orders the shown catalog results with tools (photo similarity, fit to the description, its own
-        free-picture searches): app/tools/ranking_agent.py. Skipped for a currency overview, without a tool-calling
+        free-picture searches): app/agent/ranking_agent.py. Skipped for a currency overview, without a tool-calling
         model, or with fewer than two catalog results."""
         return search_flow.rank_with_agent(deps, state, runtime.context.user_id, runtime.context.chat_id,
                                            tools_on(runtime))
@@ -589,7 +589,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         codes = criteria.countries or (country_codes(customer_place, year_from, year_to) if customer_place else []) \
             or (country_codes(info.country, year_from, year_to) if info and info.country else [])
         if not (codes or country):
-            return {**_say(prompts.OVERVIEW_NEED_PLACE), "overview_plan": None}
+            return {**_say(replies.OVERVIEW_NEED_PLACE), "overview_plan": None}
         return {"overview_plan": {"info": info.model_dump() if info else None, "country": country, "codes": codes,
                                   "years": [year_from, year_to]}}
 
@@ -666,7 +666,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 "considered": [{"id": i.id, "found_by": "currency overview"} for i in kept if i not in shown_items]}
 
     def report_no_overview(state: SearchState) -> dict:
-        return _say(prompts.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
+        return _say(replies.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
 
     def present_overview(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The overview's answer: a few representative examples of the page (lowest to highest value), saved in
@@ -676,7 +676,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         deps.store.add(chat_id, runtime.context.user_id, kind, refs)
         info = CurrencyOverview(**plan["info"]) if plan["info"] else None
         year_from, year_to = plan["years"]
-        intro = prompts.OVERVIEW_INTRO.format(
+        intro = replies.OVERVIEW_INTRO.format(
             kinds=f"{kind.capitalize()}s",
             currency=(info.currency if info else _criteria(state).currency) or "currency",
             country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to),
@@ -684,8 +684,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         coverage = state.get("last_search", {}).get("page_coverage", "unknown")
         full_page = state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE
         count = state.get("last_search", {}).get("kept", len(refs))
-        template = prompts.OVERVIEW_FOOTER_PAGE if coverage == "partial" or (coverage == "unknown" and full_page) \
-            else prompts.OVERVIEW_FOOTER
+        template = replies.OVERVIEW_FOOTER_PAGE if coverage == "partial" or (coverage == "unknown" and full_page) \
+            else replies.OVERVIEW_FOOTER
         footer = template.format(shown=len(refs), count=count, kinds_lower=f"{kind}s", kind=kind)
         message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
                                          revision=state.get("result_revision", 0))
@@ -693,7 +693,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 "results_saved": True, "selected_item_ids": [], "identifications": [], "catalog_hits": []}
 
     def report_search_error(state: SearchState) -> dict:
-        return _say(state.get("search_error") or prompts.SEARCH_FAILED)
+        return _say(state.get("search_error") or replies.SEARCH_FAILED)
 
     def report_without_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The search step (or a rule) decided that a catalog request would not help now: say why, with our sourced
@@ -701,19 +701,19 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         objective, criteria = objective_of(state), _criteria(state)
         reason = (state.get("search_decision") or {}).get("reason") or (state.get("search_decision") or {}).get("code")
         notes = search_flow.knowledge_notes(deps, criteria, objective, tools_on(runtime))
-        text = prompts.without_catalog(reason, objective, state["item_kind"])
+        text = replies.without_catalog(reason, objective, state["item_kind"])
         if notes:
-            text += "\n\n" + "\n".join([prompts.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
+            text += "\n\n" + "\n".join([replies.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
         if reason in ("no_plan_left", "equivalent_search_done"):
-            text = prompts.NO_MORE_SEARCHES.format(kind=state["item_kind"])
+            text = replies.NO_MORE_SEARCHES.format(kind=state["item_kind"])
         return _say(text)
 
     def report_no_results(state: SearchState) -> dict:
         if state.get("last_search", {}).get("no_plan_left"):
-            return _say(prompts.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
-        text = prompts.NO_RESULTS.format(kind=state["item_kind"])
+            return _say(replies.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
+        text = replies.NO_RESULTS.format(kind=state["item_kind"])
         if plans_left(state):
-            text += "\n\n" + prompts.MORE_SEARCH_OFFER
+            text += "\n\n" + replies.MORE_SEARCH_OFFER
         return {**_say(text), "phase": "describe" if state.get("phase") not in AFTER_RESULTS else state["phase"]}
 
     def report_unconfirmed(state: SearchState) -> dict:
@@ -721,11 +721,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         as matches (they stay available: "show the others", no new request)."""
         objective = objective_of(state)
         count = len(state.get("considered") or [])
-        text = prompts.UNCONFIRMED.format(count=count, kind=state["item_kind"],
-                                          what=prompts.describe_objective(objective, _criteria(state),
+        text = replies.UNCONFIRMED.format(count=count, kind=state["item_kind"],
+                                          what=replies.describe_objective(objective, _criteria(state),
                                                                           state["item_kind"], countries.name_of))
         if plans_left(state):
-            text += "\n\n" + prompts.MORE_SEARCH_OFFER
+            text += "\n\n" + replies.MORE_SEARCH_OFFER
         return {**_say(text), "phase": "results" if state.get("published_revision") else "describe"}
 
     def present_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -735,11 +735,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         refs = list(shown(state).values())
         thematic = objective.mode == SearchMode.THEMATIC_SEARCH
         save_results(state, runtime, refs, visible=not thematic)
-        text = prompts.results_texts(refs, state, objective, countries.name_of,
+        text = replies.results_texts(refs, state, objective, countries.name_of,
                                      search_flow.unchecked_hypotheses(state), plans_left(state))
         message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
                                          revision=state.get("result_revision", 0), more_search=plans_left(state),
-                                         mine_label=prompts.SAVE_LABEL if thematic else None)
+                                         mine_label=replies.SAVE_LABEL if thematic else None)
         return {"messages": [message], "phase": "results", "selected_item_ids": [], "results_saved": True,
                 "published_revision": state.get("result_revision", 0)}
 
@@ -752,7 +752,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             numbers = list(listed)  # "this is it" about the only item
         mine = [listed[n] for n in dict.fromkeys(numbers) if n in listed]
         if not mine:
-            return {**_say(prompts.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
+            return {**_say(replies.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
         thematic = objective_of(state).mode == SearchMode.THEMATIC_SEARCH
         chosen = [ref.id for ref in mine]
         if thematic:  # added to what was saved before (also from earlier lists)
@@ -761,7 +761,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         else:
             deps.store.choose(runtime.context.chat_id, chosen)
         names = ", ".join(render.own_name(ref) for ref in mine)
-        reply = prompts.SAVED_TO_FOUND if thematic else prompts.MINE_SAVED
+        reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED
         return {**_say(reply.format(names=names, kind=state["item_kind"])), "mine_number": None,
                 "selected_item_ids": chosen}
 
@@ -806,22 +806,22 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             deps.store.update(runtime.context.chat_id, checked)
             published = {**state, **update}
             objective = objective_of(state)
-            text = prompts.results_texts(refs, published, objective, countries.name_of,
+            text = replies.results_texts(refs, published, objective, countries.name_of,
                                          search_flow.unchecked_hypotheses(published), plans_left(published))
             thematic = objective.mode == SearchMode.THEMATIC_SEARCH
             message = render.results_message(refs, state["item_kind"], intro=update["verify"]["text"],
                                              footer=text["footer"], revision=update["result_revision"],
-                                             mine_label=prompts.SAVE_LABEL if thematic else None)
+                                             mine_label=replies.SAVE_LABEL if thematic else None)
             return {**update, "messages": [message], "published_revision": update["result_revision"],
                     "pictures_revision": update["result_revision"], "verify_number": None}
         return {**_say(update["verify"]["text"]), **{k: v for k, v in update.items() if k != "verify"},
                 "verify_number": None}
 
     def suggest_new_chat(state: SearchState) -> dict:
-        return _say(prompts.NEW_CHAT.format(kind=state["item_kind"]))
+        return _say(replies.NEW_CHAT.format(kind=state["item_kind"]))
 
     def finish(state: SearchState) -> dict:
-        return _say(prompts.FINISH)
+        return _say(replies.FINISH)
 
     def tools_on(runtime: Runtime[ChatContext]) -> frozenset[str]:
         """The customer's tool switches (from the server, per run); None in the context: the defaults."""
@@ -958,7 +958,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     # --- Graph -----------------------------------------------------------------------------------------------
     graph = StateGraph(SearchState, context_schema=ChatContext)
-    replies = (ask_item_kind, ask_description, ask_period, ask_years, reply_not_english,
+    reply_nodes = (ask_item_kind, ask_description, ask_period, ask_years, reply_not_english,
                reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
                present_results, mark_mine, show_considered, verify_candidate,
@@ -969,7 +969,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
              identify_item, search_catalog, search_more, compare_results, name_items, rank_results, find_pictures,
              name_currency,
              browse_currency)
-    for node in (*steps, *replies):
+    for node in (*steps, *reply_nodes):
         graph.add_node(node.__name__, node)
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
@@ -1011,6 +1011,6 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("name_currency", route_after_naming, ["browse_currency", END])
     graph.add_conditional_edges("browse_currency", route_after_browse,
                                 ["report_search_error", "name_items", "report_no_overview"])
-    for node in replies:
+    for node in reply_nodes:
         graph.add_edge(node.__name__, END)
     return graph.compile(checkpointer=checkpointer, name="banknote_search")

@@ -5,6 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agent.middleware import EMPTY_ANSWER_FALLBACK, QAContext
 from app.agent.qa_agent import build_qa_agent
+from app.services import budget
 from app.tools import build_registry
 
 
@@ -30,9 +31,12 @@ def tool_call(number):
 
 
 def test_tool_call_for_an_item_of_this_chat_returns_our_own_identification():
-    messages = run([tool_call(2), AIMessage("A 20 Demo Dollars note.")])
+    turn = budget.TurnBudget()
+    with budget.opened(turn):
+        messages = run([tool_call(2), AIMessage("A 20 Demo Dollars note.")])
     [result] = [m for m in messages if isinstance(m, ToolMessage)]
     assert result.status == "success" and "20 Demo Dollars 2003" in result.content
+    assert turn.used["tool_calls"] == 1  # LangChain's tool node ran the @tool; the registry charged it once
     assert messages[-1].content == "A 20 Demo Dollars note."
 
 

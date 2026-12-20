@@ -28,7 +28,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
-from app.agent import prompts
+from app.agent import prompts, replies
 
 log = logging.getLogger(__name__)
 
@@ -60,12 +60,18 @@ class QAContext:
 
 
 class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
+    def __init__(self, registry=None, tool_context=None) -> None:
+        """registry and tool_context (app/tools/registry.py): every tool call of this run goes through
+        `registry.call`, which checks the permission again, charges the turn's tool budget once and logs it."""
+        super().__init__()
+        self._registry, self._tool_context = registry, tool_context
+
     # --- before_model: guard before every model call.
     @hook_config(can_jump_to=["end"])
     def before_model(self, state: AgentState, runtime: Runtime[QAContext]) -> dict[str, Any] | None:
         if not runtime.context.numbers and not runtime.context.general:
             # Nothing found yet: there is nothing to answer about. End without calling the model.
-            return {"messages": [AIMessage(prompts.NO_RESULTS.format(kind=runtime.context.kind))], "jump_to": "end"}
+            return {"messages": [AIMessage(replies.NO_RESULTS.format(kind=runtime.context.kind))], "jump_to": "end"}
         return None
 
     # --- wrap_model_call: what the model sees (system prompt with the facts of this chat, trimmed history).
@@ -110,7 +116,11 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
             )
         started = time.monotonic()
         try:
-            result = handler(request)
+            if self._registry is None:
+                result = handler(request)
+            else:  # LangChain's tool node runs the tool (`handler`); the registry checks and counts the call
+                result = self._registry.call(call["name"], call["args"], self._tool_context,
+                                             execute=lambda: handler(request))
         except Exception as error:  # the model gets the error and can answer without the tool
             log.warning("tool %s failed: %s", call["name"], type(error).__name__)
             return ToolMessage(content=f"Tool error: {error}", tool_call_id=call["id"], name=call["name"], status="error")

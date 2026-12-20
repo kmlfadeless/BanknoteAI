@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.agent import prompts
+from app.agent import prompts, replies
 from app.agent.schemas import Identification
 from app.agent.service import ChatStateError
 
@@ -30,14 +30,14 @@ def listed(chat):
 # --- Start: buttons, no LLM ---------------------------------------------------------------------------------------
 def test_a_new_chat_greets_and_offers_the_buttons_before_any_input(chat):
     view = chat.service.view(chat.id)
-    assert view["messages"] == [{"role": "assistant", "text": prompts.WELCOME}] and view["phase"] == "choose_kind"
+    assert view["messages"] == [{"role": "assistant", "text": replies.WELCOME}] and view["phase"] == "choose_kind"
 
 
 def test_buttons_set_kind_and_era_without_the_llm(chat):
     # Nothing is queued for the scripted analyzer: it would fail if it were called.
-    assert texts(chat.choose("coin")) == [prompts.ASK_ERA.format(kind="coin")]
+    assert texts(chat.choose("coin")) == [replies.ASK_ERA.format(kind="coin")]
     assert chat.state()["phase"] == "choose_era"
-    assert texts(chat.era("historical")) == [prompts.ASK_DESCRIPTION.format(kind="coin")]
+    assert texts(chat.era("historical")) == [replies.ASK_DESCRIPTION.format(kind="coin")]
     state = chat.state()
     assert (state["item_kind"], state["method"], state["phase"]) == ("coin", "description", "describe")
     assert state["criteria"]["era"] == "old" and state["objective"]["history"][0]["fields"] == ["period"]
@@ -81,12 +81,12 @@ def test_out_of_order_actions_are_refused(chat):
 def test_other_scripts_are_answered_without_the_llm(chat):
     chat.start()
     reply = chat.service.send("user-1", chat.id, "Шукаю радянську банкноту")  # nothing queued: no LLM call
-    assert texts(reply) == [prompts.NOT_ENGLISH]
+    assert texts(reply) == [replies.NOT_ENGLISH]
 
 
 def test_other_latin_languages_are_recognised_by_the_analyzer(chat):
     chat.start()
-    assert texts(chat.say("Ich suche einen Geldschein", intent="not_english")) == [prompts.NOT_ENGLISH]
+    assert texts(chat.say("Ich suche einen Geldschein", intent="not_english")) == [replies.NOT_ENGLISH]
     assert chat.state()["phase"] == "choose_era"  # the open question stays open
 
 
@@ -132,7 +132,7 @@ def test_related_countries_follow_new_years(chat):
 # --- Dialogue -----------------------------------------------------------------------------------------------------
 def test_off_topic_gets_a_reminder_and_keeps_the_phase(chat):
     chat.start("coin")
-    assert texts(chat.say("what's the weather?", intent="off_topic")) == [prompts.OFF_TOPIC.format(target="coin")]
+    assert texts(chat.say("what's the weather?", intent="off_topic")) == [replies.OFF_TOPIC.format(target="coin")]
     assert chat.state()["phase"] == "choose_era"  # the open question stays open
 
 
@@ -145,19 +145,19 @@ def test_broad_description_gets_clarifying_questions_until_the_limit(chat):
         reply = chat.say("something purple", intent="describe",
                          criteria_update={"era": "unknown", "sides": [{"colors": ["purple"]}]})
         asked.append(texts(reply)[0])
-    assert asked == [prompts.question_for(f, "identification", "banknote") for f in ("country", "denomination",
+    assert asked == [replies.question_for(f, "identification", "banknote") for f in ("country", "denomination",
                                                                                      "theme")]
     # Out of rounds with only a colour: a text search for "purple" cannot identify one note, so it says so honestly
     # (no catalog request) instead of listing whatever the word returns.
     reply = chat.say("that's all I know", intent="describe")
-    assert texts(reply)[0] == prompts.INSUFFICIENT.format(kind="banknote")
+    assert texts(reply)[0] == replies.INSUFFICIENT.format(kind="banknote")
     assert chat.state()["dialogue"]["decision"]["action"] == "insufficient" and not chat.state().get("searched_keys")
 
 
 def test_an_exact_single_result_is_a_list_of_one_in_found(chat):
     chat.start()
     text = texts(chat.say("20 demo dollars with an eagle", intent="describe", criteria_update=DETAILED))[0]
-    assert text.startswith(prompts.RESULTS_INTRO_ONE.format(kind="banknote")) and "Printed" not in text
+    assert text.startswith(replies.RESULTS_INTRO_ONE.format(kind="banknote")) and "Printed" not in text
     assert "Source: Numista · N#D2" in text and chat.state()["phase"] == "results"
     [entry] = chat.store.list_for_user("user-1")
     assert not entry.exact and entry.items[0].numista_id == "N#D2"  # in Found; not yet marked as theirs
@@ -167,7 +167,7 @@ def test_saying_which_ones_are_theirs_narrows_found(chat):
     assert listed(chat).count("Source: Numista · N#D") == 3
     reply = texts(chat.say("1 and 3 are mine", intent="select", selected_numbers=[1, 3]))[0]
     names = "number 1 (Numista · N#D1), number 3 (Numista · N#D3)"
-    assert reply == prompts.MINE_SAVED.format(names=names, kind="banknote") and chat.state()["phase"] == "results"
+    assert reply == replies.MINE_SAVED.format(names=names, kind="banknote") and chat.state()["phase"] == "results"
     [entry] = chat.store.list_for_user("user-1")
     assert numistas(entry.items) == ["N#D1", "N#D3"]
 
@@ -175,7 +175,7 @@ def test_saying_which_ones_are_theirs_narrows_found(chat):
 def test_invalid_number_asks_again(chat):
     listed(chat)
     assert texts(chat.say("number 7", intent="select", selected_numbers=[7])) == [
-        prompts.WHICH_IS_YOURS.format(numbers="1, 2, 3")]
+        replies.WHICH_IS_YOURS.format(numbers="1, 2, 3")]
 
 
 def test_a_question_about_a_listed_item_is_answered_without_marking_it(chat):
@@ -231,21 +231,21 @@ def test_more_details_after_the_card_search_again(chat):
 def test_new_search_and_finish(chat):
     chat.start()
     chat.say(intent="describe", criteria_update=DETAILED)
-    assert texts(chat.say("now a coin", intent="new_search")) == [prompts.NEW_CHAT.format(kind="banknote")]
-    assert texts(chat.say("thanks", intent="finish")) == [prompts.FINISH]
+    assert texts(chat.say("now a coin", intent="new_search")) == [replies.NEW_CHAT.format(kind="banknote")]
+    assert texts(chat.say("thanks", intent="finish")) == [replies.FINISH]
 
 
 def test_defects_get_a_notice_and_the_search_goes_on(chat):
     chat.start()
     reply = chat.say("a 20 demo dollar misprint", intent="describe", criteria_update=DETAILED, mentions_defect=True)
-    assert texts(reply)[0] == prompts.DEFECT_NOTICE and "20 Demo Dollars" in texts(reply)[1]
+    assert texts(reply)[0] == replies.DEFECT_NOTICE and "20 Demo Dollars" in texts(reply)[1]
 
 
 def test_nothing_found(chat):
     chat.start("coin")
     reply = chat.say(intent="describe", criteria_update={"place": "Atlantis", "denomination": "7", "currency": "Shell",
                                                           "era": "unknown"})
-    assert texts(reply) == [prompts.NO_RESULTS.format(kind="coin")] and chat.state()["phase"] == "describe"
+    assert texts(reply) == [replies.NO_RESULTS.format(kind="coin")] and chat.state()["phase"] == "describe"
 
 
 def test_catalog_failure_gets_a_message_and_the_search_can_be_repeated(chat, monkeypatch):
@@ -256,7 +256,7 @@ def test_catalog_failure_gets_a_message_and_the_search_can_be_repeated(chat, mon
 
     chat.start()
     monkeypatch.setattr(DemoCatalog, "search", broken)
-    assert texts(chat.say(intent="describe", criteria_update=DETAILED)) == [prompts.SEARCH_FAILED]
+    assert texts(chat.say(intent="describe", criteria_update=DETAILED)) == [replies.SEARCH_FAILED]
     assert chat.state()["phase"] == "describe"
     monkeypatch.undo()
     assert "20 Demo Dollars" in texts(chat.say("again", intent="describe"))[0]
@@ -305,7 +305,7 @@ def test_a_candidate_the_country_lookup_misses_is_offered_as_one_more_search_by_
     chat.brain.identifications = [OUR_50.model_copy(update={"year_from": 1990, "year_to": 1990})]
     chat.start()
     reply = chat.say(intent="describe", criteria_update=LIST)
-    assert prompts.MORE_SEARCH_OFFER in texts(reply)[0] and reply["more_search"]
+    assert replies.MORE_SEARCH_OFFER in texts(reply)[0] and reply["more_search"]
     assert [q.get("number") for q in chat.state()["last_search"]["queries"] if "hits" in q] == [None]
     more = chat.service.more_search("user-1", chat.id)
     [ref] = chat.state()["results"]
@@ -355,7 +355,7 @@ def test_after_the_short_term_memory_expires_only_our_data_is_shown(chat):
     chat.say(intent="describe", criteria_update=DETAILED)
     chat.clock.now += 3601  # an hour without activity
     card = chat.service.history(chat.id)[-1]["text"]
-    assert "Demo eagle" not in card and "Source: Numista · N#D2" in card and prompts.EXPIRED in card
+    assert "Demo eagle" not in card and "Source: Numista · N#D2" in card and replies.EXPIRED in card
 
 
 def test_after_expiry_the_list_shows_our_llm_name_and_details_are_fetched_again(chat):
@@ -446,7 +446,7 @@ def test_a_specific_description_without_a_period_searches_without_asking(chat):
 def test_no_period_is_asked_once_with_buttons(chat):
     chat.start()
     reply = chat.say(intent="describe", criteria_update=NO_PERIOD)
-    assert texts(reply) == [prompts.ASK_PERIOD.format(kind="banknote")] and chat.state()["phase"] == "choose_period"
+    assert texts(reply) == [replies.ASK_PERIOD.format(kind="banknote")] and chat.state()["phase"] == "choose_period"
     assert chat.brain.identify_calls == 0  # nothing searched yet
     reply = chat.service.choose_period("user-1", chat.id, "unknown")  # no LLM reading for the click
     assert chat.state()["phase"] == "results" and chat.state()["criteria"]["era"] == "unknown"
@@ -468,7 +468,7 @@ def test_modern_searches_the_current_series(chat):
 def test_old_asks_for_approximate_years(chat):
     chat.start()
     chat.say(intent="describe", criteria_update=NO_PERIOD)
-    assert texts(chat.service.choose_period("user-1", chat.id, "old")) == [prompts.ASK_YEARS]
+    assert texts(chat.service.choose_period("user-1", chat.id, "old")) == [replies.ASK_YEARS]
     assert chat.state()["phase"] == "describe"
     chat.say("early 2000s I think", intent="describe", criteria_update={"year_from": 2000, "year_to": 2003})
     criteria = chat.state()["criteria"]

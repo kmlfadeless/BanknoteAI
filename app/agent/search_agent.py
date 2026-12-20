@@ -160,7 +160,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
     """The loop: model -> tool calls -> observations -> model ..., until a catalog lookup ran, the model decided to
     ask or to stop, or a limit was reached. Failures are reported as outcomes, never turned into a search here."""
     context.services["search"] = job
-    tools = registry.as_langchain(context, SEARCH_AGENT_TOOLS)
+    tools = registry.offered(context, SEARCH_AGENT_TOOLS)
     names = [t.name for t in tools]
     agent_run = AgentRun(tools_offered=names)
     if not any(n in names for n in CATALOG_TOOLS):
@@ -189,6 +189,8 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
             return agent_run
         for call in reply.tool_calls:
             try:
+                if call["name"] not in names:  # only the tools of this step
+                    raise ToolRefused(call["name"], "not a tool of the search step")
                 if job.settled:  # nothing after a lookup or a decision runs in this turn (recorded as refused)
                     raise ToolRefused(call["name"], "this turn already has a catalog lookup or a decision")
                 observation = registry.call(call["name"], call.get("args") or {}, context)

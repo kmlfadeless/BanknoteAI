@@ -163,6 +163,18 @@ def _picture(page: dict) -> Picture | None:
                    licence=plain("LicenseShortName")[:100], side=_side(page.get("title", "")))
 
 
+def search_with_prefixes(source: PictureSource, queries_: list[str], prefixes: list[str] | None = None) -> list[Picture]:
+    """The searches (`search_all`), then the files whose names begin with each prefix (a source without a prefix
+    lookup: the searches only), each file once."""
+    found = search_all(source, queries_)
+    by_prefix = getattr(source, "by_prefix", None)
+    if by_prefix is not None:
+        seen = {p.image for p in found}
+        for prefix in prefixes or []:
+            found += [p for p in by_prefix(prefix) if p.image not in seen and not seen.add(p.image)]
+    return found
+
+
 def search_all(source: PictureSource, queries_: list[str]) -> list[Picture]:
     """The queries in parallel (a few at most); the files of all of them, each once, in the order found."""
     if not queries_:

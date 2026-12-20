@@ -8,7 +8,7 @@ tests/test_manual_findings.py.
 
 import pytest
 
-from app.agent import prompts
+from app.agent import replies
 from app.agent.schemas import CurrencyOverview, Identification, ResultRef, SearchCriteria
 from tests import manual_cases as m
 from tests.test_numista import turn as open_budget  # noqa: F401 (autouse fixture: an open turn budget)
@@ -91,7 +91,7 @@ def test_belarus_before_the_redenomination_lists_its_notes(chat, text, reading, 
     reply = chat.say(text, intent="describe", search_mode="currency_overview", criteria_update=reading)
     shown = {r.id for r in results(chat)}
     assert shown and shown <= expected and len(shown) == min(len(expected), 5)
-    assert last_text(reply) != prompts.OVERVIEW_NOTHING.format(kinds_lower="banknotes")
+    assert last_text(reply) != replies.OVERVIEW_NOTHING.format(kinds_lower="banknotes")
 
 
 # --- 3. A Soviet 1 kopek coin among 1 ruble coins ----------------------------------------------------------------

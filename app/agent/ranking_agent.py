@@ -35,11 +35,11 @@ from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
 from app.domain.denomination import compare_denominations, same_unit, unit_of, unit_of_record
 from app.services import budget
+from app.tools.builtin import RANKING_AGENT_TOOLS
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
 log = logging.getLogger(__name__)
 
-RANKING_AGENT_TOOLS = ("compare_with_photo", "score_parameters", "search_free_pictures", "finish_ranking")
 MAX_ROUNDS = 4
 MAX_QUERIES = 3  # Commons searches per `search_free_pictures` call
 PHOTO_CHECKED_PICTURES = 3  # Commons pictures per result compared with the customer's photo
@@ -314,7 +314,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     offered = [n for n in RANKING_AGENT_TOOLS
                if not (n == "compare_with_photo" and job.photos is None)
                and not (n == "search_free_pictures" and job.find_pictures is None)]
-    tools = registry.as_langchain(context, offered)
+    tools = registry.offered(context, offered)
     rank_run = RankRun(tools_offered=[t.name for t in tools])
     if "finish_ranking" not in rank_run.tools_offered:
         rank_run.outcome = "skipped"

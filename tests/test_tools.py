@@ -6,10 +6,11 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app import plugins
-from app.agent import prompts
+from app.agent import replies
 from app.agent.schemas import Identification
-from app.plugins.calendar_years import CalendarArgs, convert
-from app.tools import build_registry
+from app.plugins.calendar_years import convert_calendar_year
+from app.services import budget
+from app.tools import build_registry, builtin
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec
 from app.tools.settings import InMemoryToolSettings, SettingsRefused, ToolSettings
 from tests.test_graph import LIST, OUR_50, texts
@@ -48,14 +49,17 @@ def test_permissions_are_checked_again_at_execution():
         registry.call("get_identification", {"number": 1}, context(phase="describe", facts={}))
     with pytest.raises(ToolRefused, match="invalid arguments"):
         registry.call("resolve_country", {"text": None}, context())
-    assert registry.call("resolve_country", {"text": "a Soviet note"}, context())["countries"][0]["code"] == \
-        "soviet_union"
+    turn = budget.TurnBudget()
+    with budget.opened(turn):  # the @tool runs once and the call is charged once
+        assert registry.call("resolve_country", {"text": "a Soviet note"}, context())["countries"][0]["code"] == \
+            "soviet_union"
+    assert turn.used["tool_calls"] == 1
 
 
 def test_registration_is_checked_and_only_trusted_plugin_modules_load():
     registry = ToolRegistry()
     with pytest.raises(ValueError, match="unknown tools"):
-        registry.register(ToolSpec("x", "x", CalendarArgs, convert, "x", requires=("nothing",)))
+        registry.register(ToolSpec(convert_calendar_year, requires=("nothing",)))
     with pytest.raises(ValueError, match="only module names"):
         plugins.load(build_registry(""), "os.path")
     with pytest.raises(ValueError, match="twice"):
@@ -92,10 +96,11 @@ class ScriptedToolModel:
     """A fake chat model with tool binding: decides from what it is told (the conversation), records what it saw."""
 
     def __init__(self, decide):
-        self.decide, self.seen, self.offered = decide, [], []
+        self.decide, self.seen, self.offered, self.bound = decide, [], [], []
 
     def bind_tools(self, tools, **kwargs):
         self.offered.append(sorted(t.name for t in tools))
+        self.bound.append(list(tools))
         return self
 
     def invoke(self, messages):
@@ -152,15 +157,18 @@ def test_a_different_conversation_leads_to_a_different_tool(chat):
     assert ref["id"] == "demo-bn-50" and ref["found_by"] == "catalogue number"
 
 
-def test_a_second_catalog_request_in_one_message_is_refused(chat):
-    greedy = AIMessage("", tool_calls=[{"name": "search_catalog", "args": {"option": 0}, "id": "a"},
+def test_a_second_catalog_request_or_a_tool_of_another_step_is_refused(chat):
+    greedy = AIMessage("", tool_calls=[{"name": "score_parameters", "args": {}, "id": "r"},  # a ranking tool
+                                       {"name": "search_catalog", "args": {"option": 0}, "id": "a"},
                                        {"name": "search_catalog", "args": {"option": 1}, "id": "b"}])
-    chat.graph_deps.search_model = ScriptedToolModel(lambda messages: greedy)
+    model = chat.graph_deps.search_model = ScriptedToolModel(lambda messages: greedy)
     chat.brain.identifications = TWO
     chat.start()
     chat.say(intent="describe", criteria_update=LIST)
+    assert builtin.search_catalog in model.bound[0]  # the search step offers the decorated tool itself
     steps = chat.state()["last_search"]["agent"]["steps"]
-    assert [s["outcome"] for s in steps] == ["ok", "refused"]
+    assert [s["outcome"] for s in steps] == ["refused", "ok", "refused"]
+    assert "score_parameters" not in chat.state()["last_search"]["agent"]["tools_offered"]
     assert len([q for q in chat.state()["last_search"]["queries"] if "hits" in q]) == 1
 
 
@@ -191,7 +199,7 @@ def test_local_only_mode_sends_no_catalog_request_and_answers_from_reference_not
     chat.start()
     reply = texts(chat.say(intent="describe", criteria_update={"place": "Ukraine", "currency": "karbovanets",
                                                                "denomination": "1000", "year_from": 1993}))
-    assert prompts.LOCAL_ONLY in reply[0] and "karbovanets" in reply[0].lower()
+    assert replies.LOCAL_ONLY in reply[0] and "karbovanets" in reply[0].lower()
     assert chat.state()["last_search"]["requests"] == 0
 
 
@@ -211,8 +219,12 @@ def test_local_only_mode_also_refuses_card_requests(chat):
 
 def test_identity_comes_from_the_server_not_the_model():
     registry = build_registry()
-    spec_args = registry.get("get_identification").args.model_json_schema()["properties"]
-    assert set(spec_args) == {"number"}  # no user, chat or endpoint the model could set
+    for spec in registry.specs():  # what the model sees of each tool: only its declared arguments
+        if spec.for_model:
+            seen = set(spec.tool.tool_call_schema.model_json_schema().get("properties", {}))
+            assert seen == set(spec.tool.args_schema.model_fields), spec.name
+            assert not seen & {"config", "tool_context", "context", "user_id", "chat_id", "services"}, spec.name
+    assert set(registry.get("get_identification").tool.tool_call_schema.model_fields) == {"number"}
     with pytest.raises(ToolRefused, match="no item"):
         registry.call("get_identification", {"number": 9}, context(phase="results", facts={1: {}}))
     assert HumanMessage  # noqa: B018 (imported for symmetry with the other tests)

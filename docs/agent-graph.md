@@ -159,7 +159,7 @@ same field is never asked twice in one mode. Older chats get an objective built 
 
 `MAX_CLARIFICATION_ROUNDS` (3) is only a safety limit.
 
-### The search step (`app/services/search_flow.py`, `app/tools/search_agent.py`)
+### The search step (`app/services/search_flow.py`, `app/agent/search_agent.py`)
 
 At most one catalog lookup per turn. Outcomes:
 - **searched**: the model chose a plan.
@@ -587,9 +587,9 @@ ID (N#)**. A serial number identifies one single note, not the type.
 
 All tools are in a typed registry with per-user switches and plugins; see [tools.md](tools.md). The graph calls
 local tools directly (`find_country`, the reference index). When a turn has several ways to search, a
-tool-calling search step (`app/tools/search_agent.py`) lets the model choose its tools, with at most one catalog
+tool-calling search step (`app/agent/search_agent.py`) lets the model choose its tools, with at most one catalog
 lookup per turn. Catalog records never reach a model; after the search, the ranking step
-(`app/tools/ranking_agent.py`) orders the shown results with tools, seeing only each result's name, years and
+(`app/agent/ranking_agent.py`) orders the shown results with tools, seeing only each result's name, years and
 catalogue number plus our own scores.
 
 ## Question-answering agent and its middleware
