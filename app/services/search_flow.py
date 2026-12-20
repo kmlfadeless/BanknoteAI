@@ -560,7 +560,9 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         find_pictures=(lambda queries, prefixes: [Picture(**p) for p in tools["find_pictures"].invoke(
             {"queries": queries, "prefixes": prefixes})])
         if pictures_on else None,
-        pictures_check=deps.pictures_check, photo_check=deps.photo_check)
+        pictures_check=deps.pictures_check, photo_check=deps.photo_check,
+        photo_identification=bool(photos) and len(state.get("identifications") or []) <= 1
+        and dialogue.objective_of(state).mode != SearchMode.THEMATIC_SEARCH)
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
                           revision=state.get("result_revision", 0))
     run = ranking_agent.run(deps.search_model, deps.registry, context, job)
