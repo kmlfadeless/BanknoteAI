@@ -223,8 +223,7 @@
       }
       if (!item.images) return;
       const box = card.querySelector(".result-pictures");
-      const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].filter((img) => !img.closest(".own-photo"))
-        .map((img) => img.src);
+      const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].map((img) => img.src);
       box.replaceChildren(...item.images.map((src, i) =>
         picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box),
                 lost(box))));
@@ -349,34 +348,14 @@
     }
   };
 
-  // A result without a picture: the customer's own photo from earlier in this chat (saved with "Save my photos"),
-  // marked "Your photo"; else one "No image" placeholder.
+  // A result without a picture: one "No image" placeholder. Never the customer's own photo: next to a result it
+  // reads as that result's picture.
   function noPictures(box) {
-    const none = () => {
-      const img = document.createElement("img");
-      img.src = script.dataset.noImage;
-      img.alt = img.title = "No image";
-      img.className = "no-image";
-      box.replaceChildren(img);
-    };
-    const earlier = [...list.querySelectorAll(".msg-photos img")]
-      .filter((img) => img.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const own = earlier[earlier.length - 1];
-    if (!own) return none();
-    const figure = document.createElement("figure");
-    figure.className = "own-photo";
-    const link = document.createElement("a");
-    link.href = own.src;
-    link.target = "_blank";
     const img = document.createElement("img");
-    img.src = own.src;
-    img.alt = "Your photo";
-    img.onerror = none;
-    link.appendChild(img);
-    const caption = document.createElement("figcaption");
-    caption.textContent = "Your photo";
-    figure.append(link, caption);
-    box.replaceChildren(figure);
+    img.src = script.dataset.noImage;
+    img.alt = img.title = "No image";
+    img.className = "no-image";
+    box.replaceChildren(img);
   }
 
   function row(list, label, value) {

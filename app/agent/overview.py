@@ -39,7 +39,7 @@ def of_value(items: list[ItemDetails], denomination: str) -> list[ItemDetails]:
     not 50 rubles; an unknown unit is no contradiction)."""
     value, unit = face_value(denomination), unit_of(denomination)
     return [item for item in items if item_value(item.denomination, item.title) == value
-            and same_unit(unit, unit_of_record(item.denomination, item.title)) is not False]
+            and same_unit(unit, unit_of_record(item.denomination, item.title), record=True) is not False]
 
 
 def _shown(item: ItemDetails) -> str:
