@@ -178,7 +178,8 @@
         actions.appendChild(check);
         buttons.push(check);
       }
-      article.append(pictures, about);
+      // "More details" and the buttons go under the pictures and the text, across the whole card.
+      article.append(pictures, about, ...about.querySelectorAll(":scope > .item-more, :scope > .card-actions"));
       items.appendChild(article);
     });
     const footer = document.createElement("p");
