@@ -5,128 +5,227 @@
 <h1>Privacy Policy</h1>
 <p class="updated">Last updated: {{ legal_updated }}</p>
 
-<p>{{ app_name }} (“the app”, “we”) is a non-commercial study project created and run by {{ operator_name }}
-as part of a course. This policy explains what personal data the app collects, why, and what rights you
-have. Questions about this policy can be sent to
+<p>This policy explains what personal data {{ app_name }} (“the app”, “we”) processes when you visit this website or
+use its Android app, why, who else receives it, how long it is kept, and what rights you have.
+{{ app_name }} is a free, non-commercial, experimental educational project, developed as part of the AI
+Engineering programme at Turing College.</p>
+
+<h2>1. Who is responsible</h2>
+<p>The controller under the General Data Protection Regulation (GDPR) is {{ operator_name }}, Berlin, Germany. The
+full postal address is in the <a href="{{ legal_notice_url }}">legal notice</a>. Contact for all privacy questions:
 <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</p>
 
-<h2>1. Data we collect</h2>
+<h2>2. Visiting the website: server logs and security</h2>
+<p>The app runs on a virtual server rented from <strong>Contabo GmbH</strong> (Munich, Germany), located in the
+European Union, under a data processing agreement. When your browser or the Android app contacts the server, the web
+server (nginx) records each request in its access log: your full IP address, the date and time, the method and path
+of the request <strong>without its query string</strong>, the status code, the size of the response and your
+browser's or app's user agent. It records <strong>no referrer</strong> (the page you came from). Errors are written
+to an error log. The app itself also logs each request (IP address, time, path, status and duration).</p>
+<p>We use these records to deliver the pages, to find errors and to protect the server against attacks and abuse
+(Art. 6(1)(f) GDPR: our legitimate interest in a secure, working service):</p>
 <ul>
-    <li><strong>Account data from Google sign-in.</strong> If you sign in with Google, we receive your name,
-        email address, profile picture and a Google account identifier. We do not receive your Google password,
-        and we do not request access to your Gmail, Drive, Calendar or other Google services.</li>
+    <li><strong>Security reports.</strong> Every hour, the self-hosted tool GoAccess builds traffic and error reports
+        from the logs on the server itself. IP addresses in them are shortened, except in a report of suspicious
+        requests (for example scans for known vulnerabilities), which keeps full IP addresses to analyse attacks.</li>
+    <li><strong>Blocking attacks.</strong> The program fail2ban detects typical attack patterns in the logs and blocks
+        the IP address concerned for a limited time (one hour to one day). Its record of blocked addresses is kept
+        for about five weeks.</li>
+    <li><strong>Regional access restriction.</strong> Requests from some countries are refused. The country is
+        determined from your IP address with a geolocation database stored on our server (DB-IP Lite); the address
+        is not sent to anyone for this.</li>
+</ul>
+<p>The access and error logs are rotated daily and deleted after 7 days (so an entry is kept for at most 8 days);
+the reports and blocks are based on that same period. The app's own request log is kept with a size limit, not for a
+fixed period: older entries are deleted when newer ones replace them. Nothing from these logs is used to build
+profiles of you.</p>
+
+<h2>3. Audience measurement (Matomo, without cookies)</h2>
+<p>To see how many people visit the public pages and download the Android app, we evaluate a narrow part of the
+access log with <strong>Matomo</strong>, which runs on our own server (self-hosted: no analytics company receives
+data). Only successful requests for these addresses are counted: the home page (<code>/</code>),
+<code>/privacy</code>, <code>/terms</code>, <code>/mobile-app</code> and the app download
+<code>/download/banknoteai.apk</code>. Nothing else is ever passed to Matomo: no chat, photo, account or settings
+page, no sign-in, no request of the app's interface or of the Android app, no query strings and no referrers.</p>
+<ul>
+    <li>Before the data reaches Matomo, your IP address is shortened (IPv4 to the first three parts, for example
+        203.0.113.0; IPv6 to the first 48 bits). Matomo shortens it further when storing it (IPv4 to the first two
+        parts) and derives an approximate location (country, region, city) from it with a database on our
+        server.</li>
+    <li>Matomo uses the date and time, the page, the shortened IP address and the user agent (browser, operating
+        system, device type) to group requests into visits. This is pseudonymised, not anonymous data.</li>
+    <li><strong>No cookies, no JavaScript tracker, no browser fingerprinting</strong> and no identifiers across
+        websites: nothing is stored on or read from your device for this, so no consent banner is needed.</li>
+    <li>Individual visits are deleted after 180 days (by a weekly deletion job); the statistics built from them
+        (for example page views per day) contain no IP addresses and are kept. Backups of the analytics database
+        are kept for 14 days.</li>
+</ul>
+<p>Legal basis: Art. 6(1)(f) GDPR, our legitimate interest in knowing how the project's public pages and its
+Android app are used. <strong>You can object to this at any time</strong> (see section 14) by email; because we
+store no identifier for you, please tell us roughly when and from where you visited, so we can find your visits.</p>
+
+<h2>4. Your account and signing in</h2>
+<ul>
+    <li><strong>Google sign-in.</strong> You sign in with Google (permissions: your basic profile and email address
+        only). We receive your name, email address, profile picture address and your Google account ID; never your
+        Google password, and no access to Gmail, Drive or other Google services. We store your name, email address,
+        Google account ID, when your account was created and when you were last seen. Google processes your sign-in
+        under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>. Our use of data from
+        Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google
+        API Services User Data Policy</a>, including its Limited Use requirements: we use it only to identify you in
+        the app.</li>
     <li><strong>The Android app.</strong> You sign in to our Android app with Google, either with the Google account
-        on your phone or in your browser; either way we receive the same information as above. The app keeps a sign-in token in its
-        private storage on your phone; we store only a one-way hash of that token with your name and email, and
-        when it was last used. The token ends after 90 days without use, when you sign out in the app, or when you
-        remove your account. The app asks for no camera or storage permission.</li>
-    <li><strong>Content you provide.</strong> Messages and questions you submit to the app, photos you upload
-        for a search by photo, and the responses the app generates for you.</li>
-    <li><strong>Memory.</strong> The app’s AI assistant may store facts and preferences from your conversations
-        so it can give more relevant answers later.</li>
-    <li><strong>Technical and usage data.</strong> IP address, browser type, pages visited, timestamps, error
-        logs and similar information about how the app is used.</li>
+        on your phone or in your browser; either way we receive the same information as above. A one-time Google
+        sign-in proof is checked and then discarded, never stored. The app then keeps a sign-in token in its private
+        storage on your phone; we store only a one-way hash of that token with your name and email, and when it was
+        created and last used. The token stops working after 90 days without use, when you sign out in the app, or
+        when you remove your account. The app asks for no camera or storage permission.</li>
 </ul>
+<p>Legal basis: Art. 6(1)(b) GDPR, providing the service you signed up for under our
+<a href="{{ url_for('main.terms') }}">Terms of Service</a>. Without an account you cannot use the chat.</p>
 
-<h2>2. How we use your data</h2>
-<ul>
-    <li>To sign you in and keep your session active.</li>
-    <li>To provide the app’s features, including generating AI responses to your requests and reading the photos
-        you upload for a search.</li>
-    <li>To remember context between your sessions, if memory is used.</li>
-    <li>To understand how the app is used, fix errors, improve it, and keep it secure.</li>
-</ul>
-<p>We do not sell your personal data.</p>
+<h2>5. Cookies and storage on your device</h2>
+<p>The website sets one cookie, named <code>session</code>, which is strictly necessary to sign you in and keep you
+signed in. It is signed against tampering (not encrypted) and holds your sign-in state, your Google account ID, name,
+email address and profile picture address, and during sign-in a temporary security code. It lasts 30 days after your
+last visit (renewed with each visit) or until you sign out, is sent only over HTTPS and cannot be read by scripts.
+The website uses no analytics or advertising cookies and stores nothing else in your browser. During sign-in, Google
+sets its own cookies on its own website.</p>
 
-<h2>3. Legal basis (GDPR)</h2>
-<p>We process your data to provide the service you asked for (performance of a contract) and, for usage,
-security and error data, on the basis of our legitimate interest in running and improving the app. Where
-we ask for your consent, you can withdraw it at any time.</p>
+<h2>6. Chats, results and Found</h2>
+<p>We store what you write in a chat, the app's answers, the details of the search (for example country, face value
+and years), the catalogue results shown to you and which of them you chose, your Found list, your settings (AI
+model, Save my photos, time zone) and usage records per chat (number of AI calls, their cost and the model used).
+The chat's working state (a “checkpoint” of the AI workflow, which includes your messages and what was read from
+your photos) is stored with it. Legal basis: Art. 6(1)(b) GDPR.</p>
 
-<h2>4. Photos you upload</h2>
-<p>When you search by photo, each photo is first reduced (at most 1280 pixels a side) and re-saved without its
-metadata, such as the camera model and the place where it was taken. It is then <strong>sent to our AI provider
-(OpenRouter, and through it the provider of the AI model in use)</strong>, which reads the banknote or coin on it for
-the search. After the search, the AI model may also compare your photo with freely licensed pictures of the results
-(for example from Wikimedia Commons), to show only pictures of your banknote or coin. The photo is not sent to the
+<h2>7. Photos you upload</h2>
+<p>When you search by photo (at most two photos), each photo is first turned upright, reduced (at most 1280 pixels
+a side) and re-saved without its metadata, such as the camera model and the place where it was taken. It is then
+<strong>sent to our AI provider (OpenRouter, and through it the provider of the AI model in use)</strong>, which
+reads the banknote or coin on it for the search. After the search, the AI model may also compare your photo with
+freely licensed pictures of the results, to show only pictures of your banknote or coin. The photo is not sent to the
 catalogue, to the picture sources, to LangSmith or to anyone else.</p>
-<p>By default the photo is <strong>not stored</strong>: it is used for the search and then forgotten (for that
-comparison, the reduced photo stays in our server’s memory for at most one hour, never on disk); the chat
-keeps only what was read from it (for example “1000 hryvnia, Ukraine, 2019”). If you switch on <strong>Save my
-photos</strong> in Settings, the reduced photo is saved with the chat, shown only to you, and deleted when you
-remove it on the My photos page, delete the chat, or clear your account.</p>
+<p>By default the photo is <strong>not stored</strong>: for that comparison the reduced photo stays in our server's
+memory for at most one hour, never on disk; the chat keeps only what was read from it (for example “1000 hryvnia,
+Ukraine, 2019”). If you switch on <strong>Save my photos</strong> in Settings, the reduced photo is saved with the
+chat in our database, shown only to you, and deleted when you remove it on the My photos page, delete the chat, or
+clear your account.</p>
 
-<h2>5. AI models</h2>
-<p>The app uses {% if ai_models | length == 1 %}one AI model{% else %}{{ ai_models | length }} AI models{% endif %}
-through OpenRouter:
+<h2>8. AI processing (OpenRouter and the model providers)</h2>
+<p>The answers are generated by
+{% if ai_models | length == 1 %}one AI model{% else %}{{ ai_models | length }} AI models{% endif %} that we use
+through <strong>OpenRouter</strong> (OpenRouter, Inc., USA):
 {% for model in ai_models %}<strong>{{ model.label }}</strong> by {{ model.maker }}{% if model.default %} (the
 default){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% if ai_models | length > 1 %} You can choose
-between them in Settings; your choice applies to your own messages only.{% endif %} The model you use receives
-your messages and, for a search by photo, your photos.</p>
+between them in Settings; your choice applies to your own messages only. A step your chosen model cannot do, such as
+reading a photo, is done by the default model.{% endif %}</p>
+<p>For each step, OpenRouter receives and passes to the model: your recent messages (older ones shortened), the
+search details, your photos for a search by photo, and, to rank the results, the names, years and catalogue numbers
+of the catalogue items found; to compare pictures, also freely licensed reference pictures. It does not receive your
+name, email address or Google account. OpenRouter forwards each request to a company that runs the model, which can
+be the model's maker or a cloud provider hosting it; if one is unavailable, OpenRouter may send the request to
+another provider of the same model. We have not restricted which providers OpenRouter uses or how long they keep
+requests: their own terms apply (<a href="https://openrouter.ai/privacy">OpenRouter privacy policy</a>). These
+companies may process the data outside the EU, in particular in the USA. Legal basis: Art. 6(1)(b) GDPR.</p>
 
-<h2>6. Third-party services</h2>
-<p>We share data with the providers needed to run the app:</p>
+<h2>9. Catalogue and picture sources</h2>
 <ul>
-    <li><strong>Google</strong>, for sign-in. Google’s handling of your data is described in the
-        <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</li>
-    <li><strong>AI model providers</strong>: OpenRouter and the providers of the models above, which receive the
-        content you submit, including your photos for a search by photo, so they can generate responses.</li>
-    <li><strong>Numista</strong>, the coin and banknote catalogue we search. It receives the search details taken
-        from your description (for example country, face value and years), not your name or email. See the
-        privacy information on <a href="https://en.numista.com/">numista.com</a>.</li>
-    <li><strong>Wikimedia Commons</strong> (Wikimedia Foundation) and <strong>Smithsonian Open Access</strong>
-        (Smithsonian Institution), the sources of the open-licence pictures and museum records shown with a result.
-        They receive short search phrases built from the item’s details (for example “1000 hryvnia 2019”), never
-        your name, email, messages or photos. Their pictures are loaded by your browser from their servers, so those
-        servers see your IP address. See the
-        <a href="https://foundation.wikimedia.org/wiki/Policy:Privacy_policy">Wikimedia privacy policy</a> and the
-        <a href="https://www.si.edu/privacy">Smithsonian privacy statement</a>. We no longer search
-        <strong>Europeana</strong>, but pictures saved earlier from it are still loaded from its servers in the
-        same way (<a href="https://www.europeana.eu/en/rights/privacy-statement">Europeana privacy
-        statement</a>).</li>
-    <li><strong>LangSmith</strong> (LangChain, Inc.), a monitoring service that records the app’s AI processing
-        steps, including the messages you submit (not your photos), so we can find errors and improve the answers.
-        See the <a href="https://www.langchain.com/privacy-policy">LangChain privacy policy</a>.</li>
-    <li><strong>Contabo GmbH</strong>, which provides the virtual server (VPS) where the app and its data are
-        hosted. See the <a href="https://contabo.com/en/legal/privacy/">Contabo privacy policy</a>.</li>
+    <li><strong>Numista</strong>, the coin and banknote catalogue we search, receives from our server the search
+        details (for example country, face value, years and catalogue type), never your name, email, messages or
+        photos. Our server also downloads Numista's pictures of the results to compare pictures on the server. What
+        Numista returns is kept only in the server's memory, for at most one hour of inactivity.</li>
+    <li><strong>Wikimedia Commons</strong> (Wikimedia Foundation, USA) and <strong>Smithsonian Open Access</strong>
+        (Smithsonian Institution, USA), the sources of the open-licence pictures and museum records shown with a
+        result, receive from our server short search phrases built from the item's details, which can include words
+        of your description (for example “1000 hryvnia 2019”), never your name, email, messages or photos.</li>
+    <li><strong>Pictures in your browser.</strong> The pictures of Wikimedia Commons, the Smithsonian and Numista are
+        loaded by your browser or the Android app directly from their servers, which therefore see your IP address
+        and user agent (but not which page you came from). We no longer search <strong>Europeana</strong>, but
+        pictures saved earlier from it are still loaded from its servers in the same way. See the
+        <a href="https://foundation.wikimedia.org/wiki/Policy:Privacy_policy">Wikimedia</a>,
+        <a href="https://www.si.edu/privacy">Smithsonian</a>,
+        <a href="https://en.numista.com/">Numista</a> and
+        <a href="https://www.europeana.eu/en/rights/privacy-statement">Europeana</a> privacy information.</li>
 </ul>
-<p>Some of these providers may process data outside the European Economic Area, under their own data
-protection terms.</p>
 
-<h2>7. Google user data</h2>
-<p>The app’s use of information received from Google APIs follows the
-<a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
-Policy</a>, including its Limited Use requirements. We use Google account data only to identify you in the
-app, and we do not transfer it to anyone except as described in this policy.</p>
+<h2>10. Diagnostics (LangSmith)</h2>
+<p>To find errors and improve the answers, the app's AI processing steps are recorded in <strong>LangSmith</strong>
+(LangChain, Inc., USA; we use its EU region). A record contains your messages and the app's answers, the search
+details and the steps the app took, labelled with the chat's internal ID. Before anything is sent, email addresses,
+account IDs and access keys are removed from it; other personal details you type into a message are not.
+<strong>Photos are never sent</strong>, and for the two steps that see the catalogue results or your photos
+(ranking and reading photos) only technical data such as duration and status is recorded, not their content.
+Records stay in LangSmith for the retention period of our LangSmith plan; deleting a chat or your account in the app
+does not delete them. See the <a href="https://www.langchain.com/privacy-policy">LangChain privacy policy</a>. Legal
+basis: Art. 6(1)(f) GDPR, our legitimate interest in a working, improving service; you can object (section 14).</p>
 
-<h2>8. Cookies</h2>
-<p>The app uses cookies, including a session cookie that keeps you signed in for 30 days after your last visit,
-or until you sign out. It may also use cookies or
-similar technologies to collect usage statistics.</p>
+<h2>11. Limits, abuse prevention and troubleshooting</h2>
+<p>To keep the free service available and its costs under control, the app counts per account and day how many AI
+calls and catalogue searches you cause (account ID, date and counts), and enforces daily limits (Art. 6(1)(f)
+GDPR). These counters are currently not deleted when you remove your account. Errors are logged on the server with
+email addresses and keys removed. For troubleshooting, the operator can produce a diagnostic view of a chat from the
+stored data, with you shown as “customer” and personal details removed.</p>
 
-<h2>9. How long we keep data</h2>
-<p>You can delete a chat at any time: its messages, search details and saved photos are deleted at once. If you
-choose to keep its items in your Found list, only those items stay, until you remove them there. In Settings,
-<strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved photos, your usage
-records and your settings, and <strong>Remove my account</strong> deletes all of that and your account itself. Records kept by our service
-providers, such as the AI provider and our error and diagnostics tools, follow their own retention periods.</p>
-<p>We keep your data for as long as it is needed to run the app, or until you ask us to delete it. Because
-this is a study project, the app and its data may also be removed when the project ends.</p>
+<h2>12. Emails you send us (Zoho Mail)</h2>
+<p>Our email address is hosted with <strong>Zoho Mail</strong> (Zoho Corporation). If you write to us, your email,
+your address and anything you include are stored and processed by Zoho. <strong>The mailbox is currently stored in
+Zoho's data centres in the United States.</strong> We have asked Zoho to move it to its data centre in the EU; this
+move is still pending, and we cannot say when it will be completed. For this transfer we have currently not
+concluded an agreement with Zoho containing safeguards under Art. 46 GDPR, such as standard contractual clauses. The
+USA does not provide a level of data protection equivalent to the EU's; in particular, US authorities may be able
+to access the data. If you do not want this, please do not send us personal information by email until the move is
+complete. This concerns only email correspondence: your chats, photos and other app data are not sent to Zoho. We use
+emails only to answer you (Art. 6(1)(b) or (f) GDPR) and delete them when they are no longer needed for that.</p>
 
-<h2>10. Your rights</h2>
-<p>You can delete your data yourself at any time (see above). You can also ask us to give you a copy of your data,
-correct it, delete it, restrict or object to its
-processing, or transfer it to another service. To do this, write to
-<a href="mailto:{{ contact_email }}">{{ contact_email }}</a>. You can also revoke the app’s access to your
-Google account at any time in your <a href="https://myaccount.google.com/permissions">Google account
-settings</a>. If you live in the EU, you also have the right to complain to your local data protection
-authority.</p>
+<h2>13. How long data is kept</h2>
+<ul>
+    <li><strong>A chat</strong>: until you delete it. Its messages, search details, checkpoint, usage records and
+        saved photos are then deleted at once. If you choose to keep its items in your Found list, only those items
+        stay, until you remove them there.</li>
+    <li><strong>Clear all data in the account</strong> (Settings) deletes all your chats, your Found list, your saved
+        photos, your usage records and your settings. <strong>Remove my account</strong> deletes all of that, your
+        account and all sign-ins of the Android app.</li>
+    <li><strong>Not deleted with your account</strong>: the daily usage counters (section 11) and the LangSmith
+        records (section 10). The server logs and statistics follow their own periods (sections 2 and 3).</li>
+    <li>The app keeps no backups of its database, so data you delete is removed from it immediately. Data still in
+        the server's memory (for example a photo kept for comparison) is gone after at most one hour.</li>
+    <li>Otherwise we keep your account data for as long as you use the app. Because this is an educational project,
+        the app and its data may be removed when the project ends.</li>
+</ul>
 
-<h2>11. Security</h2>
-<p>We take reasonable measures to protect your data, but no system is completely secure, and we cannot
-guarantee absolute security.</p>
+<h2>14. Your rights</h2>
+<p>You can delete your data yourself at any time (see above). You also have the right to access your data (Art. 15
+GDPR), to have it corrected (Art. 16) or deleted (Art. 17), to restrict its processing (Art. 18), to receive it in a
+portable format (Art. 20), and to withdraw any consent you have given. To exercise these rights, write to
+<a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</p>
+<p><strong>Right to object (Art. 21 GDPR):</strong> where we process data based on our legitimate interests
+(server logs, audience measurement, diagnostics, usage limits), you can object at any time on grounds relating to
+your particular situation. We then stop, unless we have compelling legitimate grounds or need the data to establish,
+exercise or defend legal claims. Where data contains no name or account (for example the shortened IP addresses in
+Matomo), we can only act on your request if you give us information that lets us find it (Art. 11 GDPR).</p>
+<p>You can also revoke the app's access to your Google account in your
+<a href="https://myaccount.google.com/permissions">Google account settings</a>. You have the right to complain to a
+data protection supervisory authority, in particular in the EU country where you live or work. The authority
+responsible for us is the Berliner Beauftragte für Datenschutz und Informationsfreiheit,
+<a href="https://www.datenschutz-berlin.de/">www.datenschutz-berlin.de</a>.</p>
 
-<h2>12. Changes to this policy</h2>
-<p>We may update this policy. When we do, we will update the date at the top of this page.</p>
+<h2>15. International transfers</h2>
+<p>The server and its database are in the EU. Data leaves the EU where we use the services named above: OpenRouter
+and the AI model providers (section 8), LangChain (section 10, a US company, even though we use its EU region),
+Google for sign-in (section 4), Zoho for email (section 12) and the picture sources your browser loads pictures from
+(section 9). For transfers to the USA, the EU–US Data Privacy Framework provides an adequate level of protection only
+for companies certified under it; other transfers need safeguards such as standard contractual clauses. If you want
+to know which safeguard, if any, applies to a particular provider, contact us.</p>
+
+<h2>16. Other information</h2>
+<p>We do not sell your data, do not use it for advertising, and make no decisions about you based solely on
+automated processing that have legal or similarly significant effects (Art. 22 GDPR): the AI only suggests catalogue
+items. We take reasonable technical measures to protect your data (for example encrypted connections, a database
+that is not reachable from the internet, and access only for the operator), but no system is completely secure.</p>
+
+<h2>17. Changes to this policy</h2>
+<p>We may update this policy when the app or its services change. When we do, we will update the date at the top of
+this page.</p>
 </article>
 {% endblock %}

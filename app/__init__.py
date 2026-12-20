@@ -61,7 +61,7 @@ def create_app(config_class: type = Config) -> Flask:
 
     @app.context_processor
     def inject_site_info():
-        keys = ("APP_NAME", "OPERATOR_NAME", "CONTACT_EMAIL", "LEGAL_UPDATED")
+        keys = ("APP_NAME", "OPERATOR_NAME", "CONTACT_EMAIL", "LEGAL_UPDATED", "LEGAL_NOTICE_URL")
         return {k.lower(): app.config[k] for k in keys} | {"ai_models": ai_models}
 
     return app

@@ -60,7 +60,10 @@ class Config:
     APP_NAME = "BanknoteAI"
     OPERATOR_NAME = "Kostiantyn Lozhkin"
     CONTACT_EMAIL = "kostiantyn@lozhkin.dev"
-    LEGAL_UPDATED = "20 December 2026"
+    LEGAL_UPDATED = "21 December 2026"
+    # The operator's legal notice (Impressum, § 5 DDG) on the portfolio, which covers this app and its Android app:
+    # linked, not copied, so no postal address is kept in this repository.
+    LEGAL_NOTICE_URL = "https://lozhkin.dev/legal-notice/"
     PUBLIC_URL = "https://banknote.lozhkin.dev"
 
     # Wikimedia Commons pictures (no key): its API etiquette asks for a User-Agent with the app's name and a
