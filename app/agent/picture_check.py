@@ -85,6 +85,35 @@ def alike(ours: list[Signature], theirs: list[Signature]) -> bool:
                for a in ours for b in theirs for bits, colour in [distance(a, b)] for max_bits, max_colour in TIERS)
 
 
+# Similarity 0..1 for the ranking agent: half the shape (hash bits, 32 different = unrelated), half the colour layout
+# (0.25 mean difference = unrelated). A rough signal: a photo at an angle or on a busy background scores lower.
+SHAPE_UNRELATED, COLOUR_UNRELATED = 32, 0.25
+
+
+def similarity(ours: list[Signature], theirs: list[Signature]) -> float:
+    """The best pair's similarity 0..1 (1: the same picture)."""
+    best = 0.0
+    for a in ours:
+        for b in theirs:
+            bits, colour = distance(a, b)
+            score = 1 - 0.5 * min(bits / SHAPE_UNRELATED, 1) - 0.5 * min(colour / COLOUR_UNRELATED, 1)
+            best = max(best, score)
+    return round(best, 2)
+
+
+def photo_signatures(photos_b64: list[str]) -> list[Signature]:
+    """The customer's photos (base64 JPEG, in memory) as signatures; unreadable ones are skipped."""
+    import base64
+
+    out: list[Signature] = []
+    for photo in photos_b64:
+        try:
+            out += signature(base64.b64decode(photo))
+        except Exception as error:
+            log.info("photo signature: %s", type(error).__name__)
+    return out
+
+
 MAX_PHOTO_PICTURES = 6  # pictures compared with the customer's photos in the one vision call
 REFERENCE_SIDE = 640  # pixels: a reference picture as sent to the vision model
 
@@ -160,6 +189,22 @@ class PictureCheck:
             ours_all = list(pool.map(self._signatures, [p.image for p in found]))
         kept = [p for p, ours in zip(found, ours_all) if ours and alike(ours, theirs)]
         return kept, f"{len(kept)} of {len(found)} look alike"
+
+    def photo_similarity(self, photos: list[Signature], numista: list[str]) -> dict:
+        """The customer's photos (signatures) vs the item's catalog pictures (front, back; downloaded into memory
+        only, never kept): {"score": 0..1, "alike": the strict picture check's verdict} or {"score": None, "why"}.
+        Only these numbers leave this function (the ranking agent gets them, never the pictures)."""
+        if not photos:
+            return {"score": None, "why": "no customer photo"}
+        if self._clock() < self._refused_until:
+            return {"score": None, "why": "catalog pictures unavailable"}
+        if not numista:
+            return {"score": None, "why": "the catalog has no picture"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            theirs = [s for group in pool.map(self._signatures, numista[:2]) if group for s in group]
+        if not theirs:
+            return {"score": None, "why": "catalog picture not downloadable"}
+        return {"score": similarity(photos, theirs), "alike": alike(photos, theirs)}
 
     def _signatures(self, url: str) -> list[Signature] | None:
         try:

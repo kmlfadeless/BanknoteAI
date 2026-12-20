@@ -19,6 +19,13 @@ which of OUR hypotheses they agree with.
 | search_theme_knowledge | local | yes |
 | ask_customer | control: the search step asks instead of searching | no |
 | finish_without_catalog | control: the search step stops without a request | no |
+| compare_with_photo | external (the catalog's pictures, in memory): ranking step, a photo similarity 0..1 | no |
+| score_parameters | local: ranking step, how each result fits the description and the photo | no |
+| search_free_pictures | external (Wikimedia Commons): ranking step, the model's own picture searches | no |
+| finish_ranking | control: the ranking step's order and reasons (checked by the server) | no |
+
+The ranking step's tools (app/tools/ranking_agent.py) return our own labels and numbers about the shown results;
+their names, years and catalogue numbers are the only catalog data the model gets (the site owner's decision).
 """
 
 from __future__ import annotations
@@ -203,6 +210,50 @@ def find_pictures(context: ToolContext, args: PictureArgs) -> list[dict]:
     return [p.model_dump() for p in pictures.search_all(source, args.queries)]
 
 
+class NumbersArgs(BaseModel):
+    numbers: list[int] = Field(default_factory=list, description="list numbers of the results; empty: all of them")
+
+
+class FreePictureArgs(BaseModel):
+    number: int = Field(description="the result's list number")
+    queries: list[str] = Field(description="1-3 short Wikimedia Commons searches: every word must be in the file "
+                               "name, e.g. '10 hryvnia 2004', 'Ukraine 10 hryven banknote', 'P-119'",
+                               min_length=1, max_length=3)
+
+
+class RankEntry(BaseModel):
+    number: int
+    reasons: list[str] = Field(default_factory=list, description="codes from reasons_you_may_give, most important "
+                               "first; only what a tool result showed")
+
+
+class RankingArgs(BaseModel):
+    ranking: list[RankEntry] = Field(description="every result, most likely the customer's item first")
+
+
+def _ranking(context: ToolContext):
+    job = context.services.get("ranking")
+    if job is None:
+        raise ToolRefused("ranking", "only in the ranking step")
+    return job
+
+
+def compare_with_photo(context: ToolContext, args: NumbersArgs) -> dict:
+    return _ranking(context).compare_with_photo(args.numbers)
+
+
+def score_parameters(context: ToolContext, args: NumbersArgs) -> dict:
+    return _ranking(context).score_parameters(args.numbers)
+
+
+def search_free_pictures(context: ToolContext, args: FreePictureArgs) -> dict:
+    return _ranking(context).search_free_pictures(args.number, args.queries)
+
+
+def finish_ranking(context: ToolContext, args: RankingArgs) -> dict:
+    return _ranking(context).finish([e.model_dump() for e in args.ranking])
+
+
 def register_builtin(registry: ToolRegistry) -> ToolRegistry:
     def has_catalog(deployment: dict) -> bool:
         return deployment.get("catalog", "demo") in ("numista", "demo")
@@ -259,6 +310,22 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
                  "enrichment then asks the configured museum sources).",
                  PictureArgs, find_pictures, "pictures with author and licence", cost="external",
                  title="Open-licence pictures (Wikimedia Commons, museums)", group="Pictures", for_model=False),
+        ToolSpec("compare_with_photo", "Compare the customer's photo with each result's catalog picture: a "
+                 "similarity 0..1 per result (our own local comparison; you never see the pictures).", NumbersArgs,
+                 compare_with_photo, "photo similarity per result", cost="external", title="Photo similarity",
+                 group="AI ranking", user_configurable=False),
+        ToolSpec("score_parameters", "How each result fits what the customer said and the photo showed: country, "
+                 "face value, currency, years, design words and colours found, our catalog check score.",
+                 NumbersArgs, score_parameters, "fit labels and scores per result", title="Fit to the description",
+                 group="AI ranking", user_configurable=False),
+        ToolSpec("search_free_pictures", "Search Wikimedia Commons for free-licence pictures of ONE result with "
+                 "your own short searches (its name, value, years, catalogue number). Files that fit the result by "
+                 "name are checked and shown on its card.", FreePictureArgs, search_free_pictures,
+                 "files kept, how they were checked, licences", cost="external", title="Free pictures by AI search",
+                 group="AI ranking", requires=("find_pictures",), user_configurable=False),
+        ToolSpec("finish_ranking", "Give the final order of ALL results with reasons (codes). Call it once, last.",
+                 RankingArgs, finish_ranking, "the order is applied", title="Rank the results",
+                 group="AI ranking", user_configurable=False),
     ):
         registry.register(spec)
     return registry

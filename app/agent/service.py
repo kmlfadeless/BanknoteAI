@@ -676,12 +676,15 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     registry = build_registry()
     analyzer = analyzer_for(True, False, model=chat_model)  # identification by photo: always on
     deployment = {"catalog": "numista" if numista_api_key else "demo", "image_recognition": analyzer.available()}
+    picture_checker = PictureCheck()
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
                         qa_agent=build_qa_agent(chat_model, registry), catalog=catalog, memory=memory,
-                        comparator=LocalComparator(), pictures_check=PictureCheck(), registry=registry,
+                        comparator=LocalComparator(), pictures_check=picture_checker, registry=registry,
                         search_model=chat_model, lazy_pictures=True,
                         open_sources=configured_sources(open_source_settings or {}))
+    deps.picture_similarity = picture_checker.photo_similarity
     service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, chats, catalog)
+    deps.customer_photos = service.recent_photos.of  # the ranking step's photo comparison (in memory, 1 hour)
     service.settings = {"llm_model": model, "catalog": "numista" if numista_api_key else "demo",
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
