@@ -1,0 +1,11 @@
+{
+ "has_photos": false,
+ "models": {
+  "choices": [],
+  "chosen": null,
+  "default": null
+ },
+ "photos": false,
+ "store_photos": false,
+ "timezone": "Europe/Berlin"
+}

@@ -212,14 +212,14 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 
 /* --- Result list (tick and Choose) ------------------------------------------------------------------------------ */
 .result-list { display: grid; gap: .5rem; margin: .6rem 0; }
-.result-card { display: flex; align-items: flex-start; gap: .85rem; padding: .6rem .85rem; background: var(--paper);
+.result-card { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .35rem .85rem; padding: .6rem .85rem;
+               background: var(--paper);
                border: 1px solid var(--line-soft); border-radius: 9px;
                transition: border-color .15s, background .15s; }
 .result-card:hover { border-color: var(--gold); }
 .result-card.is-mine { border-color: var(--green-mid); background: var(--green-soft); }
 .result-about { flex: 1; min-width: 0; }
-.result-about .item-more { margin: .35rem 0 0; }
-.result-about .card-actions { margin-top: .4rem; }
+.result-card > .item-more, .result-card > .card-actions { flex: 0 0 100%; margin: 0; }
 .button.small { padding: .3rem .8rem; font-size: .86rem; }
 .result-status { color: var(--muted, #666); }
 .mine-badge { float: right; margin-left: .5rem; padding: .05rem .5rem; border-radius: 999px; font-size: .75rem;

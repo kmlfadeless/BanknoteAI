@@ -1,0 +1,128 @@
+{
+ "found_count": 1,
+ "id": "chat-1",
+ "kind": "banknote",
+ "messages": [
+  {
+   "role": "assistant",
+   "text": "Hi! I help you find a banknote or a coin. What are you looking for?\n\nPlease note: I only search for items as they were officially issued, not for misprints or other printing defects."
+  },
+  {
+   "role": "user",
+   "text": "Banknote"
+  },
+  {
+   "role": "assistant",
+   "text": "A banknote. Is it modern (still issued) or historical? Choose below, or choose Unknown."
+  },
+  {
+   "role": "user",
+   "text": "Unknown"
+  },
+  {
+   "role": "assistant",
+   "text": "Please describe the banknote in your own words. Anything you know helps: the country, face value, year, colors, words printed on it and what is shown. You can describe one side or both; leave out what you are not sure of."
+  },
+  {
+   "role": "user",
+   "text": "Demo Republic dollars"
+  },
+  {
+   "picker": {
+    "footer": "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.",
+    "intro": "I found 3 possible banknotes. Open **More details** to compare them with yours:",
+    "items": [
+     {
+      "ai": false,
+      "checkable": false,
+      "country": "Demo Republic",
+      "ids": "P-D1",
+      "images": [],
+      "note": "",
+      "number": 1,
+      "numista_id": "N#D1",
+      "source": "Source: Numista · N#D1",
+      "status": "not verified",
+      "title": "10 Demo Dollars (Demo Republic)",
+      "url": null,
+      "years": "2001, 2005"
+     },
+     {
+      "ai": false,
+      "checkable": false,
+      "country": "Demo Republic",
+      "credits": [
+       {
+        "author": "A. Photographer",
+        "licence": "Public domain",
+        "page": "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 obverse.jpg",
+        "source": "Wikimedia Commons"
+       },
+       {
+        "author": "A. Photographer",
+        "licence": "Public domain",
+        "page": "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 reverse.jpg",
+        "source": "Wikimedia Commons"
+       }
+      ],
+      "fallbacks": [],
+      "ids": "P-D2",
+      "images": [
+       "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 obverse.jpg",
+       "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 reverse.jpg"
+      ],
+      "links": [
+       "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 obverse.jpg",
+       "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 reverse.jpg"
+      ],
+      "note": "",
+      "number": 2,
+      "numista_id": "N#D2",
+      "source": "Source: Numista · N#D2",
+      "status": "not verified",
+      "title": "20 Demo Dollars (Demo Republic)",
+      "url": null,
+      "years": "2003"
+     },
+     {
+      "ai": false,
+      "checkable": false,
+      "country": "Demo Republic",
+      "ids": "P-D3",
+      "images": [],
+      "note": "",
+      "number": 3,
+      "numista_id": "N#D3",
+      "source": "Source: Numista · N#D3",
+      "status": "not verified",
+      "title": "50 Demo Dollars (Demo Republic)",
+      "url": null,
+      "years": "2010"
+     }
+    ],
+    "mine_buttons": true,
+    "mine_label": "This is mine",
+    "more_search": false,
+    "revision": 1
+   },
+   "role": "assistant",
+   "text": "I found 3 possible banknotes. Open **More details** to compare them with yours:\n1. **10 Demo Dollars (Demo Republic)**, 2001, 2005 (P-D1)\n   Source: Numista · N#D1\n2. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n3. **50 Demo Dollars (Demo Republic)**, 2010 (P-D3)\n   Source: Numista · N#D3\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
+  },
+  {
+   "role": "user",
+   "text": "Number 2 is my banknote"
+  },
+  {
+   "role": "assistant",
+   "text": "Noted: number 2 (Numista · N#D2). Your **Found** list now keeps just that. Ask me anything about it, or tell me if it is not right after all."
+  }
+ ],
+ "mine": [
+  2
+ ],
+ "phase": "results",
+ "photo_offered": false,
+ "photos": false,
+ "store_photos": false,
+ "title": "Demo Republic dollars"
+}

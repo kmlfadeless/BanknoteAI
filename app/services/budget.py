@@ -45,7 +45,7 @@ class BudgetLimits:
     catalog_figures: int = 0
     model_calls: int = 8
     tool_calls: int = 12
-    picture_queries: int = 3  # Wikimedia Commons API searches
+    picture_queries: int = 6  # Wikimedia Commons API searches and file-name prefix lookups
     image_downloads: int = 16  # picture bytes fetched for the picture check (Commons and catalog image hosts)
     # Searches of the museum sources (Smithsonian, Europeana), at most 2 each (app/services/enrichment.py).
     open_source_queries: int = 4

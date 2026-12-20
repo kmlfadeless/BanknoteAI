@@ -1,9 +1,9 @@
-ifeq ($(filter test test-integration test-llm test-llm-extended,$(MAKECMDGOALS)),)
+ifeq ($(filter test test-integration api-fixtures test-llm test-llm-extended,$(MAKECMDGOALS)),)
 -include .env
 endif
 APP_PORT ?= 5000
 
-.PHONY: help start stop restart logs build test test-integration test-llm llm-budget llm-budget-reset test-image \
+.PHONY: help start stop restart logs build test test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
 	knowledge
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
@@ -21,6 +21,7 @@ help:
 	$(info - test-image        Build the test image (banknoteai-test))
 	$(info - test              Offline unit tests: no .env, no internet)
 	$(info - test-integration  Offline integration tests: graph, chat service, web app, throwaway database)
+	$(info - api-fixtures      Write the synthetic /api/ responses to tests/fixtures/api (for the app's tests))
 	$(info - test-llm          Live model tests through OpenRouter: explicit only, within the daily and per-run limits)
 	$(info - llm-budget        Live test budget: today's usage, remaining, limits, lifetime tokens and cost)
 	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
@@ -61,6 +62,9 @@ test:
 # The offline integration tests (graph, chat service, web app, a throwaway database).
 test-integration:
 	sh scripts/test-offline.sh -m integration
+
+api-fixtures:
+	sh scripts/test-offline.sh tests/test_api_contract.py --export-api-fixtures
 
 # Live model tests through OpenRouter: only when invoked, within LIVE_LLM_DAILY_LIMIT and LIVE_LLM_RUN_LIMIT (never
 # in CI). Exit code 10: the budget stopped the run and nothing failed functionally.

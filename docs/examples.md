@@ -12,7 +12,7 @@
 | "German note from 1923" | Germany plus the historical issuers of that time (Weimar Republic). |
 | "it says Banco Nacional" | Several issuers printed these words. Our reference notes give an informative question ("Which country …?") **before** any catalog request. |
 | "which one is older?" | The question agent answers from our own data about the listed items, with tools (identification, comparison, reference notes). |
-| Local-only mode on | Country, period and notes are still answered. No catalog request is made. |
+| A deployment without a catalog | Country, period and notes are still answered. No catalog request is made. |
 | "Indian banknote with a cow", then "any" | "any" answers the question asked (for example the value). It stays a search for a note with a cow, never a list of every Indian note. A page where nothing can be linked to a cow is reported honestly and nothing is saved to Found. |
 | "a note with a squirrel, probably Russian", then "Actually Belarusian" | The correction replaces Russia. Two records that fit the one hypothesis (50 kapeek 1992) are shown as "possible catalog entries for" it, not as two identical matches. The rest of the page stays available ("show the others") at no extra cost. |
 | "show me banknotes with steam locomotives" | One question: "a particular country, or worldwide?". With "worldwide" and no specific hypothesis, no catalog request is made, because a page cannot show what is depicted. With hypotheses, at most one page is checked, and the answer says it is not a complete worldwide list. |

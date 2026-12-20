@@ -12,7 +12,7 @@ not prove real-world identification quality, which depends on the language model
 import pytest
 from langchain_core.messages import AIMessage
 
-from app.agent import prompts
+from app.agent import replies
 from app.agent.catalog import DemoCatalog
 from app.agent.schemas import CatalogIds, CurrencyOverview, Identification, ItemDetails, NoteName
 from app.tools.settings import InMemoryToolSettings, ToolSettings
@@ -156,7 +156,7 @@ def test_c_steam_locomotives_ask_the_scope_once_then_stay_bounded(fx):
     fx.start()
     reply = fx.say("show me banknotes with steam locomotives", intent="describe", search_mode="thematic_search",
                    criteria_update={"sides": [{"features": ["steam locomotive"]}]})
-    assert texts(reply) == [prompts.question_for("country", "thematic_search", "banknote")]
+    assert texts(reply) == [replies.question_for("country", "thematic_search", "banknote")]
     assert fx.fixture.requests == 0
     reply = fx.say("worldwide", intent="relax_constraint", criteria_update={"unrestricted_fields": ["country"]})
     state = fx.state()
@@ -298,8 +298,7 @@ def test_j_no_decision_without_a_safe_rule_sends_nothing(fx):
 
 # --- K. Catalog switched off: knowledge only --------------------------------------------------------------------------
 def test_k_catalog_off_answers_from_sourced_notes_without_requests(fx):
-    fx.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "demo"})
-    fx.service.tool_settings.update("user-1", {"local_only": True})
+    fx.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "none"})
     fx.start()
     reply = fx.say("Belarus banknotes with a squirrel", intent="describe", search_mode="thematic_search",
                    criteria_update={"place": "Belarus", "sides": [{"features": ["squirrel"]}]})
@@ -333,7 +332,7 @@ def test_a_number_already_looked_up_is_never_paid_again():
     from app.agent import lookup
     from app.agent.schemas import SearchCriteria
     from app.tools.registry import ToolRefused
-    from app.tools.search_agent import SearchJob
+    from app.agent.search_agent import SearchJob
 
     catalog = FixtureCatalog(FIXTURE)
     paid = lookup.Plan(lookup.BY_NUMBER, "hypothesis", codes=["by"], country="Belarus", number="1")

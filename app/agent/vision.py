@@ -8,10 +8,15 @@ hypotheses (`identifications`), searched by the existing pipeline (graph node `r
 Two photos: normally the front and back of one item (`groups` keeps them together unless they clearly disagree:
 another country, face value or kind); two different items become two hypotheses of ONE search, shown in one list.
 
-Privacy: the bytes exist only in memory during the request. They are re-encoded (EXIF, including any location,
+After a search, `VisionAnalyzer.same_note` may compare the photos with open-licence pictures of the results (Wikimedia
+Commons, museum sources): ONE call, the photos and those pictures only, never catalog data (app/agent/picture_check.py
+`PhotoCheck`). For that, the reduced photos stay in the server's memory for at most an hour (`RecentPhotos`).
+
+Privacy: the bytes exist only in memory during the request (and, reduced, in `RecentPhotos`). They are re-encoded (EXIF, including any location,
 removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
-sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call). What is kept
-is the typed reading: our model's words about the photo.
+sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call; LangSmith gets a
+metadata-only run around it: counts, whether it worked, time). What is kept is the typed reading: our model's words
+about the photo.
 """
 
 from __future__ import annotations
@@ -129,6 +134,47 @@ class PhotoReading(BaseModel):
         return self.problem or "too little could be read"
 
 
+class SameNote(BaseModel):
+    """Which reference pictures show the customer's item (their numbers, from 1)."""
+
+    same: list[int] = Field(default_factory=list, description="numbers of the reference pictures showing the item")
+
+
+class RecentPhotos:
+    """The customer's reduced photos of a chat, in the server's memory only, for the picture check after the search
+    (`PhotoCheck`); gone after MAX_AGE seconds, when the chat is deleted, or when the server restarts."""
+
+    MAX_AGE = 3600
+    MAX_CHATS = 200
+
+    def __init__(self, clock=None) -> None:
+        import threading
+        import time
+
+        self._clock = clock or time.monotonic
+        self._photos: dict[str, tuple[float, list[str]]] = {}
+        self._lock = threading.Lock()
+
+    def keep(self, chat_id: str, photos: list[str]) -> None:
+        with self._lock:
+            self._photos.pop(chat_id, None)
+            self._photos[chat_id] = (self._clock(), list(photos))
+            while len(self._photos) > self.MAX_CHATS:
+                self._photos.pop(next(iter(self._photos)))
+
+    def of(self, chat_id: str) -> list[str]:
+        with self._lock:
+            kept = self._photos.get(chat_id)
+            if kept and self._clock() - kept[0] < self.MAX_AGE:
+                return list(kept[1])
+            self._photos.pop(chat_id, None)
+            return []
+
+    def forget(self, chat_id: str) -> None:
+        with self._lock:
+            self._photos.pop(chat_id, None)
+
+
 class VisionAnalyzer:
     """Reads a photo with the vision model of this run (role "vision": the customer's model if it can read images,
     else the default). One call per photo; never traced (the photo would be in the trace)."""
@@ -153,9 +199,47 @@ class VisionAnalyzer:
                     HumanMessage(content=[{"type": "text", "text": f"The customer's photo of a {kind}:"},
                                           {"type": "image_url",
                                            "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"}}])]
-        with tracing_context(enabled=False):
-            answer = reader.invoke(messages, config=config)
-        return PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+        with _metadata_run("vision_read_photo", config, {"kind": kind, "photos": 1}) as span:
+            with tracing_context(enabled=False):  # the photo would be in the trace
+                answer = reader.invoke(messages, config=config)
+            reading = PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+            span.add_outputs({"read": reading.problem is None})
+        return reading
+
+    def same_note(self, photos: list[str], references: list[str], kind: str, config: dict | None = None) -> set[int]:
+        """ONE call: which of the reference pictures (base64 JPEG) show the item of the customer's photos. The
+        indexes (from 0) of those that do. Never traced (the photos would be in the trace)."""
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from langsmith import tracing_context
+
+        from app.agent.llm import compact_schema
+
+        model = self._source.for_role("vision") if hasattr(self._source, "for_role") else self._source
+        reader = model.with_structured_output(compact_schema(SameNote))
+        image = lambda b64: {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}  # noqa: E731
+        content: list[dict] = [{"type": "text", "text": f"The customer's photo{'s' if len(photos) > 1 else ''}:"}]
+        content += [image(p) for p in photos]
+        for number, reference in enumerate(references, 1):
+            content += [{"type": "text", "text": f"Reference picture {number}:"}, image(reference)]
+        messages = [SystemMessage(prompts.SAME_NOTE_SYSTEM.format(kind=kind)), HumanMessage(content=content)]
+        with _metadata_run("vision_same_note", config,
+                           {"kind": kind, "photos": len(photos), "references": len(references)}) as span:
+            with tracing_context(enabled=False):  # the photos and pictures would be in the trace
+                answer = reader.invoke(messages, config=config)
+            same = SameNote.model_validate(answer).same if answer else []
+            matching = {n - 1 for n in same if isinstance(n, int) and 1 <= n <= len(references)}
+            span.add_outputs({"matching": len(matching)})
+        return matching
+
+
+def _metadata_run(name: str, config: dict | None, inputs: dict):
+    """A LangSmith run that only says a vision call happened: counts in, counts out, time and errors; never a
+    picture or a reading. The caller's chat (config metadata `thread_id`) puts it in the chat's thread."""
+    from langsmith import trace
+
+    thread = ((config or {}).get("metadata") or {}).get("thread_id")
+    return trace(name, run_type="chain", inputs=inputs, tags=["metadata_only"],
+                 metadata={"thread_id": thread} if thread else None)
 
 
 # --- From readings to the search ---------------------------------------------------------------------------------

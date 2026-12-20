@@ -145,7 +145,7 @@ def add(total: dict, turn: dict) -> dict:
     out = dict(total) if total else {"messages": 0, "model_calls": 0, "tokens_in": 0, "tokens_out": 0,
                                      "cost_usd": 0.0, "cost_complete": True, "catalog_requests": 0,
                                      "picture_queries": 0, "currency": "USD"}
-    out["messages"] += 1
+    out["messages"] += 0 if turn.get("after_reply") else 1  # work after a reply (the photo check) is no message
     for key in ("model_calls", "tokens_in", "tokens_out", "picture_queries"):
         out[key] += turn.get(key, 0) or 0
     out["catalog_requests"] += sum((turn.get("catalog_requests") or {}).values())

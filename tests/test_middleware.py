@@ -5,6 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agent.middleware import EMPTY_ANSWER_FALLBACK, QAContext
 from app.agent.qa_agent import build_qa_agent
+from app.services import budget
 from app.tools import build_registry
 
 
@@ -13,7 +14,7 @@ class FakeToolModel(GenericFakeChatModel):
         return self
 
 
-FACTS = {2: {"numista_id": "N#D2",
+FACTS = {2: {"catalog_record": True,
              "our_identification": {"title": "20 Demo Dollars 2003", "country": "Demo Republic"}}}
 
 
@@ -30,9 +31,12 @@ def tool_call(number):
 
 
 def test_tool_call_for_an_item_of_this_chat_returns_our_own_identification():
-    messages = run([tool_call(2), AIMessage("A 20 Demo Dollars note.")])
+    turn = budget.TurnBudget()
+    with budget.opened(turn):
+        messages = run([tool_call(2), AIMessage("A 20 Demo Dollars note.")])
     [result] = [m for m in messages if isinstance(m, ToolMessage)]
     assert result.status == "success" and "20 Demo Dollars 2003" in result.content
+    assert turn.used["tool_calls"] == 1  # LangChain's tool node ran the @tool; the registry charged it once
     assert messages[-1].content == "A 20 Demo Dollars note."
 
 
@@ -40,6 +44,13 @@ def test_tool_call_for_another_item_is_refused_before_the_tool_runs():
     messages = run([tool_call(5), AIMessage("sorry")])
     [result] = [m for m in messages if isinstance(m, ToolMessage)]
     assert result.status == "error" and "not part of this chat" in result.content
+
+
+def test_malformed_item_numbers_never_break_the_agent_or_reach_another_item():
+    for args in ({"numbers": 1}, {"number": "5"}, {"number": None}, {"numbers": ["x", 5]}):
+        call_ = AIMessage("", tool_calls=[{"name": "get_identification", "args": args, "id": "call-1"}])
+        [result] = [m for m in run([call_, AIMessage("sorry")]) if isinstance(m, ToolMessage)]
+        assert result.status == "error" and "20 Demo Dollars" not in result.content
 
 
 def test_empty_answer_is_replaced():

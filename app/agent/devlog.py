@@ -41,10 +41,10 @@ STATE_FIELDS = (
     "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
-    "photo_readings", "photo_hypotheses",
+    "photo_readings", "photo_hypotheses", "ranking",
 )
 REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verification", "theme_status",
-              "shared_hypothesis", "identification", "revision", "pictures", "open_sources")
+              "shared_hypothesis", "identification", "revision", "pictures", "open_sources", "ai_reasons")
 RESULT_FIELDS = ("search_no", "number", "numista_id", "url", "kind", "title", "years", "visible", "chosen",
                  "created_at")
 DROPPED_KEYS = {"score", "side_mismatch", "matched_sides"}  # transient catalog-derived values: misleading here
@@ -66,6 +66,8 @@ NESTED: dict[str, dict] = {
                                         "rejected", "errors", "cached"))
                    for name in ("smithsonian", "europeana")}},
     "naming": dict.fromkeys(("unnamed", "named", "asked_llm", "llm_notes")),
+    "ranking": dict.fromkeys(("outcome", "model_calls", "tools_offered", "steps", "order", "reasons", "photo_scores",
+                              "pictures_found", "skipped")) | {"tool_calls": frozenset({"tool", "outcome", "ms"})},
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
 }
@@ -110,8 +112,7 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
             "numista_max_issuers": numista.MAX_ISSUERS_PER_SEARCH,
             "short_term_memory_seconds": DEFAULT_TTL_SECONDS,
         },
-        "langsmith": ({"project": os.environ.get("LANGSMITH_PROJECT", "default"), "thread_id": chat_id}
-                      if os.environ.get("LANGSMITH_TRACING", "").lower() == "true" else None),
+        "langsmith": _langsmith(chat_id),
         "customer": CUSTOMER,
         "usage": usage or {},
         "failures": failures.of_chat(chat_id),  # sanitized: route and exception type only
@@ -119,6 +120,17 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
         "results": [{k: r.get(k) for k in RESULT_FIELDS} for r in results],
         "final_state": {k: _shape(k, final[k]) for k in STATE_FIELDS if k in final},
     })
+
+
+def _langsmith(chat_id: str) -> dict | None:
+    """Where this chat's traces are, when tracing is on: the agent environment (LANGSMITH_AGENT_ID and
+    LANGSMITH_AGENT_ENVIRONMENT), or a project when no agent is set; the thread is the chat."""
+    if os.environ.get("LANGSMITH_TRACING", "").lower() != "true":
+        return None
+    agent, environment = os.environ.get("LANGSMITH_AGENT_ID"), os.environ.get("LANGSMITH_AGENT_ENVIRONMENT")
+    where = ({"agent_id": agent, "agent_environment": environment} if agent or environment
+             else {"project": os.environ.get("LANGSMITH_PROJECT", "default")})
+    return where | {"thread_id": chat_id}
 
 
 def to_json(log: dict) -> str:

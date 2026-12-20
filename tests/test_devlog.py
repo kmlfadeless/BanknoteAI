@@ -25,9 +25,9 @@ def test_the_log_shows_every_turn_and_the_steps_that_ran(chat):
                                                      "number 2", "it had an eagle"]
     search = log["turns"][2]
     nodes = [s["node"] for s in search["steps"]]
-    # After the Numista lookup: our names, then the Commons pictures (one after the other).
-    assert nodes[:7] == ["analyze_input", "merge_criteria", "identify_item", "search_catalog", "compare_results",
-                         "name_items", "find_pictures"] and nodes[-1] == "present_results"
+    # After the Numista lookup: our names, the ranking step, then the Commons pictures (one after the other).
+    assert nodes[:8] == ["analyze_input", "merge_criteria", "identify_item", "search_catalog", "compare_results",
+                         "name_items", "rank_results", "find_pictures"] and nodes[-1] == "present_results"
     changes = {s["node"]: s.get("changes", {}) for s in search["steps"]}
     assert changes["analyze_input"]["analysis"]["intent"] == "describe"
     assert changes["merge_criteria"]["criteria"]["place_text"] == "Demo Republic"

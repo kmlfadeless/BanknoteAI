@@ -1,0 +1,29 @@
+{
+ "items": {
+  "2": {
+   "credits": [
+    {
+     "author": "A. Photographer",
+     "licence": "Public domain",
+     "page": "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 obverse.jpg",
+     "source": "Wikimedia Commons"
+    },
+    {
+     "author": "A. Photographer",
+     "licence": "Public domain",
+     "page": "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 reverse.jpg",
+     "source": "Wikimedia Commons"
+    }
+   ],
+   "images": [
+    "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 obverse.jpg",
+    "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 reverse.jpg"
+   ],
+   "links": [
+    "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 obverse.jpg",
+    "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 reverse.jpg"
+   ]
+  }
+ },
+ "revision": 1
+}

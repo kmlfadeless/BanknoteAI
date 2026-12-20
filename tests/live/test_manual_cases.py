@@ -23,7 +23,7 @@ from app.agent.llm import LlmBrain, create_chat_model
 from app.agent.memory import ShortTermMemory
 from app.agent.results import InMemoryResultsStore
 from app.agent.service import ChatService
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 from tests import manual_cases as m
 from tests.conftest import FakePictures, FakeQAAgent
 from tests.live.test_live_llm import BUDGET, MODEL
@@ -41,7 +41,7 @@ def manual():
 
     def chat(catalog, kind):
         store, memory = InMemoryResultsStore(), ShortTermMemory(ttl_seconds=3600)
-        deps = Dependencies(brain=LlmBrain(model), tools=make_tools(FakePictures()), store=store,
+        deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store,
                             qa_agent=FakeQAAgent(), catalog=catalog, memory=memory, comparator=LocalComparator())
         service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
                               catalog)

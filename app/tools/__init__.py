@@ -1,5 +1,10 @@
-"""Tools of the agents: typed registry (registry.py), built-in tools (builtin.py), per-customer settings
-(settings.py), the tool-calling search agent (search_agent.py). Plugins: app/plugins."""
+"""The application's tools, in one place:
+- builtin.py: the LangChain `@tool`s the agents may call, their registration and the tool groups of each agent
+  (SEARCH_AGENT_TOOLS, RANKING_AGENT_TOOLS, QA_TOOLS);
+- graph.py: the `@tool`s the graph calls itself (country finder, Wikimedia Commons pictures);
+- registry.py: which tools a run may use, the permission check on every call, the tool budget and log;
+- settings.py: the deployment's switches (local-only mode).
+Plugins (app/plugins) register more `@tool`s. The agents that use the tools are in app/agent."""
 
 from __future__ import annotations
 

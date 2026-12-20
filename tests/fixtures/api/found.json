@@ -1,0 +1,49 @@
+{
+ "entries": [
+  {
+   "chat_deleted": false,
+   "chat_id": "chat-1",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "exact": true,
+   "items": [
+    {
+     "description": null,
+     "item_id": "demo-bn-20",
+     "numista_id": "N#D2",
+     "open_sources": [],
+     "pictures": [
+      {
+       "author": "A. Photographer",
+       "check": "unverified",
+       "file": "File:Demo Republic 20 dollars 2003 obverse.jpg",
+       "image": "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 obverse.jpg",
+       "licence": "Public domain",
+       "page": "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 obverse.jpg",
+       "side": "obverse",
+       "source": "",
+       "source_name": "Wikimedia Commons"
+      },
+      {
+       "author": "A. Photographer",
+       "check": "unverified",
+       "file": "File:Demo Republic 20 dollars 2003 reverse.jpg",
+       "image": "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 reverse.jpg",
+       "licence": "Public domain",
+       "page": "https://commons.wikimedia.org/wiki/File:Demo Republic 20 dollars 2003 reverse.jpg",
+       "side": "reverse",
+       "source": "",
+       "source_name": "Wikimedia Commons"
+      }
+     ],
+     "status": "",
+     "title": null,
+     "title_source": "",
+     "url": null,
+     "years": null
+    }
+   ],
+   "kind": "banknote",
+   "title": "Demo Republic dollars"
+  }
+ ]
+}

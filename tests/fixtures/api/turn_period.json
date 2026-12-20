@@ -1,0 +1,40 @@
+{
+ "chat_title": "Banknote, not described yet",
+ "found_count": 0,
+ "kind": "banknote",
+ "messages": [
+  {
+   "role": "assistant",
+   "text": "Please describe the banknote in your own words. Anything you know helps: the country, face value, year, colors, words printed on it and what is shown. You can describe one side or both; leave out what you are not sure of."
+  }
+ ],
+ "mine": [],
+ "more_search": false,
+ "phase": "describe",
+ "photo_offered": true,
+ "usage": {
+  "chat": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_usd": 0.0,
+   "currency": "USD",
+   "messages": 3,
+   "model_calls": 0,
+   "picture_queries": 0,
+   "tokens_in": 0,
+   "tokens_out": 0
+  },
+  "message": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_source": "unknown",
+   "cost_usd": null,
+   "currency": "USD",
+   "model_calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0
+  }
+ },
+ "user_photos": null,
+ "user_text": null
+}
