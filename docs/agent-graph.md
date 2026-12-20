@@ -672,6 +672,6 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 
 ## Next
 
-- Production: pass the keys and the database to the server (an infrastructure repo change) and check the model ids
-  in `LLM_MODEL_CHOICES` against the provider.
-- Identification by photo: the interfaces are ready and switched off ([images.md](images.md)).
+- Database backups on the production server (PostgreSQL runs there; it has no backups yet).
+- Rating of answers and an evaluation report (Ragas or DeepEval): see
+  [requirements-status.md](requirements-status.md).

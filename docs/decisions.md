@@ -29,9 +29,12 @@ See [operations.md](operations.md).
 **D6. Tools are switchable per user, and plugins come from one package.**
 *Why:* the course asks for a tool UI and plugins. Limiting plugins to `app.plugins.*` keeps loading safe.
 
-**D7. Photo recognition is prepared but off.**
-The interfaces and observation merging are ready. The analyzer is disabled.
-*Why:* there is no budget yet for vision calls, and the consent and storage rules must be decided first.
+**D7. Search by photo: one vision call per photo, photos not kept by default.**
+First prepared and switched off; now always on. Each photo (at most two) is read by one vision call of the chosen
+model, within the turn's `photo_reads` budget. The readings become the search criteria; a guessed catalog number is
+kept as a hypothesis, never as a criterion. Photos are stored only when the customer switches on "Save my photos".
+*Why:* the photo is the easiest description for a customer. The budget bounds the cost, and storing nothing by
+default keeps personal data out of the database.
 
 **D8. Pictures load lazily.**
 The list is published first. Commons pictures follow when the page asks, once per list, and stale requests are
@@ -90,10 +93,10 @@ model answer into a tool loop and make the request budget harder to bound; a sep
 plan for the customer's country) skip the search model entirely.
 
 **D18. Switches apply to direct calls too.**
-The customer's tool switches gate our knowledge wherever it is used: reference hypotheses and theme notes need
-`search_theme_knowledge`, issuer notes and the "which issuer?" question need `search_issuer_knowledge`, not only the
-search step's tool calls. Internal operations (the country finder, ranking, unit comparison) are not tools and cannot
-be switched off.
+(The switches are no longer offered to customers, see D25; the rule still holds in the code.) The tool switches gate
+our knowledge wherever it is used: reference hypotheses and theme notes need `search_theme_knowledge`, issuer notes
+and the "which issuer?" question need `search_issuer_knowledge`, not only the search step's tool calls. Internal
+operations (the country finder, ranking, unit comparison) are not tools and cannot be switched off.
 
 **D19. Buttons first, then two semantic model stages.**
 Banknote / Coin and Modern / Historical / Unknown are buttons: no model call. A description typed instead of
@@ -139,3 +142,17 @@ No popularity figures are used or invented.
 "Modern" means issued in the last 25 years; "Historical" means first issued before that. The two meet without a
 gap (`app/agent/periods.py`). Years the customer gives always win over the era. An era narrows the search; it
 does not prove when an item circulated.
+
+**D25. Search settings keep only what a customer understands.**
+The page offers the AI model (two allowed models) and "Save my photos", plus clearing all data and removing the
+account (each confirmed). The tool switches and local-only mode were removed from the page; switches saved earlier
+are ignored. Temperature, output tokens and reasoning effort stay fixed in code.
+*Why:* customers are not expected to know what a tool or a temperature is; the developer settings stay in
+configuration.
+
+**D26. Fewer settings, safe defaults.**
+Settings with one sensible value became code: every role uses the default model, reasoning is "low", the
+Wikimedia Commons User-Agent is built from the app's name and contact, and the session key must be set
+(`FLASK_SECRET_KEY`): without it the app does not start in production. A daily limit of AI model calls per
+customer (`LLM_USER_DAILY_LIMIT`, default 150) protects the OpenRouter key.
+*Why:* every setting is a way to misconfigure production; a missing key must stop a deploy, not weaken it.
