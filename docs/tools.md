@@ -25,7 +25,7 @@ app/agent/   search_agent.py, ranking_agent.py, qa_agent.py (+ middleware.py): t
              llm.py (models), prompts.py (what models are told), replies.py (what customers read), graph.py, ...
 app/tools/   builtin.py: the model-callable @tools, their registration and the tool groups
              graph.py: the graph's own @tools (find_country, find_pictures)
-             registry.py: permissions, budget, log; settings.py: deployment / local-only switches
+             registry.py: permissions, budget, log; settings.py: the deployment's tools
 app/plugins/ calendar_years.py: an example plugin @tool
 ```
 
@@ -70,15 +70,16 @@ tool node runs the tools and the middleware sends each call through `registry.ca
 ## Registry (`app/tools/registry.py`)
 
 Why it is still there next to plain lists of `@tool`s: the server, not the model, decides which tools a run may
-use, and that depends on the deployment (no Numista key, image recognition off), on local-only mode, on the phase
-(QA tools only after a list) and on dependencies; every call must be checked again and charged to the turn's budget
-once. A `ToolSpec` holds only that: the tool (or `None` for a capability flag), phases, `requires`, cost class,
-`available(deployment)`, whether it may be switched off, and a title for the settings code.
+use, and that depends on the deployment (no catalog, image recognition off), on the phase (QA tools only after a
+list) and on dependencies; every call must be checked again and charged to the turn's budget once. A `ToolSpec`
+holds only that: the tool (or `None` for a capability flag), phases, `requires`, cost class,
+`available(deployment)` and a readable title.
 
 `ToolRegistry`:
 - `register(spec)` rejects duplicate names and unknown dependencies.
-- `enabled(switches, deployment)` gives the tools that are on: available in this deployment, not removed by
-  local-only mode, dependencies on. The app passes no customer switches (see below).
+- `enabled(choices, deployment)` gives the tools that are on: available in this deployment, with their
+  dependencies on. The app passes no choices (`ToolSettings`, app/tools/settings.py); tests use them to switch one
+  tool off.
 - `offered(context, names)` gives the decorated tools an agent may be offered now (enabled, for this phase, in its
   group).
 - `check(name, context)` is the permission check. It runs **again on every call**, so a tool switched off during
@@ -113,12 +114,11 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `search_free_pictures` | external | yes (ranking) | the model's own Wikimedia Commons searches for one result; fitting files are checked and shown |
 | `finish_ranking` | none | always on (ranking) | the order of all results with reason codes, checked by the server |
 
-The tool groups are `SEARCH_AGENT_TOOLS`, `RANKING_AGENT_TOOLS` and `QA_TOOLS`. The tools are no longer switched on or off by customers:
-the Search settings page now has only the AI model and "Save my photos". The registry still supports per-user
-switches and a local-only mode (no catalog requests), but the app ignores switches saved earlier
-(`ToolSettings(customer_switches=False)`), so the deployment's defaults apply to everyone.
+The tool groups are `SEARCH_AGENT_TOOLS`, `RANKING_AGENT_TOOLS` and `QA_TOOLS`. Customers do not switch tools:
+the Settings page has only the AI model and "Save my photos", and the deployment's defaults apply to everyone
+(switches saved by earlier versions are ignored and deleted with the account).
 
-When switched off (in tests or by a future setting), a switch also applies where the graph uses the same knowledge
+A tool that is not enabled (a deployment without a catalog, or a test) is also off where the graph uses the same knowledge
 directly, without a tool call: with `search_theme_knowledge` off there are no reference hypotheses and no motif
 notes in replies; with `search_issuer_knowledge` off there are no issuer notes and no "which issuer?" question from
 our notes (`app/services/search_flow.py`). Fundamental internal operations (country finder, ranking, unit

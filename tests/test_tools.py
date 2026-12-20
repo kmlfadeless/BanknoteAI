@@ -12,7 +12,7 @@ from app.plugins.calendar_years import convert_calendar_year
 from app.services import budget
 from app.tools import build_registry, builtin
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec
-from app.tools.settings import InMemoryToolSettings, SettingsRefused, ToolSettings
+from app.tools.settings import InMemoryToolSettings, ToolSettings
 from tests.test_graph import LIST, OUR_50, texts
 
 ALL = build_registry().enabled({}, {})
@@ -23,10 +23,9 @@ def context(enabled=ALL, phase="describe", **services):
 
 
 # --- Registry ----------------------------------------------------------------------------------------------------
-def test_at_least_five_configurable_tools_with_types_costs_and_dependencies():
+def test_at_least_five_model_tools_with_types_costs_and_dependencies():
     registry = build_registry()
-    configurable = registry.configurable({"catalog": "numista"})
-    assert len(configurable) >= 5
+    assert len([s for s in registry.specs() if s.for_model]) >= 5
     assert registry.get("search_by_catalog_number").requires == ("search_catalog",)
     assert registry.get("search_catalog").cost == "catalog" and registry.get("resolve_country").cost == "local"
     assert not registry.get("resolve_country").user_configurable  # safety: always on
@@ -38,7 +37,13 @@ def test_dependencies_are_switched_off_with_what_they_need():
     on = registry.enabled({"search_catalog": False}, {})
     assert not {"search_catalog", "search_by_catalog_number", "browse_currency"} & on
     assert {"resolve_country", "get_identification", "search_issuer_knowledge"} <= on
-    assert set(registry.dependents("search_catalog")) == {"search_by_catalog_number", "browse_currency"}
+
+
+def test_the_photo_capability_is_a_flag_offered_only_with_image_recognition():
+    registry = build_registry()
+    assert "analyze_photo" not in registry.enabled({}, {"image_recognition": False})
+    assert "analyze_photo" in registry.enabled({}, {"image_recognition": True})
+    assert registry.get("analyze_photo").for_model is False  # photos never reach a model's tool call
 
 
 def test_permissions_are_checked_again_at_execution():
@@ -75,20 +80,6 @@ def test_registration_is_checked_and_only_trusted_plugin_modules_load():
 def test_the_example_plugin_converts_calendar_years(args, years):
     result = build_registry().call("convert_calendar_year", args, context())
     assert (result["year_from"], result["year_to"]) == years
-
-
-# --- Settings ----------------------------------------------------------------------------------------------------
-def test_settings_validate_and_local_only_switches_off_external_services():
-    settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "numista"})
-    with pytest.raises(SettingsRefused):
-        settings.update("u", {"resolve_country": False})  # safety tools cannot be switched off
-    with pytest.raises(SettingsRefused):
-        settings.update("u", {"search_catalog": "no"})
-    view = settings.update("u", {"local_only": True})
-    assert view["local_only"] and not {"search_catalog", "find_pictures"} & settings.enabled("u")
-    settings.update("u", {"search_by_catalog_number": True})  # needs the catalog: switched on with it
-    assert {"search_catalog", "search_by_catalog_number"} <= settings.enabled("u")
-    assert settings.enabled("other") == build_registry().enabled({}, {"catalog": "numista"})
 
 
 # --- The tool-calling search step ----------------------------------------------------------------------------------
@@ -184,10 +175,9 @@ def test_without_a_tool_choice_only_a_safe_fallback_runs(chat):
     assert chat.state()["phase"] == "results"
 
 
-# --- Local-only mode ------------------------------------------------------------------------------------------------
+# --- A deployment without a catalog ---------------------------------------------------------------------------------
 def local_only(chat):
-    chat.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "demo"})
-    chat.service.tool_settings.update("user-1", {"local_only": True})
+    chat.service.tool_settings = ToolSettings(build_registry(), InMemoryToolSettings(), {"catalog": "none"})
 
 
 def test_local_only_mode_sends_no_catalog_request_and_answers_from_reference_notes(chat, monkeypatch):

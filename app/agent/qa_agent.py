@@ -11,8 +11,6 @@ Numista data allowed).
 
 from __future__ import annotations
 
-import threading
-
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
 from langchain_core.language_models import BaseChatModel
@@ -29,7 +27,6 @@ class QAAgent:
 
     def __init__(self, model: BaseChatModel, registry: ToolRegistry, knowledge=search_knowledge) -> None:
         self._model, self._registry, self._knowledge = model, registry, knowledge
-        self._lock = threading.Lock()
 
     def tool_context(self, context: QAContext) -> ToolContext:
         enabled = context.enabled_tools if context.enabled_tools is not None else self._registry.enabled({}, {})

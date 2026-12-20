@@ -186,9 +186,7 @@ class SearchCriteria(BaseModel):
     excluded_countries: list[str] = Field(default_factory=list, description="country codes the customer ruled out")
     bought_in: str | None = None  # where they got it: context only, never the place of issue
     catalog_number: str | None = None  # a Pick / KM number the customer gave (their observation, not verified)
-    # Observations with their source and polarity, kept so a later message can correct an earlier one
-    # (app/domain/observations.py). Our own data: the customer's words and our readings of them.
-    observations: list[dict] = Field(default_factory=list)
+    observations: list[dict] = Field(default_factory=list)  # no longer filled; kept so stored chats still load
 
     def merged(self, update: CriteriaUpdate | None, correction: bool = False) -> SearchCriteria:
         """New values win; fields the message leaves out keep their values; side descriptions and other details are

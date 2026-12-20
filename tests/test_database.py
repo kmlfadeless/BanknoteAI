@@ -199,17 +199,6 @@ def test_the_counter_fails_closed_when_the_database_is_gone():
     assert error.value.reason == "store_unavailable"
 
 
-def test_tool_switches_are_saved_per_customer(pool):
-    from app.tools.settings import PostgresToolSettings
-
-    with pool.connection() as conn:
-        conn.execute("INSERT INTO users (id, email) VALUES ('s-user', 's@example.org') ON CONFLICT DO NOTHING")
-    store = PostgresToolSettings(pool)
-    store.save("s-user", {"search_catalog": False, "find_pictures": False})
-    store.save("s-user", {"find_pictures": True})
-    assert store.choices("s-user") == {"search_catalog": False, "find_pictures": True}
-
-
 def test_museum_records_and_open_pictures_are_saved_on_postgres(pool):
     """The fallback sources' data (app/integrations/open_sources.py): saved with the result and in Found."""
     from app.agent.schemas import OpenSourceFact, Picture

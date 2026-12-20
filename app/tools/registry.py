@@ -73,7 +73,7 @@ class ToolSpec:
 
     tool: BaseTool | None
     name: str = ""  # from the tool; required for a capability flag
-    title: str = ""  # for the Search settings page
+    title: str = ""  # a readable name, for developers
     group: str = "General"
     cost: Cost = "local"
     phases: tuple[str, ...] = ()  # empty: any phase
@@ -93,13 +93,6 @@ class ToolSpec:
     def for_model(self) -> bool:
         """Offered to models: a tool. A capability flag is run by program logic only."""
         return self.tool is not None
-
-    @property
-    def description(self) -> str:
-        return self.tool.description if self.tool is not None else ""
-
-    def label(self) -> str:
-        return self.title or self.name.replace("_", " ").capitalize()
 
 
 class ToolRegistry:
@@ -121,9 +114,6 @@ class ToolRegistry:
     def specs(self) -> list[ToolSpec]:
         return list(self._specs.values())
 
-    def configurable(self, deployment: dict) -> list[ToolSpec]:
-        return [s for s in self._specs.values() if s.user_configurable and s.available(deployment)]
-
     def enabled(self, choices: dict[str, bool], deployment: dict) -> frozenset[str]:
         """The tools on for a customer: available, chosen (or default; safety tools always on), dependencies on."""
         on = set()
@@ -134,16 +124,6 @@ class ToolRegistry:
             if wanted and all(r in on for r in spec.requires):
                 on.add(spec.name)
         return frozenset(on)
-
-    def dependents(self, name: str) -> list[str]:
-        out, frontier = [], [name]
-        while frontier:
-            current = frontier.pop()
-            for spec in self._specs.values():
-                if current in spec.requires and spec.name not in out:
-                    out.append(spec.name)
-                    frontier.append(spec.name)
-        return out
 
     def offered(self, context: ToolContext, names: Iterable[str] | None = None) -> list[BaseTool]:
         """The tools a model may be offered now: enabled, for this phase, chosen for this step (the decorated tools
