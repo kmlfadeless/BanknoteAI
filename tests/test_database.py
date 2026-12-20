@@ -259,10 +259,14 @@ def test_removing_an_account_on_postgres_leaves_nothing_of_it(pool):
     brain.queue(intent="describe", criteria_update=LIST)
     service.send("gone-user", chat_id, "Demo Republic dollars")
     service.preferences.set("gone-user", "store_photos", "1")
+    from app.services.app_tokens import PostgresAppTokens
+
+    service.app_tokens = PostgresAppTokens(pool)
+    service.app_tokens.issue({"id": "gone-user", "email": "gone@example.org", "name": "Gone"})
     service.remove_account("gone-user")
     with pool.connection() as conn:
         for table in ("users WHERE id", "chats WHERE user_id", "search_results WHERE user_id",
-                      "user_preferences WHERE user_id", "chat_usage WHERE user_id"):
+                      "user_preferences WHERE user_id", "chat_usage WHERE user_id", "app_tokens WHERE user_id"):
             assert conn.execute(f"SELECT count(*) AS n FROM {table} = %s", ("gone-user",)).fetchone()["n"] == 0
     assert service.chats("user-1") is not None  # the others' data is untouched
 
@@ -284,3 +288,20 @@ def test_the_daily_ai_model_limit_is_shared_through_the_database(pool):
         row = conn.execute("SELECT used FROM api_quota_user WHERE provider = 'openrouter' AND user_id = 'pg-ann'") \
             .fetchone()
     assert row["used"] == 5
+
+
+def test_app_tokens_on_postgres_keep_only_a_hash_and_go_with_the_account(pool):
+    from app.services.app_tokens import PostgresAppTokens
+
+    tokens = PostgresAppTokens(pool)
+    first = tokens.issue({"id": "pg-ann", "email": "ann@example.org", "name": "Ann"})
+    second = PostgresAppTokens(pool).issue({"id": "pg-ann", "email": "ann@example.org", "name": "Ann"})
+    other = tokens.issue({"id": "pg-bob", "email": "bob@example.org", "name": "Bob"})
+    assert PostgresAppTokens(pool).user_for(first)["email"] == "ann@example.org"  # after a restart too
+    with pool.connection() as conn:
+        rows = conn.execute("SELECT token_hash FROM app_tokens").fetchall()
+    assert len(rows) == 3 and not {first, second, other} & {r["token_hash"] for r in rows}
+    tokens.revoke(first)
+    assert tokens.user_for(first) is None and tokens.user_for(second) is not None
+    tokens.revoke_user("pg-ann")
+    assert tokens.user_for(second) is None and tokens.user_for(other)["id"] == "pg-bob"

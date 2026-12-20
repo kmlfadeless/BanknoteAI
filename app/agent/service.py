@@ -37,7 +37,7 @@ from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
-from app.services import budget, models, photos as photo_store, search_flow, usage
+from app.services import app_tokens, budget, models, photos as photo_store, search_flow, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
@@ -77,6 +77,8 @@ class ChatService:
         self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
         self.quota = None
         self.model_allowance = None  # AI model calls per customer and day (create_chat_service); None: no limit
+        self.app_tokens = app_tokens.InMemoryAppTokens()  # sign-ins of the Android app (PostgreSQL with a database)
+        self.sign_in_codes = app_tokens.SignInCodes()  # one-time codes from the browser to the app
         self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
         self.models: models.ModelPool | None = None  # allowed models and role defaults
         self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
@@ -145,9 +147,11 @@ class ChatService:
             self.tool_settings.store.forget(user_id)
 
     def remove_account(self, user_id: str) -> None:
-        """"Remove my account": all of the above, then the account itself (name and email)."""
+        """"Remove my account": all of the above, then the account itself (name and email), and the app's
+        sign-ins."""
         self.clear_account(user_id)
         self._chats.forget_user(user_id)
+        self.app_tokens.revoke_user(user_id)
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
                           item_id: str | None = None) -> None:
@@ -578,6 +582,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     quota: Quota = InMemoryQuota(policy)
     daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
     model_allowance = InMemoryModelAllowance(daily_model_calls)
+    tokens = app_tokens.InMemoryAppTokens()
     tools = make_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
     atexit.register(memory.start_janitor().set)  # scheduled expiry of catalog data
@@ -595,6 +600,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy)
         model_allowance = PostgresModelAllowance(pool, daily_model_calls)
+        tokens = app_tokens.PostgresAppTokens(pool)
         settings_store = PostgresToolSettings(pool)
         preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
     else:
@@ -616,6 +622,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
                         "storage": "postgresql" if database_url else "memory"}
     service.quota = quota
     service.model_allowance = model_allowance
+    service.app_tokens = tokens
     # The tool switches are no longer on the settings page: the deployment's defaults apply to everyone (switches
     # saved earlier are ignored, not deleted).
     service.tool_settings = ToolSettings(registry, settings_store, deployment, customer_switches=False)
