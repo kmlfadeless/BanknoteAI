@@ -121,6 +121,10 @@ def test_b_comparator_and_ranking_agree_on_units():
     ("50 kopecks", "50 Kapeek", "match"), ("1 Rouble", "1 Ruble", "match"), ("1 rupee", "1 Rupees", "match"),
     ("1/2 Penny", "½ Penny", "match"), ("2½ Shillings", "2 1/2 shillings", "match"),
     ("100", "200", "conflict"), ("10 Rupees", None, None),
+    # A currency we know against a record printing another word: another currency (the 10 hryven search).
+    ("10 hryven", "10 Shahiv", "conflict"), ("10 hryven", "10 Karbowanez", "conflict"),
+    ("10 hryven", "10 Hryven", "match"), ("10 hryvnia", "10 Hrywen", "match"),
+    ("10 hryven", "10 Lorem", "conflict"), ("10 lorem", "10 Hryven", "amount"),  # only a known unit of ours rules out
 ])
 def test_c_unit_pairs(ours, theirs, expected):
     assert compare_denominations(ours, theirs) == expected
