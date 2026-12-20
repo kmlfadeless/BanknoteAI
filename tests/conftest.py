@@ -184,6 +184,11 @@ def chat():
 INTEGRATION_FIXTURES = {"chat", "fx", "client", "pool", "app"}
 
 
+def pytest_addoption(parser):
+    parser.addoption("--export-api-fixtures", action="store_true", default=False,
+                     help="write the /api/ contract responses to tests/fixtures/api/ (tests/test_api_contract.py)")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "integration: offline end-to-end test (graph, service, web app, database)")
     config.addinivalue_line("markers", "llm: live model test through OpenRouter (make test-llm only)")

@@ -1,0 +1,42 @@
+{
+ "chat_title": "Demo Republic dollars",
+ "found_count": 1,
+ "kind": "banknote",
+ "messages": [
+  {
+   "role": "assistant",
+   "text": "Noted: number 2 (Numista · N#D2). Your **Found** list now keeps just that. Ask me anything about it, or tell me if it is not right after all."
+  }
+ ],
+ "mine": [
+  2
+ ],
+ "more_search": false,
+ "phase": "results",
+ "photo_offered": false,
+ "usage": {
+  "chat": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_usd": 0.0,
+   "currency": "USD",
+   "messages": 5,
+   "model_calls": 0,
+   "picture_queries": 2,
+   "tokens_in": 0,
+   "tokens_out": 0
+  },
+  "message": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_source": "unknown",
+   "cost_usd": null,
+   "currency": "USD",
+   "model_calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0
+  }
+ },
+ "user_photos": null,
+ "user_text": null
+}
