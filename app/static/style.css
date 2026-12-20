@@ -287,6 +287,8 @@ dialog::backdrop { background: rgba(29, 74, 55, .35); }
 .found-text { min-width: 0; }
 @media (max-width: 36rem) { .found ul li { flex-direction: column; } }
 .result-pictures .no-image { width: 5.5rem; height: 3.5rem; }
+.own-photo { margin: 0; text-align: center; }
+.own-photo figcaption { font-size: .75rem; color: var(--muted); }
 
 /* --- "More details" on the item card (folded) ------------------------------------------------------------------- */
 .item-more { margin: .2rem 0 .6rem; position: relative; }

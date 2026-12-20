@@ -1,8 +1,9 @@
 """Pictures from Wikimedia Commons: free licences, so a picture's link may be saved (Found) with its author and
 licence. Numista's pictures may not: they live only in the short-term memory (docs/agent-graph.md).
 
-* `CommonsPictures.search(query)`: ONE request to the Commons API (file search with the picture links, author and
-  licence), cached for a day. Errors (also "too many requests") give no pictures, never a failed search.
+* `CommonsPictures.search(query)`: TWO requests to the Commons API, cached for a day: the names of up to 500 files
+  (a file search), then the picture links, author and licence of up to 50 of them that name the query's face value
+  (Commons gives picture links for at most 50 files a request: one search alone saw only its first 50 files). Errors (also "too many requests") give no pictures, never a failed search.
 * `queries(...)`: what to search for, from OUR OWN data only (the LLM identification, the currency overview, the
   customer's words): no Numista data leaves the app. Commons search needs every word, so the queries are short.
 * `pictures_for(item, found)`: program logic, local: which of the found files show this item. A file must name the
@@ -31,7 +32,8 @@ log = logging.getLogger(__name__)
 
 API = "https://commons.wikimedia.org/w/api.php"
 DEFAULT_USER_AGENT = "banknote-finder/1.0 (Wikimedia Commons picture search)"
-PAGE_SIZE = 50  # files per search: one request
+PAGE_SIZE = 50  # files whose pictures are asked for: one request (Commons' limit for picture links)
+NAMES = 500  # file names a search reads first (one request), to choose those PAGE_SIZE from
 THUMB_WIDTH = 480
 MAX_QUERIES = 3  # per search (Wikimedia limits searches per client)
 PARALLEL = 2  # at the same time
@@ -63,22 +65,32 @@ class CommonsPictures:
             cached = self._cache.get(key)
             if cached and self._clock() - cached[0] < CACHE_SECONDS:
                 return cached[1]
-        params = {"action": "query", "format": "json", "formatversion": "2", "generator": "search",
-                  "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": "6", "gsrlimit": str(PAGE_SIZE),
-                  "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": str(THUMB_WIDTH),
-                  "iiextmetadatafilter": "LicenseShortName|Artist"}
-        pages = self._pages(params)
-        if pages is None:
+        listed = self._ask({"action": "query", "format": "json", "formatversion": "2", "list": "search",
+                            "srsearch": f"{query} filetype:bitmap", "srnamespace": "6", "srlimit": str(NAMES),
+                            "srprop": ""})
+        if listed is None:
             return []  # not cached: tried again next time
-        found = [p for p in (_picture(page) for page in sorted(pages, key=lambda p: p.get("index", 0))) if p]
+        names = [h["title"] for h in listed.get("search", []) if isinstance(h, dict) and h.get("title")]
+        chosen = _naming_the_value(query, names)[:PAGE_SIZE]
+        pages: list[dict] = []
+        if chosen:
+            described = self._ask({"action": "query", "format": "json", "formatversion": "2",
+                                   "titles": "|".join(chosen), "prop": "imageinfo", "iiprop": "url|extmetadata",
+                                   "iiurlwidth": str(THUMB_WIDTH), "iiextmetadatafilter": "LicenseShortName|Artist"})
+            if described is None:
+                return []
+            pages = described.get("pages", [])
+        order = {name: i for i, name in enumerate(chosen)}
+        found = [p for p in (_picture(page) for page in sorted(pages, key=lambda p: order.get(p.get("title"), 1e9)))
+                 if p]
         with self._lock:
             if len(self._cache) >= CACHE_SIZE:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[key] = (self._clock(), found)
         return found
 
-    def _pages(self, params: dict) -> list[dict] | None:
-        """The files found; None on an error. Commons answers a busy search with HTTP 200 and an "error" (e.g.
+    def _ask(self, params: dict) -> dict | None:
+        """The answer's "query" part; None on an error. Commons answers a busy search with HTTP 200 and an "error" (e.g.
         cirrussearch-too-busy-error), and too many requests with 429: both are tried once more."""
         for attempt in range(2):
             try:
@@ -91,12 +103,20 @@ class CommonsPictures:
                 problem = type(error).__name__
             else:
                 if "error" not in body:
-                    return body.get("query", {}).get("pages", [])
+                    return body.get("query", {})
                 problem = body["error"].get("code", "error")
             if attempt == 0:
                 time.sleep(RETRY_AFTER)
         log.warning("Commons picture search failed: %s", problem)
         return None
+
+
+def _naming_the_value(query: str, names: list[str]) -> list[str]:
+    """The file names that name the query's face value (its first word: "10 hryvnia" keeps "10 Ukrainian hryvnia in
+    2015 Obverse.jpg", not "100 hryvnia ..."), in Commons' order. A query without a face value keeps them all."""
+    first = query.split()[0] if query.split() else ""
+    wanted = values_in(first) if first[:1].isdigit() else set()
+    return [n for n in names if not wanted or wanted & values_in(_name(n))]
 
 
 def _picture(page: dict) -> Picture | None:

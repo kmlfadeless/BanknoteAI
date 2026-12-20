@@ -105,20 +105,52 @@ def test_commons_answers_are_read_cached_and_errors_give_no_pictures():
         "descriptionurl": "https://commons.wikimedia.org/wiki/File:Z.jpg",
         "extmetadata": {"Artist": {"value": "<a href='/u'>Some &amp; One</a>"},
                         "LicenseShortName": {"value": "Public domain"}}}]}
-    session = FakeSession({"query": {"pages": [page]}})
+    session = FakeSession({"query": {"search": [{"title": page["title"]}], "pages": [page]}})
     commons = CommonsPictures("test-agent", session=session)
     [found] = commons.search("Zimbabwe banknote 2008")
     assert (found.image, found.author, found.licence, found.side) == (
         "https://upload.wikimedia.org/x.jpg", "Some & One", "Public domain", "obverse")
     assert session.headers["User-Agent"] == "test-agent"
+    assert session.calls == 2  # the file names, then the pictures of those chosen
     commons.search("zimbabwe BANKNOTE 2008")
-    assert session.calls == 1  # cached
+    assert session.calls == 2  # cached
     failing = CommonsPictures(session=FakeSession(requests.HTTPError("429 Too Many Requests")))
     assert failing.search("anything") == []
     busy = FakeSession({"error": {"code": "cirrussearch-too-busy-error"}})
     commons = CommonsPictures(session=busy)
     assert commons.search("anything") == [] and busy.calls == 2  # tried once more, then no pictures
     assert commons.search("anything") == [] and busy.calls == 4  # not cached: asked again next time
+
+
+class AskedSession(FakeSession):
+    def __init__(self, names):
+        super().__init__(None)
+        self.names, self.asked = names, []
+
+    def get(self, url, params, timeout):
+        self.asked.append(params)
+        if params.get("list") == "search":
+            self.answer = {"query": {"search": [{"title": n} for n in self.names]}}
+        else:
+            self.answer = {"query": {"pages": [  # in another order than asked
+                {"title": n, "imageinfo": [{"thumburl": f"https://u/{n}", "descriptionurl": f"https://c/{n}"}]}
+                for n in reversed(params["titles"].split("|"))]}}
+        return super().get(url, params, timeout)
+
+
+def test_a_search_reads_500_names_and_asks_pictures_only_of_those_naming_the_face_value():
+    names = [f"File:100 hryvnia {chr(97 + i % 26)}{i // 26}.jpg" for i in range(60)] + \
+        ["File:10 Ukrainian hryvnia in 2015 Obverse.jpg", "File:Ukraine 10 hryvnia 2004 reverse.jpg"]
+    session = AskedSession(names)
+    found = CommonsPictures(session=session).search("10 hryvnia")
+    search, details = session.asked
+    assert search["srlimit"] == "500" and "imageinfo" not in search.values()
+    assert details["titles"] == "File:10 Ukrainian hryvnia in 2015 Obverse.jpg|File:Ukraine 10 hryvnia 2004 reverse.jpg"
+    assert [p.file for p in found] == details["titles"].split("|")  # in Commons' order
+    none = AskedSession(["File:100 hryvnia.jpg"])
+    assert CommonsPictures(session=none).search("10 hryvnia") == [] and len(none.asked) == 1
+    plain = AskedSession([f"File:Karbovanets {i}.jpg" for i in range(70)])
+    assert len(CommonsPictures(session=plain).search("karbovanets 1995")) == 50  # no face value: the first 50
 
 
 DEMO_FILES = [picture("Demo Republic 20 dollars 2003 obverse.jpg", "obverse"),
@@ -272,3 +304,125 @@ def test_an_unverified_picture_never_replaces_a_catalog_picture():
     assert commons_pictures(ref, has_catalog_pictures=False)["images"] == [unverified.image]
     verified = unverified.model_copy(update={"check": "verified"})
     assert commons_pictures(ref.model_copy(update={"pictures": [verified]}), has_catalog_pictures=True)
+
+
+# --- The customer's photos vs the open-licence pictures (one vision call) --------------------------------------------
+def _photo_checker(asked, keep_side="obverse"):
+    def check(photos, found, kind, config=None):
+        asked.append((photos, [p.file for p in found], kind))
+        kept = [p for p in found if p.side == keep_side]
+        return kept, f"{len(kept)} of {len(found)} show the photographed note"
+    return check
+
+
+def test_the_photo_check_confirms_pictures_the_catalog_picture_could_not(chat):
+    chat.pictures.files = DEMO_FILES
+    chat.graph_deps.pictures_check = lambda found, numista: (found, "not checked (no Numista picture)")
+    asked = []
+    chat.service.photo_checker = _photo_checker(asked)
+    chat.graph_deps.photo_check = chat.service.check_with_photo
+    chat.service.recent_photos.keep(chat.id, ["cGhvdG8="])
+    describe(chat)
+    state = chat.state()
+    [d2] = [r for r in state["results"] if r["numista_id"] == "N#D2"]
+    assert [(p["side"], p["check"]) for p in d2["pictures"]] == [("obverse", "verified")]
+    assert asked == [(["cGhvdG8="], [p.file for p in DEMO_FILES], "banknote")]  # one call for the whole list
+    assert state["picture_search"]["photo_check"] == "1 of 2 show the photographed note"
+
+
+def test_without_photos_in_memory_there_is_no_photo_check(chat):
+    chat.pictures.files = DEMO_FILES
+    chat.graph_deps.pictures_check = lambda found, numista: (found, "not checked (no Numista picture)")
+    asked = []
+    chat.service.photo_checker = _photo_checker(asked)
+    chat.graph_deps.photo_check = chat.service.check_with_photo
+    chat.service.recent_photos.keep(chat.id, ["cGhvdG8="])
+    chat.service.recent_photos.forget(chat.id)  # as when the chat is deleted or the hour is over
+    describe(chat)
+    assert asked == [] and "photo_check" not in chat.state()["picture_search"]
+
+
+def test_a_comparison_that_failed_is_overruled_by_the_photo_only_for_a_strong_match():
+    from types import SimpleNamespace
+
+    from app.agent.schemas import ResultRef
+    from app.services.enrichment import _check_with_photo
+
+    item = note("10 Hryven", "10 Hryven", "2015", currency="Hryvnia")
+    found = [picture("10 Ukrainian hryvnia in 2015 Obverse.jpg", "obverse"),
+             picture("10 Ukrainian hryvnia in 2015 Reverse.jpg", "reverse"),
+             picture("100 Ukrainian hryvnia in 2015 Obverse.jpg", "obverse")]  # another value: never asked
+    asked = []
+    deps = SimpleNamespace(memory=SimpleNamespace(get=lambda chat_id, key: item),
+                           photo_check=lambda chat_id, pictures, kind: _photo_checker(asked)(["p"], pictures, kind))
+    for confidence, conflicts, verdict, expected in [
+            ("strong", [], "0 of 2 look alike", True), ("tentative", [], "0 of 2 look alike", False),
+            ("strong", ["years"], "0 of 2 look alike", False), ("weak", [], "not checked (no Numista picture)", True)]:
+        asked.clear()
+        ref = ResultRef(id="10 Hryven", number=1, kind="banknote", numista_id="N#1", confidence=confidence,
+                        conflicts=conflicts)
+        _check_with_photo(deps, "chat", [ref], found, {"N#1": verdict}, "banknote")
+        assert bool(asked) is expected, (confidence, conflicts, verdict)
+        if expected:
+            assert asked[0][1] == [p.file for p in found[:2]]
+            assert [p.side for p in ref.pictures] == ["obverse"] and ref.pictures[0].check == "verified"
+
+
+def test_photo_check_sends_small_jpegs_and_a_failure_confirms_nothing():
+    import io
+
+    from PIL import Image
+
+    from app.agent.picture_check import PhotoCheck
+
+    png = io.BytesIO()
+    Image.new("RGB", (1200, 600), (30, 90, 200)).save(png, "PNG")
+
+    class Session:
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url, timeout):
+            class Response:
+                content = png.getvalue() if "ok" in url else b"<html>"
+                headers = {"Content-Type": "image/png" if "ok" in url else "text/html"}
+
+                def raise_for_status(self):
+                    pass
+            return Response()
+
+    sent = []
+
+    def same_note(photos, references, kind, config):
+        sent.append(references)
+        return {1}
+    ok = [Picture(file=f"File:{n}", image=f"https://u/ok/{n}", page="https://c/x") for n in ("a.png", "b.png")]
+    bad = Picture(file="File:c.png", image="https://u/bad/c.png", page="https://c/x")
+    kept, verdict = PhotoCheck(same_note, session=Session())(["photo"], [ok[0], bad, ok[1]], "banknote")
+    assert kept == [ok[1]] and verdict == "1 of 2 show the photographed note"  # the unreadable one is not sent
+    with Image.open(io.BytesIO(__import__("base64").b64decode(sent[0][0]))) as small:
+        assert small.format == "JPEG" and max(small.size) <= 640
+
+    def failing(*args):
+        raise TimeoutError
+    assert PhotoCheck(failing, session=Session())(["photo"], ok, "banknote") == ([], "not checked (TimeoutError)")
+    assert PhotoCheck(same_note, session=Session())([], ok, "banknote") == ([], "")
+
+
+def test_recent_photos_are_kept_an_hour_at_most():
+    from app.agent.vision import RecentPhotos
+
+    now = [0.0]
+    recent = RecentPhotos(clock=lambda: now[0])
+    recent.keep("chat", ["a", "b"])
+    now[0] = 3599
+    assert recent.of("chat") == ["a", "b"]
+    now[0] = 3600
+    assert recent.of("chat") == []
+
+
+def test_work_after_a_reply_adds_its_usage_but_no_message():
+    from app.services.usage import add
+
+    total = add(add({}, {"model_calls": 3}), {"model_calls": 1, "after_reply": True})
+    assert total["messages"] == 1 and total["model_calls"] == 4

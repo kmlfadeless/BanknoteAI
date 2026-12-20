@@ -31,7 +31,7 @@ from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
 from app.agent.schemas import FoundEntry, ResultRef
 from app.agent.state import ChatContext
-from app.agent.picture_check import PictureCheck
+from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
@@ -57,6 +57,11 @@ def display_title(title: str | None, kind: str | None) -> str:
 
 class ChatStateError(Exception):
     """The action does not fit the chat's phase (e.g. a text message before banknote or coin was chosen)."""
+
+
+# The photo check's model call after the reply (lazy pictures): its config (the usage recorder), or False when the
+# customer's daily AI limit is reached. None (in the graph): the call inherits the run's config.
+_PHOTO_CHECK: contextvars.ContextVar[dict | bool | None] = contextvars.ContextVar("photo_check", default=None)
 
 
 class ChatService:
@@ -86,6 +91,8 @@ class ChatService:
         self.photos = photo_store.InMemoryPhotoStore()  # the customer's photos, only with "Save my photos" on
         self.usage = usage.UsageStore()  # usage per chat
         self.prices = usage.PriceTable("unset", {})
+        self.recent_photos = vision.RecentPhotos()  # the reduced photos, in memory, for the picture check (1 hour)
+        self.photo_checker: PhotoCheck | None = None  # our vision model vs open-licence pictures (None: no check)
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         self._chats.remember_user(user_id, name, email)
@@ -131,6 +138,7 @@ class ChatService:
         self._chats.delete(chat_id, keep_stub=keep)
         self._graph.checkpointer.delete_thread(chat_id)
         self._memory.forget(chat_id)
+        self.recent_photos.forget(chat_id)
         self.usage.forget(chat_id)
         self.photos.delete_chat(chat_id)  # also when its items stay in Found
 
@@ -237,6 +245,7 @@ class ChatService:
             with ThreadPoolExecutor(max_workers=len(prepared)) as pool:  # each call in a copy of this run's context
                 contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
                 readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
+            self.recent_photos.keep(chat_id, prepared)  # a copy, for the picture check of this search's results
             prepared.clear()
             for photo in saved:
                 self.photos.save(photo)
@@ -345,8 +354,19 @@ class ChatService:
             if state.get("pictures_revision") != published and state.get("results"):
                 limits = budget.BudgetLimits(catalog_search=0, catalog_metadata=0)
                 enabled = self.tools_on(user_id) or self.deps.registry.enabled({}, {})
-                with budget.opened(budget.TurnBudget(limits, user_id=user_id)):
-                    update = attach_pictures(self.deps, state, chat_id, enabled)
+                turn = budget.TurnBudget(limits, user_id=user_id)
+                recorder = usage.UsageRecorder(self.prices)
+                checking = _PHOTO_CHECK.set({"callbacks": [recorder], "metadata": {"langgraph_node": "photo_check"}}
+                                            if self._model_calls_allowed(user_id) else False)
+                try:
+                    with budget.opened(turn), models.selected(self.model_of(user_id)):
+                        update = attach_pictures(self.deps, state, chat_id, enabled)
+                finally:
+                    _PHOTO_CHECK.reset(checking)
+                if recorder.calls:  # the photo check's model call: in the chat's usage and the daily allowance
+                    spent = recorder.summary(turn.summary()) | {"after_reply": True}
+                    self._count_model_calls(user_id, spent)
+                    self.usage.record(user_id, chat_id, spent)
                 node = "present_overview" if state.get("overview") else "present_results"
                 self._graph.update_state(self._config(chat_id), update | {"pictures_revision": published},
                                          as_node=node)
@@ -362,6 +382,39 @@ class ChatService:
             if found:
                 items[ref.number] = found
         return {"items": items, "revision": state.get("published_revision", 0)}
+
+    def check_with_photo(self, chat_id: str, found: list, kind: str) -> tuple[list, str]:
+        """`Dependencies.photo_check`: the customer's photos of this chat (in memory) vs these pictures, ONE call of
+        our vision model within the turn's model calls. Nothing without photos, a checker or an allowed call."""
+        photos = self.recent_photos.of(chat_id)
+        if not photos or self.photo_checker is None:
+            return [], ""
+        config = _PHOTO_CHECK.get()
+        if config is False:
+            return [], "not checked (daily AI limit)"
+        turn = budget.current()
+        if turn is not None:
+            try:
+                turn.charge("model_calls")
+            except budget.BudgetExhausted:
+                return [], "not checked (budget)"
+        return self.photo_checker(photos, found, kind, config)
+
+    def _model_calls_allowed(self, user_id: str) -> bool:
+        if self.model_allowance is None:
+            return True
+        try:
+            self.model_allowance.check(user_id)
+            return True
+        except QuotaRefused:
+            return False
+
+    def _count_model_calls(self, user_id: str, turn_usage: dict) -> None:
+        if self.model_allowance is not None:
+            try:
+                self.model_allowance.add(user_id, int(turn_usage.get("model_calls") or 0))
+            except Exception:  # the next check fails closed if the store is down
+                logging.getLogger(__name__).exception("model call counter not updated")
 
     def usage_of(self, chat_id: str) -> dict:
         return self.usage.total(chat_id)
@@ -638,6 +691,9 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     # saved earlier are ignored, not deleted).
     service.tool_settings = ToolSettings(registry, settings_store, deployment, customer_switches=False)
     service.photos = photos
+    if hasattr(analyzer, "same_note"):  # a search by photo: its results' pictures compared with the photos
+        service.photo_checker = PhotoCheck(analyzer.same_note)
+        deps.photo_check = service.check_with_photo
     service.image_analyzer = analyzer
     service.deps = deps
     service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices

@@ -85,6 +85,59 @@ def alike(ours: list[Signature], theirs: list[Signature]) -> bool:
                for a in ours for b in theirs for bits, colour in [distance(a, b)] for max_bits, max_colour in TIERS)
 
 
+MAX_PHOTO_PICTURES = 6  # pictures compared with the customer's photos in the one vision call
+REFERENCE_SIDE = 640  # pixels: a reference picture as sent to the vision model
+
+
+class PhotoCheck:
+    """A second check, by our vision model: do open-licence pictures show the item of the customer's photos? Used
+    when the catalog's picture could not confirm them (not downloadable, or no picture). ONE call for all of them
+    (app/agent/vision.py `same_note`); only the customer's photos and those pictures are sent, never catalog data.
+    (photos, pictures, kind, config) -> (the pictures that show it, a verdict for the developer log)."""
+
+    def __init__(self, same_note, timeout: float = 6.0, session: requests.Session | None = None):
+        self._same_note = same_note
+        self._session = session or requests.Session()
+        self._session.headers["User-Agent"] = "banknote-finder/1.0 (picture check)"
+        self._timeout = timeout
+
+    def __call__(self, photos: list[str], found: list[Picture], kind: str,
+                 config: dict | None = None) -> tuple[list[Picture], str]:
+        if not photos or not found:
+            return [], ""
+        asked = found[:MAX_PHOTO_PICTURES]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            downloaded = list(pool.map(self._reference, [p.image for p in asked]))
+        usable = [(p, d) for p, d in zip(asked, downloaded) if d]
+        if not usable:
+            return [], "not checked (pictures not downloaded)"
+        try:
+            same = self._same_note(photos, [d for _, d in usable], kind, config)
+        except Exception as error:  # no answer: nothing confirmed, never a failed list
+            log.warning("photo check failed: %s", type(error).__name__)
+            return [], f"not checked ({type(error).__name__})"
+        kept = [p for i, (p, _) in enumerate(usable) if i in same]
+        return kept, f"{len(kept)} of {len(usable)} show the photographed note"
+
+    def _reference(self, url: str) -> str | None:
+        """The picture as a small base64 JPEG; None if it cannot be downloaded or read."""
+        import base64
+
+        try:
+            response = self._session.get(url, timeout=self._timeout)
+            response.raise_for_status()
+            if len(response.content) > MAX_BYTES or not response.headers.get("Content-Type", "").startswith("image/"):
+                return None
+            with Image.open(io.BytesIO(response.content)) as image:
+                image.thumbnail((REFERENCE_SIDE, REFERENCE_SIDE))
+                out = io.BytesIO()
+                image.convert("RGB").save(out, "JPEG", quality=80)
+            return base64.b64encode(out.getvalue()).decode("ascii")
+        except Exception as error:
+            log.info("photo check download: %s", type(error).__name__)
+            return None
+
+
 class PictureCheck:
     """Called by the graph (`Dependencies.pictures_check`): (Commons pictures, Numista picture links) ->
     (the Commons pictures that look like one of Numista's, a short verdict for the developer log)."""

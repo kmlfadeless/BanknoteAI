@@ -16,6 +16,8 @@
   const photoSend = document.getElementById("photo-send");
   const photoDescribe = document.getElementById("photo-describe");
   const placeholder = input.placeholder;
+  // The keys for pasting a photo, named in the text box while it waits for photos.
+  const PASTE_KEYS = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘+V" : "Ctrl+V";
 
   const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const render = (text) =>
@@ -127,15 +129,8 @@
       pictures.className = "result-pictures";
       item.images.forEach((src, i) =>
         pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (item.links || [])[i],
-                                     (item.fallbacks || [])[i], dropCredit(pictures))));
-      if (!item.images.length) {
-        const none = document.createElement("img");
-        none.src = script.dataset.noImage;
-        none.alt = "No image";
-        none.title = "No image";
-        none.className = "no-image";
-        pictures.appendChild(none);
-      }
+                                     (item.fallbacks || [])[i], dropCredit(pictures), lost(pictures))));
+      if (!item.images.length) noPictures(pictures);
       const about = document.createElement("div");
       about.className = "result-about";
       const facts = [item.country, item.years, item.ids].filter(Boolean).join(" · ");
@@ -228,9 +223,11 @@
       }
       if (!item.images) return;
       const box = card.querySelector(".result-pictures");
-      const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].map((img) => img.src);
+      const catalogPictures = [...box.querySelectorAll("img:not(.no-image)")].filter((img) => !img.closest(".own-photo"))
+        .map((img) => img.src);
       box.replaceChildren(...item.images.map((src, i) =>
-        picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box))));
+        picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box),
+                lost(box))));
       if (item.credits && !about.querySelector(".picture-credit")) {
         const source = about.querySelector(".source");
         about.insertBefore(credits(item.credits), source);
@@ -311,7 +308,8 @@
 
   // A picture that fails to load: the other verified source if there is one (a Commons file that does not load
   // gives way to the catalog's picture, and its credit line goes with it), else the "No image" placeholder.
-  function picture(src, alt, page, fallback = null, onFallback = null) {
+  // onLost(link): what happens when neither source loads (a result's pictures: the link goes, see `lost`).
+  function picture(src, alt, page, fallback = null, onFallback = null, onLost = null) {
     const link = document.createElement("a");
     link.href = page || src;
     link.target = "_blank";
@@ -324,9 +322,10 @@
       img.className = "no-image";
       link.removeAttribute("href");
     };
+    const gone = () => (onLost ? onLost(link) : placeholder());
     img.onerror = () => {
-      if (!fallback) return placeholder();
-      img.onerror = placeholder;
+      if (!fallback) return gone();
+      img.onerror = gone;
       img.src = fallback;
       link.href = fallback;
       if (onFallback) onFallback();
@@ -340,6 +339,45 @@
   }
 
   const dropCredit = (box) => () => box.closest("article")?.querySelector(".picture-credit")?.remove();
+
+  // A result's picture that does not load is removed; when none is left, ONE stand-in for them all (`noPictures`).
+  const lost = (box) => (link) => {
+    link.remove();
+    if (!box.querySelector("img")) {
+      dropCredit(box)();
+      noPictures(box);
+    }
+  };
+
+  // A result without a picture: the customer's own photo from earlier in this chat (saved with "Save my photos"),
+  // marked "Your photo"; else one "No image" placeholder.
+  function noPictures(box) {
+    const none = () => {
+      const img = document.createElement("img");
+      img.src = script.dataset.noImage;
+      img.alt = img.title = "No image";
+      img.className = "no-image";
+      box.replaceChildren(img);
+    };
+    const earlier = [...list.querySelectorAll(".msg-photos img")]
+      .filter((img) => img.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const own = earlier[earlier.length - 1];
+    if (!own) return none();
+    const figure = document.createElement("figure");
+    figure.className = "own-photo";
+    const link = document.createElement("a");
+    link.href = own.src;
+    link.target = "_blank";
+    const img = document.createElement("img");
+    img.src = own.src;
+    img.alt = "Your photo";
+    img.onerror = none;
+    link.appendChild(img);
+    const caption = document.createElement("figcaption");
+    caption.textContent = "Your photo";
+    figure.append(link, caption);
+    box.replaceChildren(figure);
+  }
 
   function row(list, label, value) {
     const dt = document.createElement("dt");
@@ -458,7 +496,7 @@
         pictures.className = "item-pictures";
         card.images.forEach((src, i) =>
           pictures.appendChild(picture(src, i === 0 ? "Obverse" : "Reverse", (card.links || [])[i],
-                                       (card.fallbacks || [])[i], dropCredit(pictures))));
+                                       (card.fallbacks || [])[i], dropCredit(pictures), lost(pictures))));
         article.appendChild(pictures);
         if (card.credits) article.appendChild(credits(card.credits));
       }
@@ -540,7 +578,7 @@
     const awaiting = phase === "await_photos";
     input.disabled = awaiting;
     form.querySelector("button").disabled = awaiting;
-    input.placeholder = awaiting ? "Waiting for your photos: drop them on the chat or choose the files" : placeholder;
+    input.placeholder = awaiting ? `You can paste a photo right now: press ${PASTE_KEYS}` : placeholder;
     const picker = phase === "choose_kind" ? kindPicker : phase === "choose_method" ? methodPicker : null;
     form.hidden = picker !== null;
     if (!picker && !awaiting) input.focus({ preventScroll: true });
