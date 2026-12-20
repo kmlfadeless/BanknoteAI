@@ -48,7 +48,7 @@ stored." What is kept is the typed reading (`photo_readings` in the developer lo
 
 - `app/agent/vision.py`: `prepare`, `PhotoReading`, `VisionAnalyzer`, `groups`, `criteria_update`,
   `identification`, `summary`.
-- `app/domain/images.py`: limits, `analyzer_for` (the vision analyzer when recognition is on), the older
-  observation interfaces (`ImageAnalysisResult`, `Reading`) used by `app/domain/observations.py`.
-- Tool `analyze_photo`: the switch for search by photo (on for everyone; no longer on the settings page). Program
+- `app/domain/images.py`: the upload limits and `DisabledImageAnalyzer` (the stand-in when there is no vision
+  model, e.g. in tests: then "By photo" is not offered).
+- `analyze_photo`: a capability flag in the tool registry (on when the deployment has image recognition). Program
   logic only: never offered to a model.

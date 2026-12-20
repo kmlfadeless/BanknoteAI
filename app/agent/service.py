@@ -36,7 +36,7 @@ from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.tools.graph import make_graph_tools
-from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
+from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer
 from app.services import app_tokens, budget, models, photos as photo_store, search_flow, timezones, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
@@ -79,7 +79,7 @@ class ChatService:
         self.settings: dict = {}  # model and catalog, for the developer log
         self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
         self.progress = Tracker()  # what a running request is doing: the waiting animation
-        self.tool_settings: ToolSettings | None = None  # per-customer tool switches (app/tools/settings.py)
+        self.tool_settings: ToolSettings | None = None  # the deployment's tools (app/tools/settings.py)
         self.quota = None
         self.model_allowance = None  # AI model calls per customer and day (create_chat_service); None: no limit
         self.app_tokens = app_tokens.InMemoryAppTokens()  # sign-ins of the Android app (PostgreSQL with a database)
@@ -421,7 +421,7 @@ class ChatService:
         return self.usage.total(chat_id)
 
     def tools_on(self, user_id: str | None) -> frozenset[str] | None:
-        """The customer's tool switches (None: the defaults; no settings store)."""
+        """The tools on in this deployment (None: no settings store, every tool's default)."""
         return self.tool_settings.enabled(user_id) if self.tool_settings and user_id else None
 
     def _catalog_allowed(self, user_id: str | None, tool: str = "search_catalog") -> bool:
@@ -675,7 +675,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         preferences, usage_store = models.Preferences(), usage.UsageStore()
     catalog: Catalog = NumistaCatalog(numista_api_key, quota=quota) if numista_api_key else DemoCatalog()
     registry = build_registry()
-    analyzer = analyzer_for(True, False, model=chat_model)  # identification by photo: always on
+    analyzer = vision.VisionAnalyzer(chat_model)  # identification by photo: always on
     deployment = {"catalog": "numista" if numista_api_key else "demo", "image_recognition": analyzer.available()}
     picture_checker = PictureCheck()
     deps = Dependencies(brain=LlmBrain(chat_model), tools=tools, store=store,
@@ -691,9 +691,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     service.quota = quota
     service.model_allowance = model_allowance
     service.app_tokens = tokens
-    # The tool switches are no longer on the settings page: the deployment's defaults apply to everyone (switches
-    # saved earlier are ignored, not deleted).
-    service.tool_settings = ToolSettings(registry, settings_store, deployment, customer_switches=False)
+    # The deployment's defaults apply to everyone (switches saved by earlier versions are ignored).
+    service.tool_settings = ToolSettings(registry, settings_store, deployment)
     service.photos = photos
     if hasattr(analyzer, "same_note"):  # a search by photo: its results' pictures compared with the photos
         service.photo_checker = PhotoCheck(analyzer.same_note)

@@ -2,72 +2,81 @@
 
 The chat that helps a customer find a banknote or a coin. Code: `app/agent/`.
 
-**Status:** the whole dialogue works end to end with the real services:
-- Gemini through OpenRouter
-- the Numista API (made-up "Demo Republic" items when `NUMISTA_API_KEY` is not set)
-- PostgreSQL
-
-Identification by photo is planned; its button is shown but disabled. The app works in **English only**.
+**Status:** the whole dialogue works end to end with the real services: models through OpenRouter, the Numista
+API (made-up "Demo Republic" items when `NUMISTA_API_KEY` is not set), PostgreSQL, and search by photo (the vision
+model reads one or two photos, [images.md](images.md)). The app works in **English only**.
 
 ## The dialogue in one picture
 
 One graph run = one customer action: creating the chat, clicking a button, or sending a message. Each chat's
 state is saved in PostgreSQL (LangGraph checkpointer, thread id = chat id), and its `phase` says where the
-dialogue is.
+dialogue is. Rounded boxes are graph nodes; diamonds are conditional edges (plain functions over the state, no
+LLM). Three nodes contain a model that chooses its own tools: `search_catalog` / `search_more` (the search agent),
+`rank_results` (the ranking agent) and `answer_question` (the QA agent); see [tools.md](tools.md).
 
 ```mermaid
 flowchart TD
-    START([run]) --> first{what came in?<br/><i>program logic, no LLM</i>}
+    START([run]) --> first{route_start<br/><i>what came in? program logic, no LLM</i>}
     first -->|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
-    first -->|button Banknote / Coin| setkind[set_item_kind] --> askmethod[ask_method<br/><i>buttons By photo: later, disabled<br/>/ By description</i>]
-    first -->|button By description| setmethod[set_method<br/><i>new search objective</i>] --> askdesc[ask_description]
-    first -->|button Modern / Old / I don't know| setperiod[set_period<br/><i>period status, then the policy decides</i>]
+    first -->|button Banknote / Coin| setkind[set_item_kind<br/><i>buttons Modern / Historical / Unknown</i>]
+    first -->|button Modern / Historical / Unknown| setera[set_era] --> askdesc[ask_description]
+    first -->|button By photo / By description| setmethod[set_method<br/><i>the upload step or the description</i>]
+    first -->|photos read by the vision model<br/>before the run| photos[read_photos<br/><i>readings applied like the customer's words;<br/>each item a hypothesis</i>]
+    first -->|button Modern / Old / I don't know<br/>when asked later| setperiod[set_period]
     first -->|button One more search| more[search_more<br/><i>exactly one more lookup</i>]
-    first -->|button This is mine / Save to Found| mine
+    first -->|button This is mine| mine
+    first -->|button Check in catalog| verify[verify_candidate<br/><i>one lookup for one AI suggestion</i>]
     first -->|text, mostly non-Latin letters| notenglish[reply_not_english]
-    first -->|text| analyze[analyze_input<br/><i>LLM: intent, search mode proposal,<br/>details, unknown / any / removed / excluded</i>]
+    first -->|text| analyze[analyze_input<br/><i>LLM, structured output: intent, search mode,<br/>details, unknown / any / removed / excluded</i>]
 
     analyze -->|not English| notenglish
-    analyze -->|defects| defect[defect_notice] --> route
-    analyze --> route{route by phase<br/>and turn intent}
+    analyze -->|defects mentioned| defect[defect_notice] --> route
+    analyze --> route{route_after_analysis<br/><i>phase and intent</i>}
     route -->|off topic| offtopic[reply_off_topic]
-    route -->|describe / refine / correct / relax /<br/>change mode; any text while describing| merge[merge_criteria<br/><i>local place and period readers, then<br/>dialogue.apply_turn: objective, statuses, themes;<br/>dialogue.decide: the next step</i>]
-    route -->|not the right one<br/>(named items, or the whole list)| reject[reject_results] -->|details| merge
-    route -->|select / question / compare / more<br/>that also state details| note[note_details<br/><i>details applied first,<br/>then the message's own intent</i>]
-    note -->|more, with a material change| decision
+    route -->|describe / refine / correct / relax /<br/>change mode| merge[merge_criteria<br/><i>local place and period readers;<br/>dialogue.apply_turn and dialogue.decide</i>]
+    route -->|not the right one| reject[reject_results] -->|details| merge
     reject -->|no details| askmore[ask_more_details]
+    route -->|select / question / compare / more<br/>that also state details| note[note_details<br/><i>details first, then the message's intent</i>]
+    note -->|more, with a material change| decision
+    note --> qa
     route -->|show more results| considered[show_considered<br/><i>rest of the same page, no request</i>]
     route -->|show more, page used up| more
-    route -->|this is mine / save| mine[mark_mine<br/><i>identification: Found keeps it;<br/>thematic: added to Found</i>]
-    route -->|question / compare| qa[answer_question]
+    route -->|this is mine / save| mine[mark_mine]
+    route -->|question / compare| qa[answer_question<br/><i>QA agent: create_agent + middleware + tools</i>]
     route -->|new item| newchat[suggest_new_chat]
     route -->|done| finish
 
-    merge & setperiod --> decision{decision<br/><i>app/services/dialogue.py</i>}
-    decision -->|ask: one field, most informative,<br/>never twice| clarify[ask_clarification<br/><i>fixed question per field and mode;<br/>or the search step's own question</i>]
-    decision -->|ask_period| askperiod[ask_period / ask_years]
-    decision -->|nothing new after a list| ack[acknowledge<br/><i>no request</i>]
+    merge & setperiod & photos --> decision{route_on_decision<br/><i>app/services/dialogue.py</i>}
+    decision -->|ask one field, never twice| clarify[ask_clarification]
+    decision -->|ask the period| askperiod[ask_period / ask_years]
+    decision -->|nothing new after a list| ack[acknowledge]
     decision -->|nothing to search| insufficient[explain_insufficient<br/><i>sourced notes, no request</i>]
-    decision -->|currency overview| namecur[name_currency] --> browse[browse_currency<br/><i>one page</i>] --> names
-    decision -->|search| identify[identify_item<br/><i>model hypotheses + sourced reference<br/>motifs (thematic: items showing the theme)</i>]
-    identify --> search[search_catalog<br/><i>search step decides: search / ask / finish;<br/>safe deterministic fallback only;<br/>equivalent request never paid twice</i>]
+    decision -->|currency overview| namecur[name_currency<br/><i>LLM names the currency</i>] --> browse[browse_currency<br/><i>one catalog page</i>]
+    browse -->|empty| noov[report_no_overview]
+    browse -->|catalog unavailable| searcherr
+    browse --> names
+    decision -->|search| identify[identify_item<br/><i>LLM hypotheses + sourced reference motifs</i>]
+    identify --> search[search_catalog<br/><i>search agent: search / ask / finish,<br/>at most one catalog request</i>]
     search & more -->|ask| clarify
     search & more -->|finished, no request| without[report_without_catalog]
     search & more -->|catalog unavailable| searcherr[report_search_error]
     search & more -->|nothing| none[report_no_results]
-    search & more --> compare[compare_results<br/><i>local ranking + presentation policy:<br/>presented / considered</i>]
+    search & more --> compare[compare_results<br/><i>local ranking and presentation policy</i>]
     compare -->|nothing linked| unconfirmed[report_unconfirmed]
     compare -->|identification, too many| clarify
-    compare --> names[name_items] --> rank[rank_results<br/><i>model + tools: photo similarity,<br/>fit, free pictures</i>] --> pics[find_pictures<br/><i>unless lazy</i>]
-    pics --> list[present_results<br/><i>statuses; grouped hypothesis;<br/>thematic: nothing auto-saved</i>]
-    pics --> overview[present_overview<br/><i>honest page coverage</i>]
+    compare -->|nothing / no request| none & without
+    compare --> names[name_items] --> rank[rank_results<br/><i>ranking agent: photo similarity,<br/>fit, free pictures; server checks the order</i>]
+    rank -->|pictures now| pics[find_pictures]
+    rank -->|pictures later, lazy| list & overview
+    pics --> list[present_results]
+    pics --> overview[present_overview]
 
-    askkind & askmethod & askdesc & askperiod & notenglish & offtopic & askmore & clarify & ack & insufficient & without & searcherr & none & unconfirmed & considered & list & overview & mine & qa & newchat & finish --> END([reply])
+    askkind & setkind & setmethod & askdesc & askperiod & notenglish & offtopic & askmore & clarify & ack & insufficient & without & searcherr & none & noov & unconfirmed & considered & list & overview & mine & verify & qa & newchat & finish --> END([reply])
 ```
 
 The diagram LangGraph draws from the code (`graph.get_graph().draw_mermaid()`) has the same nodes and edges; this
-one adds the conditions. ([agent-graph.png](agent-graph.png) is the picture of the earlier version, before the search
-objective; the Mermaid source above is current.)
+one adds the conditions and groups a few of them (`name_currency` can also end the run, and `read_photos` ends it
+when nothing on the photos could be read).
 
 ## Search objective and dialogue policy
 
@@ -272,9 +281,10 @@ The presentation policy then sorts the page:
 
 | Phase | Customer can | Next phase |
 |---|---|---|
-| `choose_kind` | click **Banknote** or **Coin** (only the buttons; text is refused) | `choose_method` |
-| `choose_method` | click **By description** (**By photo**: shown, disabled until it is built) | `describe` |
-| `describe` | describe; answer clarifying questions | `choose_period`, `results` |
+| `choose_kind` | click **Banknote** or **Coin** (only the buttons; text is refused) | `choose_era` |
+| `choose_era` | click **Modern**, **Historical** or **Unknown** | `describe` |
+| `describe` | describe; or click **By photo** (`await_photos`); answer clarifying questions | `choose_period`, `results` |
+| `await_photos` | send one or two photos (`read_photos`), or go back to the description | `describe`, `results` |
 | `choose_period` | click **Modern (still issued)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
 | `results` | open **More details** on any item (one catalog request the first time, no graph run); click **This is mine** (no LLM) or say "number 3 is mine": Found keeps only that; ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
 | `selected` | only in chats from before the list showed every item's details: treated like `results` | |
@@ -286,7 +296,7 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Rule | Where |
 |---|---|
 | Banknote or coin first, before any input | a new chat runs the graph once: `ask_item_kind` → buttons with pictures; the click goes to `POST /api/chat/<id>/kind` → `set_item_kind`. No LLM |
-| Photo or description | buttons after the kind (`POST /api/chat/<id>/method` → `set_method`); photo is disabled and refused by the server |
+| Photo or description | **By photo** after the period (`POST /api/chat/<id>/method` → `set_method`); the photos go to `POST /api/chat/<id>/photo`, are read by the vision model before the run, and `read_photos` applies the readings ([images.md](images.md)) |
 | English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
 | Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |
@@ -585,8 +595,9 @@ ID (N#)**. A serial number identifies one single note, not the type.
 
 ## Tools (`app/tools/`)
 
-All tools are in a typed registry with per-user switches and plugins; see [tools.md](tools.md). The graph calls
-local tools directly (`find_country`, the reference index). When a turn has several ways to search, a
+The model-callable tools are LangChain `@tool` functions (`app/tools/builtin.py`), registered with server-side
+permissions and plugins; see [tools.md](tools.md). The graph calls its own tools directly (`app/tools/graph.py`:
+`find_country`, `find_pictures`). When a turn has several ways to search, a
 tool-calling search step (`app/agent/search_agent.py`) lets the model choose its tools, with at most one catalog
 lookup per turn. Catalog records never reach a model; after the search, the ranking step
 (`app/agent/ranking_agent.py`) orders the shown results with tools, seeing only each result's name, years and

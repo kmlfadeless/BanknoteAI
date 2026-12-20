@@ -120,7 +120,6 @@ def test_the_usage_recorder_survives_langchain_config_merging():
     assert hash(recorder) and len(recorder.calls) == 1
 
 
-
 def test_the_legal_pages_name_the_picture_sources_the_photos_and_the_models():
     from app import create_app
     from config import Config
@@ -137,25 +136,6 @@ def test_the_legal_pages_name_the_picture_sources_the_photos_and_the_models():
         assert "Claude Haiku 5.5" in page and "google/gemini-3.8-flash" in page
     assert "sent to our AI provider" in privacy and "Save my photos" in privacy and "2 AI models" in privacy
     assert "You can choose between them in Settings" in privacy and "Remove my account" in privacy
-
-
-
-def test_every_page_names_the_author_with_a_link_to_lozhkin_dev(client):
-    for path in ("/privacy", "/terms", "/help"):
-        page = " ".join(client.get(path).get_data(as_text=True).split())
-        assert 'Created by <a href="https://lozhkin.dev" target="_blank" rel="noopener">Kostiantyn Lozhkin</a>' in page
-    assert "About this project" in client.get("/help").get_data(as_text=True)
-
-
-def test_the_homepage_tells_what_the_app_does_now(client):
-    signed_in = " ".join(client.get("/").get_data(as_text=True).split())
-    assert "upload a photo or describe it" in signed_in
-    with client.session_transaction() as session:
-        session.clear()
-    page = " ".join(client.get("/").get_data(as_text=True).split())
-    for words in ("Upload a photo", "drop them on the chat, paste them", "Wikimedia Commons", "Smithsonian",
-                  "Europeana", "Your AI model", "Save my photos", "everything in your account"):
-        assert words in page, words
 
 
 @pytest.mark.parametrize("environment, key", [

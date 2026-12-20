@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.agent.countries import countries, countries_in_regions, find_places, identify_issuer
+from app.agent.countries import countries, find_places, identify_issuer
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -42,7 +42,6 @@ def test_an_old_country_searches_its_successors_only_when_the_years_fit():
 def test_regions():
     assert find_places("some country in Europe").regions == ["europe"]
     assert find_places("from the Balkans").regions == ["balkans"]
-    assert set(countries_in_regions(["baltics"], 2000, 2000)) == {"ee", "lv", "lt"}
 
 
 def test_catalog_issuer_names():

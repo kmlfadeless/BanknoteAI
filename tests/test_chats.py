@@ -240,16 +240,6 @@ class DisabledAnalyzer:
         return False
 
 
-def test_switches_saved_earlier_no_longer_apply_in_the_app():
-    from app.tools import build_registry
-    from app.tools.settings import InMemoryToolSettings, ToolSettings
-
-    store = InMemoryToolSettings()
-    ToolSettings(build_registry(), store, {"catalog": "demo"}).update("u", {"local_only": True})
-    app_settings = ToolSettings(build_registry(), store, {"catalog": "demo"}, customer_switches=False)
-    assert "search_catalog" in app_settings.enabled("u")  # the deployment's defaults for everyone
-
-
 def test_a_button_of_an_older_list_is_refused(chat, client):
     describe(chat)
     revision = chat.state()["published_revision"]

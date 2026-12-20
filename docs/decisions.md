@@ -26,8 +26,11 @@ Countries, aliases and issuer notes are validated JSON with sources, retrieved b
 See [operations.md](operations.md).
 *Why:* Numista's terms.
 
-**D6. Tools are switchable per user, and plugins come from one package.**
-*Why:* the course asks for a tool UI and plugins. Limiting plugins to `app.plugins.*` keeps loading safe.
+**D6. Tools are LangChain `@tool` functions in a small registry, and plugins come from one package.**
+The registry decides per run which tools an agent may use (deployment, phase, dependencies), checks every call
+again and charges the turn's budget once. Per-customer switches existed for a while and were removed (D25).
+*Why:* function calling the standard LangChain way, with permissions and limits decided by the server, not the
+model. Limiting plugins to `app.plugins.*` keeps loading safe.
 
 **D7. Search by photo: one vision call per photo, photos not kept by default.**
 First prepared and switched off; now always on. Each photo (at most two) is read by one vision call of the chosen
@@ -92,9 +95,9 @@ model answer into a tool loop and make the request budget harder to bound; a sep
 *Why:* one call, an explicit input for the search step, and the fast paths (the customer's catalogue number, one
 plan for the customer's country) skip the search model entirely.
 
-**D18. Switches apply to direct calls too.**
-(The switches are no longer offered to customers, see D25; the rule still holds in the code.) The tool switches gate
-our knowledge wherever it is used: reference hypotheses and theme notes need `search_theme_knowledge`, issuer notes
+**D18. A tool that is off is off for direct calls too.**
+(Tools are off only when the deployment lacks them, see D25.) The enabled set gates our knowledge wherever it is
+used: reference hypotheses and theme notes need `search_theme_knowledge`, issuer notes
 and the "which issuer?" question need `search_issuer_knowledge`, not only the search step's tool calls. Internal
 operations (the country finder, ranking, unit comparison) are not tools and cannot be switched off.
 
@@ -145,8 +148,8 @@ does not prove when an item circulated.
 
 **D25. Search settings keep only what a customer understands.**
 The page offers the AI model (two allowed models) and "Save my photos", plus clearing all data and removing the
-account (each confirmed). The tool switches and local-only mode were removed from the page; switches saved earlier
-are ignored. Temperature, output tokens and reasoning effort stay fixed in code.
+account (each confirmed). The tool switches and local-only mode were removed; switches saved earlier are ignored
+and deleted with the account. Temperature, output tokens and reasoning effort stay fixed in code.
 *Why:* customers are not expected to know what a tool or a temperature is; the developer settings stay in
 configuration.
 

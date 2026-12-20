@@ -268,14 +268,6 @@ class PictureCheck:
         data = self._download(url)
         return design(data) if data else None
 
-    def _signatures(self, url: str) -> list[Signature] | None:
-        data = self._download(url)
-        try:
-            return signature(data) if data else None
-        except Exception as error:  # an unreadable picture: not compared
-            log.info("picture check: %s", type(error).__name__)
-            return None
-
     def _download(self, url: str) -> bytes | None:
         try:
             response = self._session.get(url, timeout=self._timeout)
