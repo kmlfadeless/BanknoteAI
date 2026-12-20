@@ -1,22 +1,90 @@
 # Tools, plugins and agentic retrieval
 
+## Map: each model role, its tools, prompt and call site
+
+Start at `app/tools/__init__.py` (`build_registry`). Model prompts are in `app/agent/prompts.py`; what the customer
+reads (fixed replies, questions, labels) is in `app/agent/replies.py`. Every model goes through OpenRouter:
+`create_chat_model` in `app/agent/llm.py` (an OpenAI-compatible `ChatOpenAI`), one per role via `ModelPool`
+(`app/services/models.py`).
+
+| Role | Tools | Prompt | Invoked from |
+|---|---|---|---|
+| Message reader (analysis) | none: structured output `InputAnalysis` / `FirstDescription` | `ANALYZE_SYSTEM`, `FIRST_DESCRIPTION_SYSTEM`, `DENOMINATION_RULE` | `LlmBrain.analyze` (llm.py), graph node `analyze_input` |
+| Clarifying question | none: plain text | `CLARIFY_SYSTEM` with `REASON_*` | `LlmBrain.clarification_question`, graph nodes `ask_clarification`, `ask_more_details` |
+| Identification | none: structured `Identifications` | `IDENTIFY_SYSTEM` (+ `IDENTIFY_THEMATIC`, `IDENTIFY_SHORTER`) | `LlmBrain.identify`, graph node `identify_item` |
+| Currency overview | none: structured `CurrencyOverview` | `OVERVIEW_SYSTEM` (+ `OVERVIEW_SHORTER`) | `LlmBrain.overview`, graph nodes `name_items`, `name_currency` |
+| Search step | `SEARCH_AGENT_TOOLS` (`bind_tools`) | `SEARCH_AGENT`; the JSON brief `_brief` beside the loop | `search_agent.run`, called by `search_flow.run_search` (nodes `search_catalog`, `search_more`) |
+| Ranking step | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT`; the JSON brief `brief` beside the loop | `ranking_agent.run`, called by `search_flow.rank_with_agent` (node `rank_results`) |
+| Questions (QA) | `QA_TOOLS` (LangChain `create_agent`) | `QA_SYSTEM`, set by `BanknoteQAMiddleware.wrap_model_call` (middleware.py) | `QAAgent.invoke` (qa_agent.py), graph node `answer_question` |
+| Vision | none: structured `PhotoReading` / `SameNote` | `PHOTO_SYSTEM`, `SAME_NOTE_SYSTEM` | `VisionAnalyzer.read` / `same_note` (vision.py), from `ChatService.submit_photos`; `same_note` through `PictureCheck` (picture_check.py) |
+
+Where things are:
+
+```
+app/agent/   search_agent.py, ranking_agent.py, qa_agent.py (+ middleware.py): the agents
+             llm.py (models), prompts.py (what models are told), replies.py (what customers read), graph.py, ...
+app/tools/   builtin.py: the model-callable @tools, their registration and the tool groups
+             graph.py: the graph's own @tools (find_country, find_pictures)
+             registry.py: permissions, budget, log; settings.py: deployment / local-only switches
+app/plugins/ calendar_years.py: an example plugin @tool
+```
+
+Three kinds of things are easy to mix up:
+- **model-callable tools**: LangChain `@tool(args_schema=…)` functions in `app/tools/builtin.py` (and the plugin).
+  The function name is the tool name, the docstring is the description the model reads (written with line
+  continuations, so the model gets one paragraph), and `args_schema` is the Pydantic model of the arguments. Each
+  agent is offered the enabled tools of its group (`SEARCH_AGENT_TOOLS`, `RANKING_AGENT_TOOLS`, `QA_TOOLS`, together
+  at the bottom of builtin.py) and refuses a call outside them;
+- **capability flags**: registry entries without a tool (`analyze_photo`, `find_pictures`, `browse_currency`). They
+  only say whether the deployment offers the capability; program logic runs it, never a model;
+- **graph helpers**: `app/tools/graph.py`, the `@tool`s `find_country` and `find_pictures` that graph nodes invoke
+  themselves (not registered, not offered to a model). They stay LangChain tools so their calls appear in a trace;
+  both wrap the one implementation (`countries.find_places`, `pictures.search_with_prefixes`) the model tools use too.
+
+What the model reads besides the prompt: each tool's docstring, the `Field(description=…)` of its argument model,
+and, for structured output, the `Field` descriptions of the answer schema (`app/agent/schemas.py`,
+`vision.PhotoReading`), sent as JSON schema by `compact_schema` (llm.py), which drops titles, defaults and class
+docstrings: class docstrings are for developers, `Field` descriptions are for the model.
+
+### One tool call, end to end (`search_catalog` in the search step)
+
+1. **Defined**: `@tool(args_schema=CatalogPlanArgs) def search_catalog(option: int = 0, *, config: RunnableConfig)`
+   in builtin.py.
+2. **Registered**: `register_builtin` adds `ToolSpec(search_catalog, cost="catalog", available=has_catalog, …)`.
+3. **Offered**: `search_agent.run` takes `registry.offered(context, SEARCH_AGENT_TOOLS)` (the enabled tools of the
+   group: the decorated objects themselves) and calls `model.bind_tools(tools)`.
+4. **Selected**: the model answers with a tool call `{"name": "search_catalog", "args": {"option": 1}}`.
+5. **Invoked**: the loop refuses a name outside what it offered, then `registry.call(name, args, context)`: the
+   permission is checked again, `tool_calls` is charged to the turn budget once, the arguments are validated against
+   `CatalogPlanArgs` (an invalid call is refused), and `search_catalog.invoke(args, config=context.config())` runs it.
+6. **Returned**: the result (our own data: count, outcome, which of our hypotheses it confirmed) goes back to the
+   model as a `ToolMessage`; the call is logged in `context.calls` and the step in the run's report.
+
+**Runtime context.** The run's `ToolContext` (user, chat, phase, enabled tools, the `SearchJob` / `RankJob`, our
+reference notes) is built by the server and passed in LangChain's `config`
+(`{"configurable": {"tool_context": …}}`). A tool with a `config: RunnableConfig` parameter gets it injected and
+reads it with `tool_context(config)`; that parameter is not part of the schema, so the model can neither see nor set
+it. Nothing is global: each run has its own context. The QA agent passes the same config to `create_agent`; its
+tool node runs the tools and the middleware sends each call through `registry.call` (check, budget, log).
+
 ## Registry (`app/tools/registry.py`)
 
-Every capability is a `ToolSpec`. Each spec has:
-- a name, a description for the model and typed Pydantic arguments;
-- a function, a short description of what it returns, a cost class (`local`, `catalog`, `external`, `model`);
-- a group and title for the settings page;
-- `for_model`: whether a model may call the tool, or only the graph.
+Why it is still there next to plain lists of `@tool`s: the server, not the model, decides which tools a run may
+use, and that depends on the deployment (no Numista key, image recognition off), on local-only mode, on the phase
+(QA tools only after a list) and on dependencies; every call must be checked again and charged to the turn's budget
+once. A `ToolSpec` holds only that: the tool (or `None` for a capability flag), phases, `requires`, cost class,
+`available(deployment)`, whether it may be switched off, and a title for the settings code.
 
 `ToolRegistry`:
-- `register(spec)` rejects duplicate names.
-- `enabled(user_switches, runtime)` gives the tools that are on: not unavailable in this deployment and not removed
-  by local-only mode. The app passes no customer switches (see below).
+- `register(spec)` rejects duplicate names and unknown dependencies.
+- `enabled(switches, deployment)` gives the tools that are on: available in this deployment, not removed by
+  local-only mode, dependencies on. The app passes no customer switches (see below).
+- `offered(context, names)` gives the decorated tools an agent may be offered now (enabled, for this phase, in its
+  group).
 - `check(name, context)` is the permission check. It runs **again on every call**, so a tool switched off during
   a run is refused at its next call.
-- `call(name, args, context)` validates the arguments, checks permission, charges `tool_calls` to the turn budget
-  and returns an observation `{ok, result}` or `{ok: false, refused}`.
-- `as_langchain(names, context)` gives the LangChain tools for `bind_tools` / `create_agent`, built per run.
+- `call(name, args, context)` checks, charges `tool_calls` once, validates the arguments and runs the tool's own
+  `.invoke`; a refusal raises `ToolRefused`, which the agents turn into an observation `{"refused": reason}`.
 
 Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_years"` (app/plugins) loads
 `app.plugins.calendar_years`. Only modules in that package can be loaded. The example plugin is
@@ -34,11 +102,11 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `finish_without_catalog` | none | always on | the search step's decision that no lookup can help now (with a reason) |
 | `search_catalog` | catalog | yes | runs ONE of our search options (country, description) |
 | `search_by_catalog_number` | catalog | yes | a catalog-number search (P-, KM#, N#) |
-| `browse_currency` | catalog | graph only | a currency overview page |
+| `browse_currency` | catalog | flag (the graph runs it) | a currency overview page |
 | `get_identification` | local | yes (QA) | our own identification of a listed item |
 | `compare_identifications` | local | yes (QA) | differences between listed items, our data only |
-| `analyze_photo` | model | never | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
-| `find_pictures` | external | graph only | Wikimedia Commons pictures |
+| `analyze_photo` | model | flag (never a model) | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
+| `find_pictures` | external | flag (the graph runs it, app/tools/graph.py) | Wikimedia Commons pictures |
 | `convert_calendar_year` | local | yes | plugin |
 | `compare_with_photo` | external | yes (ranking) | our local comparison of the customer's photo with each result's catalog picture: a similarity 0..1 |
 | `score_parameters` | local | yes (ranking) | how each result fits the description and the photo: country, face value, currency, years, design words, colours |
@@ -56,14 +124,14 @@ notes in replies; with `search_issuer_knowledge` off there are no issuer notes a
 our notes (`app/services/search_flow.py`). Fundamental internal operations (country finder, ranking, unit
 comparison, redaction, quota) are code, not tools, and cannot be switched off.
 
-## Tool-calling search step (`app/tools/search_agent.py`)
+## Tool-calling search step (`app/agent/search_agent.py`)
 
 When a turn has more than one way to search, the search model gets our options and the local and catalog tools
 through `bind_tools`, and chooses. `SearchJob` makes sure at most **one** catalog lookup runs per turn, whatever
 the model asks. The metered transport enforces the same limit for Numista. Catalog records go to the graph, never
 to the model: the model learns counts and which of **our** hypotheses were confirmed. The loop has at most 4
 rounds and ends at the first settled decision: a lookup, `ask_customer` or `finish_without_catalog` (any later call
-of the same reply is recorded as refused). A reply without a decision, a provider error, an exhausted budget or the
+of the same reply is recorded as refused; so is a tool outside `SEARCH_AGENT_TOOLS`, as in the ranking step). A reply without a decision, a provider error, an exhausted budget or the
 round limit is reported as a failure outcome; the graph then searches only in a documented safe case (the
 customer's catalogue number, or one page of the country the customer named), never "option zero" by default.
 Deterministic fast paths skip the model when the choice is obvious (see [agent-graph.md](agent-graph.md), "The
@@ -85,7 +153,7 @@ Example sequences:
 4. A second catalog call in the same turn is refused (`budget_search`). The model gets that observation and
    stops.
 
-## Tool-calling ranking step (`app/tools/ranking_agent.py`)
+## Tool-calling ranking step (`app/agent/ranking_agent.py`)
 
 After the catalog search, when at least two catalog results are shown, the search model orders them with tools
 (graph node `rank_results`, after `name_items`). It gets the customer's description and photo readings, and per

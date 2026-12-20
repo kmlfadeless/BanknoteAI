@@ -12,7 +12,7 @@ from app.agent.compare import LocalComparator
 from app.agent.graph import Dependencies, build_graph
 from app.agent.memory import ShortTermMemory
 from app.agent.service import ChatService
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 from tests.conftest import FakeQAAgent, ScriptedBrain
 from app.db import PostgresResultsStore
 from tests.test_graph import CATALOG_ONLY, DETAILED, LIST
@@ -47,7 +47,7 @@ def make_service(pool, brain, memory):
     checkpointer = PostgresSaver(pool)
     checkpointer.setup()
     store = PostgresResultsStore(pool)
-    deps = Dependencies(brain=brain, tools=make_tools(), store=store, qa_agent=FakeQAAgent(), catalog=DemoCatalog(),
+    deps = Dependencies(brain=brain, tools=make_graph_tools(), store=store, qa_agent=FakeQAAgent(), catalog=DemoCatalog(),
                         memory=memory, comparator=LocalComparator())
     return ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, PostgresChatStore(pool))
 

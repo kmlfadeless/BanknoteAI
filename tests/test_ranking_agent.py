@@ -11,8 +11,9 @@ from app.agent import picture_check
 from app.agent.render import status_label
 from app.agent.schemas import Identification, ItemDetails, MatchInfo, Picture, ResultRef, SearchCriteria, SideDescription
 from app.services import budget
-from app.tools import build_registry, ranking_agent
-from app.tools.ranking_agent import RankJob
+from app.agent import ranking_agent
+from app.tools import build_registry
+from app.agent.ranking_agent import RankJob
 from app.tools.registry import ToolContext, ToolRefused
 from tests.test_graph import CATALOG_ONLY, LIST
 from tests.test_tools import TWO, ScriptedToolModel, by_conversation, call

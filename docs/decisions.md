@@ -158,7 +158,7 @@ customer (`LLM_USER_DAILY_LIMIT`, default 150) protects the OpenRouter key.
 *Why:* every setting is a way to misconfigure production; a missing key must stop a deploy, not weaken it.
 
 **D27. The model ranks the shown results with tools; the server checks its reasons.**
-After the search, `app/tools/ranking_agent.py` gives the model photo similarity, fit to the description and its own
+After the search, `app/agent/ranking_agent.py` gives the model photo similarity, fit to the description and its own
 free-picture searches as tools, and it orders the results. It sees each result's name, years and catalogue number
 and our scores, never the catalog's text or pictures. The server keeps every result in the list and keeps a reason
 only if a tool's result supports it.

@@ -21,7 +21,7 @@ from app.agent.memory import ShortTermMemory
 from app.agent.results import InMemoryResultsStore
 from app.agent.schemas import Identification
 from app.agent.service import ChatService
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 from app.domain.denomination import face_value
 from app.services.usage import UsageStore
 from tests.conftest import FakePictures, FakeQAAgent
@@ -52,7 +52,7 @@ def live(request):
     catalog = FixtureCatalog(FIXTURE)  # synthetic: no Numista adapter exists in these tests
     memory, store = ShortTermMemory(ttl_seconds=3600), InMemoryResultsStore()
     agent = getattr(request, "param", False)
-    deps = Dependencies(brain=LlmBrain(model), tools=make_tools(FakePictures()), store=store, qa_agent=FakeQAAgent(),
+    deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store, qa_agent=FakeQAAgent(),
                         catalog=catalog, memory=memory, comparator=LocalComparator(),
                         search_model=model if agent else None)
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
@@ -208,7 +208,7 @@ def production():
                               max_retries=0, callbacks=[BUDGET])
     catalog, registry = SyntheticCatalog(SYNTHETIC), build_registry(None)
     memory, store = ShortTermMemory(ttl_seconds=3600), InMemoryResultsStore()
-    deps = Dependencies(brain=LlmBrain(model), tools=make_tools(FakePictures()), store=store,
+    deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store,
                         qa_agent=build_qa_agent(model, registry), catalog=catalog, memory=memory,
                         comparator=LocalComparator(), registry=registry, search_model=model, lazy_pictures=True)
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),

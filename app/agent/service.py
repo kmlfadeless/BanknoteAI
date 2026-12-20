@@ -35,7 +35,7 @@ from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
 from app.services import app_tokens, budget, models, photos as photo_store, search_flow, timezones, usage
 from app.tools import build_registry
@@ -647,7 +647,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
     model_allowance = InMemoryModelAllowance(daily_model_calls)
     tokens = app_tokens.InMemoryAppTokens()
-    tools = make_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
+    tools = make_graph_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
     atexit.register(memory.start_janitor().set)  # scheduled expiry of catalog data
     if database_url:

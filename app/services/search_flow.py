@@ -15,7 +15,7 @@ import dataclasses
 import hashlib
 import json
 
-from app.agent import countries, lookup, prompts
+from app.agent import countries, lookup, replies
 from app.agent.catalog import CatalogError, catalog_number, numista_url
 from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
 from app.agent.schemas import ai_id as schemas_ai_id
@@ -25,9 +25,9 @@ from app.domain.denomination import face_value, same_unit, unit_of
 from app.domain.ranking import Code, shows
 from app.knowledge import themes as theme_data
 from app.services import budget, dialogue, evaluation, presentation
-from app.tools import ranking_agent, search_agent
+from app.agent import ranking_agent, search_agent
 from app.tools.registry import ToolContext, ToolRefused
-from app.tools.search_agent import SearchJob
+from app.agent.search_agent import SearchJob
 
 SEARCH_LIMIT = MAX_RESULTS_SHOWN * 3
 
@@ -36,10 +36,10 @@ def unavailable_reply(error: CatalogError) -> str:
     """Our own message for a catalog that cannot be used now (never the raw exception)."""
     reason = getattr(error, "reason", "")
     if reason.startswith("quota_") or reason == "rate_limited":
-        return prompts.CATALOG_PAUSED
+        return replies.CATALOG_PAUSED
     if reason.startswith("budget_"):
-        return prompts.CATALOG_BUDGET
-    return prompts.SEARCH_FAILED
+        return replies.CATALOG_BUDGET
+    return replies.SEARCH_FAILED
 
 
 THEME_NOTES, ISSUER_NOTES = "search_theme_knowledge", "search_issuer_knowledge"  # the customer's switches
@@ -55,7 +55,7 @@ def ambiguous_issuer(deps, criteria: SearchCriteria, enabled: frozenset[str]) ->
         return None
     top = next(iter(deps.knowledge(words, criteria.year_from, criteria.year_to, 1)), None)
     if top and top.get("kind") == "disambiguation" and "exact" in top.get("matched_by", []):
-        return prompts.AMBIGUOUS_ISSUER.format(title=top["title"], text=top["text"],
+        return replies.AMBIGUOUS_ISSUER.format(title=top["title"], text=top["text"],
                                                source=top["sources"][0]["title"])
     return None
 
@@ -97,9 +97,9 @@ def notes_text(notes: list[dict]) -> list[str]:
 def local_only_reply(deps, criteria: SearchCriteria, objective: SearchObjective, enabled: frozenset[str]) -> str:
     notes = knowledge_notes(deps, criteria, objective, enabled)
     if not notes:
-        return f"{prompts.LOCAL_ONLY} {prompts.LOCAL_ONLY_NOTHING}"
-    return "\n".join([prompts.LOCAL_ONLY, "", prompts.LOCAL_ONLY_NOTES, *notes_text(notes), "",
-                      prompts.LOCAL_ONLY_NOTHING])
+        return f"{replies.LOCAL_ONLY} {replies.LOCAL_ONLY_NOTHING}"
+    return "\n".join([replies.LOCAL_ONLY, "", replies.LOCAL_ONLY_NOTES, *notes_text(notes), "",
+                      replies.LOCAL_ONLY_NOTHING])
 
 
 def reference_hypotheses(criteria: SearchCriteria, objective: SearchObjective, known: list[Identification],
@@ -273,7 +273,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
             plans = [p for p in plans if p.method != lookup.BY_DESCRIPTION]  # a title search cannot see a design
             if not candidates and dialogue.scope_open(objective, criteria) and may_ask(state, objective, "country"):
                 # No example to show: narrowing the place is now the useful question (no request).
-                question = {"field": "country", "question": prompts.question_for("country", objective.mode,
+                question = {"field": "country", "question": replies.question_for("country", objective.mode,
                                                                                  state["item_kind"])}
                 return {"search_plans": [], "plans_done": [], "search_failed": False, "catalog_hits": [],
                         "agent_question": question, "last_search": last_search | {"requests": 0},
@@ -530,7 +530,7 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
 
 # --- The ranking step: our model orders the shown results with tools ------------------------------------------------
 def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str]) -> dict:
-    """app/tools/ranking_agent.py. The model only orders the shown catalog results (nobody is dropped; AI suggestions
+    """app/agent/ranking_agent.py. The model only orders the shown catalog results (nobody is dropped; AI suggestions
     stay after them) and gives checked reasons; pictures its searches found go on the cards. Without a tool-calling
     model, for a currency overview or with fewer than two catalog results: nothing (the local order stays)."""
     if deps.search_model is None or state.get("overview"):
@@ -757,9 +757,9 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
     refs = [ResultRef(**r) for r in state.get("results", [])]
     ref = next((r for r in refs if r.number == number), None)
     if ref is None or ref.identification is None or not ref.ai_only:
-        return {"verify": {"code": "not_an_ai_suggestion", "text": prompts.VERIFY_NOT_AI}}
+        return {"verify": {"code": "not_an_ai_suggestion", "text": replies.VERIFY_NOT_AI}}
     if "search_catalog" not in enabled:
-        return {"verify": {"code": "catalog_off", "text": prompts.LOCAL_ONLY}}
+        return {"verify": {"code": "catalog_off", "text": replies.LOCAL_ONLY}}
     candidate, kind = ref.identification, state["item_kind"]
     criteria = SearchCriteria(**state.get("criteria", {}))
     trace: list[dict] = []
@@ -774,7 +774,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
     if not plans:
         ref.catalog_check = "not_found"
         return _verified(refs, state, ref, None, {"code": "nothing_to_look_up", "requests": 0},
-                         prompts.VERIFY_NOTHING.format(number=number))
+                         replies.VERIFY_NOTHING.format(number=number))
     plan = plans[0]
     key = _key(plan, criteria)
     page = cached_page(deps, state, chat_id, key)  # [] (an empty page) is reused like any other
@@ -789,7 +789,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
             hits = lookup.execute(plan, deps.catalog, deps.comparator, kind, [candidate], criteria, trace)
         except (CatalogError, budget.BudgetExhausted, budget.NoActiveBudget) as error:
             return {"verify": {"code": "catalog_unavailable", "text": unavailable_reply(error)
-                               if isinstance(error, CatalogError) else prompts.CATALOG_BUDGET},
+                               if isinstance(error, CatalogError) else replies.CATALOG_BUDGET},
                     "last_verify": log | {"error": type(error).__name__}}
         items = [h.item for h in hits]
         deps.memory.put(chat_id, items)
@@ -799,7 +799,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
     if not agreeing:
         ref.catalog_check = "not_found"
         return update | _verified(refs, state, ref, None, log | {"code": "not_found"},
-                                  prompts.VERIFY_NOT_FOUND.format(number=number))
+                                  replies.VERIFY_NOT_FOUND.format(number=number))
     objective = dialogue.objective_of(state)
     ranked, _ = evaluation.evaluate([(item, 0, i) for i, item in enumerate(agreeing)], criteria, [candidate], kind,
                                     objective.required_themes(), objective.excluded_themes(),
@@ -809,7 +809,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
     listed = next((r for r in refs if r.catalog_key == item.id), None)
     if listed is not None:  # the record is already in the list: no second card for it
         return update | _verified(refs, state, ref, None, log | {"code": "already_listed"},
-                                  prompts.VERIFY_ALREADY_LISTED.format(number=number, other=listed.number))
+                                  replies.VERIFY_ALREADY_LISTED.format(number=number, other=listed.number))
     deps.memory.put(chat_id, [item.model_copy(update={"match": evaluation.match_info(best)})])
     numista_id = item.catalog_ids.numista or item.id
     checked, conflicts = evaluation.claim_check(best)
@@ -817,7 +817,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
         "catalog_item": item.id, "numista_id": numista_id, "url": numista_url(numista_id, item.kind),
         "catalog_check": "matched", "verification": best.verification, "confidence": best.confidence,
         "theme_status": best.theme_status if ref.theme_status else "", "checked": checked, "conflicts": conflicts})
-    text = prompts.VERIFY_MATCHED.format(number=number, numista_id=numista_id)
+    text = replies.VERIFY_MATCHED.format(number=number, numista_id=numista_id)
     if checked:
         text += f" The catalog record confirms: {', '.join(checked)}."
     if conflicts:

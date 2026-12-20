@@ -61,7 +61,7 @@ from app.agent.graph import Dependencies, build_graph
 from app.agent.memory import ShortTermMemory
 from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis
 from app.agent.service import ChatService
-from app.agent.tools import make_tools
+from app.tools.graph import make_graph_tools
 
 
 class ScriptedBrain:
@@ -143,7 +143,7 @@ def chat():
     brain, qa, store, clock, catalog = ScriptedBrain(), FakeQAAgent(), InMemoryResultsStore(), Clock(), DemoCatalog()
     pictures = FakePictures()
     memory = ShortTermMemory(ttl_seconds=3600, clock=clock)
-    deps = Dependencies(brain=brain, tools=make_tools(pictures), store=store, qa_agent=qa, catalog=catalog,
+    deps = Dependencies(brain=brain, tools=make_graph_tools(pictures), store=store, qa_agent=qa, catalog=catalog,
                         memory=memory, comparator=LocalComparator())
     chats = InMemoryChatStore()
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, chats, catalog)

@@ -12,7 +12,7 @@ import uuid
 
 from langchain_core.messages import AIMessage, BaseMessage
 
-from app.agent import prompts
+from app.agent import replies
 from app.agent.memory import ShortTermMemory
 from app.agent.schemas import ItemDetails, ItemKind, ResultRef
 
@@ -72,7 +72,7 @@ def status_label(ref: ResultRef) -> str:
 
 def _ranked(ref: ResultRef) -> list[str]:
     """The ranking step's reasons (codes the server checked against the tools' results)."""
-    from app.tools.ranking_agent import REASONS
+    from app.agent.ranking_agent import REASONS
 
     said = [REASONS[code] for code in ref.ai_reasons if code in REASONS]
     return [f"AI ranking: {', '.join(said)}"] if said else []
@@ -102,9 +102,9 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
     """The list: every item with its details folded. mine_buttons: "This is mine" under each item (not for a
     currency overview: the customer asked about the whole collection)."""
     if intro is None:
-        intro = (prompts.RESULTS_INTRO_ONE if len(refs) == 1 else prompts.RESULTS_INTRO).format(count=len(refs),
+        intro = (replies.RESULTS_INTRO_ONE if len(refs) == 1 else replies.RESULTS_INTRO).format(count=len(refs),
                                                                                                   kind=kind)
-    footer = footer or prompts.RESULTS_FOOTER
+    footer = footer or replies.RESULTS_FOOTER
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
     return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons, revision=revision,
                     more_search=more_search, mine_label=mine_label or "This is mine")
@@ -129,7 +129,7 @@ def for_customer(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         numbered = len(refs) > 1
         text = "\n\n".join([*(_card(r, items[r.id], numbered) for r in refs), view["footer"]])
     if any(items[r.id] is None for r in refs if r.catalog_key):
-        text += f"\n\n{prompts.EXPIRED}"
+        text += f"\n\n{replies.EXPIRED}"
     return text
 
 
@@ -293,4 +293,4 @@ def museum_links(ref: ResultRef) -> dict:
 def _expired_note(view: dict, memory: ShortTermMemory, chat_id: str) -> str:
     expired = any(catalog_item(memory, chat_id, ref) is None for ref in (ResultRef(**r) for r in view["refs"])
                   if ref.catalog_key)
-    return f"\n\n{prompts.EXPIRED}" if expired else ""
+    return f"\n\n{replies.EXPIRED}" if expired else ""

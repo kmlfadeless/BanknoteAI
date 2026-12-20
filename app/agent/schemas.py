@@ -512,7 +512,7 @@ class ResultRef(BaseModel):
     open_sources: list[OpenSourceFact] = Field(default_factory=list)
     # Rejected earlier in this chat, shown again because the customer since corrected these fields (said so).
     reconsidered: list[str] = Field(default_factory=list)
-    # The ranking step's reasons for this result's place (app/tools/ranking_agent.REASONS codes, checked by the server).
+    # The ranking step's reasons for this result's place (app/agent/ranking_agent.REASONS codes, checked by the server).
     ai_reasons: list[str] = Field(default_factory=list)
 
     @property

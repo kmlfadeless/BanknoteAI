@@ -1,45 +1,58 @@
-"""The built-in tools (registered by `register_builtin`; app/tools/__init__.build_registry adds the plugins).
+"""The built-in tools: ordinary LangChain `@tool` functions, registered by `register_builtin` (plugins add theirs in
+app/plugins). The tool groups each agent is offered are at the bottom of this file.
+
+How to read a tool here:
+- the function's name is the tool's name, its docstring is the description the model reads, and `args_schema` is the
+  Pydantic model of its arguments (each `Field(description=...)` is sent to the model too). The docstrings are
+  written with line continuations, so the model reads one paragraph;
+- a tool that needs the run (the customer's chat, the search in progress, our reference notes) takes LangChain's
+  injected `config` parameter and reads the run's `ToolContext` from it (`tool_context(config)`). That parameter is
+  not in the schema: the model can neither see nor set it;
+- `register_builtin` adds what the server decides about each tool (`ToolSpec`: phases, dependencies, cost,
+  deployment availability). Three entries are capability flags without a tool (`analyze_photo`, `find_pictures`,
+  `browse_currency`): program logic runs those capabilities, never a model. The graph's own tools are in
+  app/tools/graph.py.
 
 What goes back to the model is OUR OWN data only: country codes and names, years, our reference texts with sources,
 our model's hypotheses, counts and outcomes. Catalog (Numista) records found by a catalog tool are put into the
 run's `sink` for the graph (short-term memory, the customer's list); the model only learns how many were found and
-which of OUR hypotheses they agree with.
+which of OUR hypotheses they agree with. The ranking tools return our own labels and numbers about the shown
+results; their names, years and catalogue numbers are the only catalog data the model gets (the site owner's
+decision).
 
-| tool | cost | on/off by customer |
+| tool | cost | agent |
 |---|---|---|
-| resolve_country | local | no (safety: place resolution is always on) |
-| search_issuer_knowledge | local | yes |
-| resolve_currency | local | yes (needs search_issuer_knowledge) |
-| search_catalog | catalog (1 metered request) | yes ("Numista catalog": off = local-only mode) |
-| search_by_catalog_number | catalog (same shared budget) | yes (needs search_catalog) |
-| browse_currency | catalog (program logic: the currency overview) | yes (needs search_catalog) |
-| get_identification | local | no (QA: our hypothesis for a listed item) |
-| compare_identifications | local | yes |
-| find_pictures | external (Wikimedia Commons; then Smithsonian, Europeana if configured) | yes |
-| search_theme_knowledge | local | yes |
-| ask_customer | control: the search step asks instead of searching | no |
-| finish_without_catalog | control: the search step stops without a request | no |
-| compare_with_photo | external (the catalog's pictures, in memory): ranking step, a photo similarity 0..1 | no |
-| score_parameters | local: ranking step, how each result fits the description and the photo | no |
-| search_free_pictures | external (Wikimedia Commons): ranking step, the model's own picture searches | no |
-| finish_ranking | control: the ranking step's order and reasons (checked by the server) | no |
-
-The ranking step's tools (app/tools/ranking_agent.py) return our own labels and numbers about the shown results;
-their names, years and catalogue numbers are the only catalog data the model gets (the site owner's decision).
+| resolve_country | local | search (always on) |
+| search_issuer_knowledge | local | search, QA |
+| resolve_currency | local | search, QA (needs search_issuer_knowledge) |
+| search_theme_knowledge | local | search |
+| search_catalog | catalog (1 metered request) | search |
+| search_by_catalog_number | catalog (same shared budget) | search (needs search_catalog) |
+| ask_customer | control: the search step asks instead of searching | search (always on) |
+| finish_without_catalog | control: the search step stops without a request | search (always on) |
+| get_identification | local | QA (always on) |
+| compare_identifications | local | QA |
+| compare_with_photo | external (the catalog's pictures, in memory) | ranking |
+| score_parameters | local | ranking |
+| search_free_pictures | external (Wikimedia Commons) | ranking (needs find_pictures) |
+| finish_ranking | control: the order and reasons, checked by the server | ranking |
 """
 
 from __future__ import annotations
 
 from typing import Literal
 
+from langchain.tools import tool
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from app.agent import countries
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec
+from app.tools.registry import ToolRefused, ToolRegistry, ToolSpec, tool_context
 
 QA_PHASES = ("results", "selected", "card")
 
 
+# --- Argument schemas (what the model fills in) ----------------------------------------------------------------------
 class PlaceArgs(BaseModel):
     text: str = Field(description="the place as the customer wrote it, any language")
     year_from: int | None = None
@@ -69,14 +82,6 @@ class CompareArgs(BaseModel):
     numbers: list[int] = Field(min_length=2, max_length=8, description="list numbers of the items to compare")
 
 
-class PictureArgs(BaseModel):
-    queries: list[str] = Field(min_length=1, max_length=3)
-
-
-class CurrencyOverviewArgs(BaseModel):
-    pass
-
-
 class ThemeArgs(BaseModel):
     themes: list[str] = Field(min_length=1, max_length=4, description="what should be shown, e.g. ['cow'], "
                               "['steam locomotive', 'bridge']")
@@ -94,120 +99,6 @@ class AskArgs(BaseModel):
 class FinishArgs(BaseModel):
     reason: Literal["insufficient_information", "answered_from_knowledge", "no_plausible_candidates",
                     "catalog_cannot_verify_theme"] = Field(description="why no catalog request is useful now")
-
-
-class PhotoArgs(BaseModel):
-    refs: list[str] = Field(min_length=1, max_length=2, description="opaque photo references of this message")
-
-
-def analyze_photo(context: ToolContext, args: PhotoArgs) -> dict:
-    """The customer's switch for identification by photo. The photos are read by program logic in the upload step
-    (ChatService.submit_photos, app/agent/vision.py), never by a model's tool call: a photo is not data a model
-    could pass on, so this tool is not offered to models (for_model=False) and refuses a call."""
-    from app.domain.images import ImageUnavailable
-
-    raise ImageUnavailable("upload_only", "Photos are read in the upload step only.")
-
-
-def resolve_country(context: ToolContext, args: PlaceArgs) -> dict:
-    found = countries.find_places(args.text, args.year_from, args.year_to)
-
-    def entry(code: str) -> dict:
-        c = countries.country(code)
-        return {"code": code, "name": countries.name_of(code), "status": c.status if c else "",
-                "years": [c.year_from, c.year_to] if c else None}
-
-    return {"countries": [entry(c) for c in found.countries], "related": [entry(c) for c in found.related],
-            "regions": found.regions}
-
-
-def search_issuer_knowledge(context: ToolContext, args: KnowledgeArgs) -> list[dict]:
-    retriever = context.services["knowledge"]
-    return [{k: hit[k] for k in ("id", "title", "text", "years", "places", "sources")}
-            for hit in retriever(args.query, args.year_from, args.year_to, 4)]
-
-
-def resolve_currency(context: ToolContext, args: KnowledgeArgs) -> dict:
-    retriever = context.services["knowledge"]
-    hits = [h for h in retriever(args.query, args.year_from, args.year_to, 6) if h["kind"] != "country"][:3]
-    return {"currencies": [{"title": h["title"], "years": h["years"], "places": h["places"],
-                            "kind": h["kind"], "id": h["id"]} for h in hits],
-            "ambiguous": any(h["kind"] == "disambiguation" for h in hits[:1])}
-
-
-def _job(context: ToolContext):
-    job = context.services.get("search")
-    if job is None:
-        raise ToolRefused("search_catalog", "no search is being prepared in this step")
-    return job
-
-
-def search_catalog(context: ToolContext, args: CatalogPlanArgs) -> dict:
-    """One planned lookup (our plan: our country codes, years, numbers). One request; the turn budget allows one."""
-    return _job(context).run_option(args.option)
-
-
-def search_by_catalog_number(context: ToolContext, args: NumberArgs) -> dict:
-    return _job(context).run_number(args.number, args.country)
-
-
-def browse_currency(context: ToolContext, args: CurrencyOverviewArgs) -> dict:
-    raise ToolRefused("browse_currency", "the currency overview is run by the chat itself")
-
-
-def get_identification(context: ToolContext, args: ItemArgs) -> dict:
-    facts = context.services.get("facts", {})
-    if args.number not in facts:
-        raise ToolRefused("get_identification", f"no item number {args.number} in the list shown")
-    return facts[args.number]
-
-
-def search_theme_knowledge(context: ToolContext, args: ThemeArgs) -> dict:
-    """What the theme words mean in our vocabulary (same theme vs related ones) and our SOURCED reference notes of
-    items showing them. Incomplete by design: no note does not mean no such item exists."""
-    from app.knowledge import themes
-
-    expansions = [themes.expand(t) for t in args.themes]
-    places = countries.find_places(args.country, args.year_from, args.year_to).countries if args.country else []
-    ids = [e.theme_id for e in expansions if e.theme_id]
-    notes = (themes.motifs(ids, places, args.year_from, args.year_to, alternatives=True)
-             if len(ids) == len(expansions) else [])
-    return {"themes": [e.to_dict() for e in expansions],
-            "reference_notes": [{k: n[k] for k in ("title", "places", "years", "denomination", "text", "sources",
-                                                   "fits_place", "fits_years")} for n in notes],
-            "coverage": "our notes are a small sample: absence is not evidence"}
-
-
-def ask_customer(context: ToolContext, args: AskArgs) -> dict:
-    return _job(context).ask(args.field, args.question)
-
-
-def finish_without_catalog(context: ToolContext, args: FinishArgs) -> dict:
-    return _job(context).finish(args.reason)
-
-
-def compare_identifications(context: ToolContext, args: CompareArgs) -> dict:
-    """Our hypotheses side by side: what differs, and what nobody knows yet (missing evidence)."""
-    facts = context.services.get("facts", {})
-    missing = [n for n in args.numbers if n not in facts]
-    if missing:
-        raise ToolRefused("compare_identifications", f"not in the list shown: {missing}")
-    rows = {n: facts[n].get("our_identification") or {} for n in args.numbers}
-    fields = ("country", "denomination", "currency", "years", "pick", "km", "obverse", "reverse")
-    differ = {f: {n: rows[n].get(f) for n in args.numbers} for f in fields
-              if len({str(rows[n].get(f)) for n in args.numbers}) > 1}
-    unknown = {f: [n for n in args.numbers if not rows[n].get(f)] for f in fields}
-    return {"differences": differ, "unknown": {f: ns for f, ns in unknown.items() if ns},
-            "note": "These are our model's hypotheses, not verified catalog facts."}
-
-
-def find_pictures(context: ToolContext, args: PictureArgs) -> list[dict]:
-    source = context.services.get("pictures")
-    if source is None:
-        return []
-    from app.agent import pictures
-
-    return [p.model_dump() for p in pictures.search_all(source, args.queries)]
 
 
 class NumbersArgs(BaseModel):
@@ -234,109 +125,212 @@ class RankingArgs(BaseModel):
     ranking: list[RankEntry] = Field(description="every result, most likely the customer's item first")
 
 
-def _ranking(context: ToolContext):
-    job = context.services.get("ranking")
+# --- Places and reference notes (search step, QA) ----------------------------------------------------------------
+@tool(args_schema=PlaceArgs)
+def resolve_country(text: str, year_from: int | None = None, year_to: int | None = None) -> dict:
+    """Countries and regions named in text in any language (keywords, adjectives, abbreviations, names printed on \
+money), with predecessors or successors for the given years."""
+    found = countries.find_places(text, year_from, year_to)
+
+    def entry(code: str) -> dict:
+        c = countries.country(code)
+        return {"code": code, "name": countries.name_of(code), "status": c.status if c else "",
+                "years": [c.year_from, c.year_to] if c else None}
+
+    return {"countries": [entry(c) for c in found.countries], "related": [entry(c) for c in found.related],
+            "regions": found.regions}
+
+
+@tool(args_schema=KnowledgeArgs)
+def search_issuer_knowledge(query: str, year_from: int | None = None, year_to: int | None = None, *,
+                            config: RunnableConfig) -> list[dict]:
+    """Our reference notes about issuers, banks and currencies (with sources), multilingual: use it for an unclear \
+issuer, bank name or words printed on the money."""
+    retriever = tool_context(config).services["knowledge"]
+    return [{k: hit[k] for k in ("id", "title", "text", "years", "places", "sources")}
+            for hit in retriever(query, year_from, year_to, 4)]
+
+
+@tool(args_schema=KnowledgeArgs)
+def resolve_currency(query: str, year_from: int | None = None, year_to: int | None = None, *,
+                     config: RunnableConfig) -> dict:
+    """Which currency (and its periods and issuers) the customer's words mean, e.g. 'karbovanets', 'zaichik', \
+'Notgeld', 'bond notes'. Says when a name is ambiguous."""
+    retriever = tool_context(config).services["knowledge"]
+    hits = [h for h in retriever(query, year_from, year_to, 6) if h["kind"] != "country"][:3]
+    return {"currencies": [{"title": h["title"], "years": h["years"], "places": h["places"],
+                            "kind": h["kind"], "id": h["id"]} for h in hits],
+            "ambiguous": any(h["kind"] == "disambiguation" for h in hits[:1])}
+
+
+@tool(args_schema=ThemeArgs)
+def search_theme_knowledge(themes: list[str], country: str | None = None, year_from: int | None = None,
+                           year_to: int | None = None) -> dict:
+    """What a theme means (equivalent terms vs only related ones, e.g. a steam locomotive is not any train) and \
+our sourced reference notes of notes or coins showing it. Use it before choosing a catalog search for a theme, \
+animal, vehicle, building or person."""
+    # Our vocabulary (same theme vs related ones) and our SOURCED notes. Incomplete by design: no note does not mean
+    # no such item exists.
+    from app.knowledge import themes as theme_data
+
+    expansions = [theme_data.expand(t) for t in themes]
+    places = countries.find_places(country, year_from, year_to).countries if country else []
+    ids = [e.theme_id for e in expansions if e.theme_id]
+    notes = (theme_data.motifs(ids, places, year_from, year_to, alternatives=True)
+             if len(ids) == len(expansions) else [])
+    return {"themes": [e.to_dict() for e in expansions],
+            "reference_notes": [{k: n[k] for k in ("title", "places", "years", "denomination", "text", "sources",
+                                                   "fits_place", "fits_years")} for n in notes],
+            "coverage": "our notes are a small sample: absence is not evidence"}
+
+
+# --- The search step's catalog lookups and decisions (they act on the run's SearchJob, app/agent/search_agent.py) ---
+def _search(config: RunnableConfig):
+    job = tool_context(config).services.get("search")
+    if job is None:
+        raise ToolRefused("search_catalog", "no search is being prepared in this step")
+    return job
+
+
+@tool(args_schema=CatalogPlanArgs)
+def search_catalog(option: int = 0, *, config: RunnableConfig) -> dict:
+    """Run ONE of the offered catalog search options (costs one catalog request; only one per message). Returns \
+how many items were found and which of our hypotheses they fit."""
+    return _search(config).run_option(option)  # our plan (country codes, years, numbers); the turn allows one
+
+
+@tool(args_schema=NumberArgs)
+def search_by_catalog_number(number: str, country: str | None = None, *, config: RunnableConfig) -> dict:
+    """Look up an exact Pick (banknote) or KM (coin) number in one country. Uses the same single catalog request \
+of this message."""
+    return _search(config).run_number(number, country)
+
+
+@tool(args_schema=AskArgs)
+def ask_customer(field: str, question: str, *, config: RunnableConfig) -> dict:
+    """Ask the customer ONE question instead of searching, when the answer would change the search (no catalog \
+request)."""
+    return _search(config).ask(field, question)
+
+
+@tool(args_schema=FinishArgs)
+def finish_without_catalog(reason: str, *, config: RunnableConfig) -> dict:
+    """Stop without a catalog request: there is not enough to search, the reference notes answer it, or no catalog \
+lookup could verify what is asked."""
+    return _search(config).finish(reason)
+
+
+# --- Questions about the listed items (QA agent) ---------------------------------------------------------------------
+@tool(args_schema=ItemArgs)
+def get_identification(number: int, *, config: RunnableConfig) -> dict:
+    """What a listed item is (by its list number), according to our own identification: a hypothesis, not a \
+verified catalog fact."""
+    facts = tool_context(config).services.get("facts", {})
+    if number not in facts:
+        raise ToolRefused("get_identification", f"no item number {number} in the list shown")
+    return facts[number]
+
+
+@tool(args_schema=CompareArgs)
+def compare_identifications(numbers: list[int], *, config: RunnableConfig) -> dict:
+    """Compare our hypotheses for two or more listed items: what differs and what is still unknown."""
+    facts = tool_context(config).services.get("facts", {})
+    missing = [n for n in numbers if n not in facts]
+    if missing:
+        raise ToolRefused("compare_identifications", f"not in the list shown: {missing}")
+    rows = {n: facts[n].get("our_identification") or {} for n in numbers}
+    fields = ("country", "denomination", "currency", "years", "pick", "km", "obverse", "reverse")
+    differ = {f: {n: rows[n].get(f) for n in numbers} for f in fields
+              if len({str(rows[n].get(f)) for n in numbers}) > 1}
+    unknown = {f: [n for n in numbers if not rows[n].get(f)] for f in fields}
+    return {"differences": differ, "unknown": {f: ns for f, ns in unknown.items() if ns},
+            "note": "These are our model's hypotheses, not verified catalog facts."}
+
+
+# --- The ranking step (they act on the run's RankJob, app/agent/ranking_agent.py) ---------------------------------
+def _ranking(config: RunnableConfig):
+    job = tool_context(config).services.get("ranking")
     if job is None:
         raise ToolRefused("ranking", "only in the ranking step")
     return job
 
 
-def compare_with_photo(context: ToolContext, args: NumbersArgs) -> dict:
-    return _ranking(context).compare_with_photo(args.numbers)
+@tool(args_schema=NumbersArgs)
+def compare_with_photo(numbers: list[int] | None = None, *, config: RunnableConfig) -> dict:
+    """Compare the customer's photo with each result's catalog picture: a similarity 0..1 per result (our own \
+local comparison; you never see the pictures)."""
+    return _ranking(config).compare_with_photo(numbers or [])
 
 
-def score_parameters(context: ToolContext, args: NumbersArgs) -> dict:
-    return _ranking(context).score_parameters(args.numbers)
+@tool(args_schema=NumbersArgs)
+def score_parameters(numbers: list[int] | None = None, *, config: RunnableConfig) -> dict:
+    """How each result fits what the customer said and the photo showed: country, face value, currency, years, \
+design words and colours found, our catalog check score."""
+    return _ranking(config).score_parameters(numbers or [])
 
 
-def search_free_pictures(context: ToolContext, args: FreePictureArgs) -> dict:
-    return _ranking(context).search_free_pictures(args.number, args.queries, args.prefixes)
+@tool(args_schema=FreePictureArgs)
+def search_free_pictures(number: int, queries: list[str] | None = None, prefixes: list[str] | None = None, *,
+                         config: RunnableConfig) -> dict:
+    """Search Wikimedia Commons for free-licence pictures of ONE result with your own short searches (its name, \
+value, years, catalogue number). Files that fit the result by name are checked and shown on its card."""
+    return _ranking(config).search_free_pictures(number, queries or [], prefixes or [])
 
 
-def finish_ranking(context: ToolContext, args: RankingArgs) -> dict:
-    return _ranking(context).finish([e.model_dump() for e in args.ranking])
+@tool(args_schema=RankingArgs)
+def finish_ranking(ranking: list[RankEntry], *, config: RunnableConfig) -> dict:
+    """Give the final order of ALL results with reasons (codes). Call it once, last."""
+    return _ranking(config).finish([e.model_dump() for e in ranking])
 
 
+# --- Registration: what the server decides about each tool -----------------------------------------------------------
 def register_builtin(registry: ToolRegistry) -> ToolRegistry:
     def has_catalog(deployment: dict) -> bool:
         return deployment.get("catalog", "demo") in ("numista", "demo")
 
     for spec in (
-        ToolSpec("resolve_country", "Countries and regions named in text in any language (keywords, adjectives, "
-                 "abbreviations, names printed on money), with predecessors or successors for the given years.",
-                 PlaceArgs, resolve_country, "country codes, names, status, years", title="Country finder",
-                 group="Always on", user_configurable=False),
-        ToolSpec("search_issuer_knowledge", "Our reference notes about issuers, banks and currencies (with "
-                 "sources), multilingual: use it for an unclear issuer, bank name or words printed on the money.",
-                 KnowledgeArgs, search_issuer_knowledge, "reference texts with sources",
-                 title="Reference notes (issuers and history)", group="Knowledge"),
-        ToolSpec("resolve_currency", "Which currency (and its periods and issuers) the customer's words mean, "
-                 "e.g. 'karbovanets', 'zaichik', 'Notgeld', 'bond notes'. Says when a name is ambiguous.",
-                 KnowledgeArgs, resolve_currency, "currencies with years and places", title="Currency finder",
-                 group="Knowledge", requires=("search_issuer_knowledge",)),
-        ToolSpec("search_catalog", "Run ONE of the offered catalog search options (costs one catalog request; "
-                 "only one per message). Returns how many items were found and which of our hypotheses they fit.",
-                 CatalogPlanArgs, search_catalog, "count, outcome, our hypotheses confirmed", cost="catalog",
-                 title="Numista catalog search", group="Numista catalog", available=has_catalog),
-        ToolSpec("search_by_catalog_number", "Look up an exact Pick (banknote) or KM (coin) number in one "
-                 "country. Uses the same single catalog request of this message.", NumberArgs,
-                 search_by_catalog_number, "count and outcome", cost="catalog", title="Lookup by catalogue number",
+        ToolSpec(resolve_country, title="Country finder", group="Always on", user_configurable=False),
+        ToolSpec(search_issuer_knowledge, title="Reference notes (issuers and history)", group="Knowledge"),
+        ToolSpec(resolve_currency, title="Currency finder", group="Knowledge", requires=("search_issuer_knowledge",)),
+        ToolSpec(search_catalog, cost="catalog", title="Numista catalog search", group="Numista catalog",
+                 available=has_catalog),
+        ToolSpec(search_by_catalog_number, cost="catalog", title="Lookup by catalogue number",
                  group="Numista catalog", requires=("search_catalog",), available=has_catalog),
-        ToolSpec("search_theme_knowledge", "What a theme means (equivalent terms vs only related ones, e.g. a steam "
-                 "locomotive is not any train) and our sourced reference notes of notes or coins showing it. Use it "
-                 "before choosing a catalog search for a theme, animal, vehicle, building or person.", ThemeArgs,
-                 search_theme_knowledge, "theme vocabulary and sourced notes", title="Reference notes (themes)",
-                 group="Knowledge"),
-        ToolSpec("ask_customer", "Ask the customer ONE question instead of searching, when the answer would change "
-                 "the search (no catalog request).", AskArgs, ask_customer, "the question is sent",
-                 title="Ask a clarifying question", group="Always on", user_configurable=False),
-        ToolSpec("finish_without_catalog", "Stop without a catalog request: there is not enough to search, the "
-                 "reference notes answer it, or no catalog lookup could verify what is asked.", FinishArgs,
-                 finish_without_catalog, "the search ends", title="Finish without a catalog search",
-                 group="Always on", user_configurable=False),
-        ToolSpec("browse_currency", "All notes or coins of a currency in one catalog request (the currency "
-                 "overview).", CurrencyOverviewArgs, browse_currency, "a list with honest coverage",
-                 cost="catalog", title="Currency overviews", group="Numista catalog", requires=("search_catalog",),
-                 available=has_catalog, for_model=False),
-        ToolSpec("get_identification", "What a listed item is (by its list number), according to our own "
-                 "identification: a hypothesis, not a verified catalog fact.", ItemArgs, get_identification,
-                 "our hypothesis for the item", title="Our identification of a listed item", group="Always on",
+        ToolSpec(search_theme_knowledge, title="Reference notes (themes)", group="Knowledge"),
+        ToolSpec(ask_customer, title="Ask a clarifying question", group="Always on", user_configurable=False),
+        ToolSpec(finish_without_catalog, title="Finish without a catalog search", group="Always on",
+                 user_configurable=False),
+        # Capability flag: the currency overview is run by the graph itself (one catalog request).
+        ToolSpec(None, name="browse_currency", cost="catalog", title="Currency overviews", group="Numista catalog",
+                 requires=("search_catalog",), available=has_catalog),
+        ToolSpec(get_identification, title="Our identification of a listed item", group="Always on",
                  phases=QA_PHASES, user_configurable=False),
-        ToolSpec("compare_identifications", "Compare our hypotheses for two or more listed items: what differs "
-                 "and what is still unknown.", CompareArgs, compare_identifications, "differences and gaps",
-                 title="Compare listed items", group="Answers", phases=QA_PHASES),
-        ToolSpec("analyze_photo", "Read the customer's photo(s): country, value, years, text, colours, features.",
-                 PhotoArgs, analyze_photo, "readings with confidence", cost="llm", title="Identification by photo",
-                 group="Photos", available=lambda deployment: bool(deployment.get("image_recognition")),
-                 for_model=False),
-        ToolSpec("find_pictures", "Free-licence pictures from Wikimedia Commons for short search phrases (the "
-                 "enrichment then asks the configured museum sources).",
-                 PictureArgs, find_pictures, "pictures with author and licence", cost="external",
-                 title="Open-licence pictures (Wikimedia Commons, museums)", group="Pictures", for_model=False),
-        ToolSpec("compare_with_photo", "Compare the customer's photo with each result's catalog picture: a "
-                 "similarity 0..1 per result (our own local comparison; you never see the pictures).", NumbersArgs,
-                 compare_with_photo, "photo similarity per result", cost="external", title="Photo similarity",
-                 group="AI ranking", user_configurable=False),
-        ToolSpec("score_parameters", "How each result fits what the customer said and the photo showed: country, "
-                 "face value, currency, years, design words and colours found, our catalog check score.",
-                 NumbersArgs, score_parameters, "fit labels and scores per result", title="Fit to the description",
-                 group="AI ranking", user_configurable=False),
-        ToolSpec("search_free_pictures", "Search Wikimedia Commons for free-licence pictures of ONE result with "
-                 "your own short searches (its name, value, years, catalogue number). Files that fit the result by "
-                 "name are checked and shown on its card.", FreePictureArgs, search_free_pictures,
-                 "files kept, how they were checked, licences", cost="external", title="Free pictures by AI search",
-                 group="AI ranking", requires=("find_pictures",), user_configurable=False),
-        ToolSpec("finish_ranking", "Give the final order of ALL results with reasons (codes). Call it once, last.",
-                 RankingArgs, finish_ranking, "the order is applied", title="Rank the results",
-                 group="AI ranking", user_configurable=False),
+        ToolSpec(compare_identifications, title="Compare listed items", group="Answers", phases=QA_PHASES),
+        # Capability flag: photos are read by program logic in the upload step (ChatService.submit_photos,
+        # app/agent/vision.py), never by a model's tool call.
+        ToolSpec(None, name="analyze_photo", cost="llm", title="Identification by photo", group="Photos",
+                 available=lambda deployment: bool(deployment.get("image_recognition"))),
+        # Capability flag: Wikimedia Commons and the museum sources, searched by the graph (app/tools/graph.py).
+        ToolSpec(None, name="find_pictures", cost="external", title="Open-licence pictures (Wikimedia Commons, "
+                 "museums)", group="Pictures"),
+        ToolSpec(compare_with_photo, cost="external", title="Photo similarity", group="AI ranking",
+                 user_configurable=False),
+        ToolSpec(score_parameters, title="Fit to the description", group="AI ranking", user_configurable=False),
+        ToolSpec(search_free_pictures, cost="external", title="Free pictures by AI search", group="AI ranking",
+                 requires=("find_pictures",), user_configurable=False),
+        ToolSpec(finish_ranking, title="Rank the results", group="AI ranking", user_configurable=False),
     ):
         registry.register(spec)
     return registry
 
 
+# --- Tool groups: the tools each agent may be offered ----------------------------------------------------------------
+# The registry still decides per run (deployment, local-only mode, phase); each agent refuses a tool outside its
+# group: app/agent/search_agent.py and app/agent/ranking_agent.py `run`, app/agent/qa_agent.py (LangChain's agent runs
+# only the tools it was given). convert_calendar_year is the example plugin (app/plugins/calendar_years.py).
 SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_currency",
                       "search_theme_knowledge", "search_catalog", "search_by_catalog_number", "ask_customer",
                       "finish_without_catalog", "convert_calendar_year")
+RANKING_AGENT_TOOLS = ("compare_with_photo", "score_parameters", "search_free_pictures", "finish_ranking")
 QA_TOOLS = ("get_identification", "compare_identifications", "search_issuer_knowledge", "resolve_currency",
             "convert_calendar_year")
-Choice = Literal["on", "off"]

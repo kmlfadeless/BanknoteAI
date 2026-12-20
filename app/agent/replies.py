@@ -1,0 +1,350 @@
+"""What the customer reads: the fixed replies, questions, labels and the small builders of a result list's
+intro and footer. No model sees these as instructions (the prompts are in app/agent/prompts.py). English only.
+"""
+
+WELCOME = (
+    "Hi! I help you find a banknote or a coin. What are you looking for?\n\n"
+    "Please note: I only search for items as they were officially issued, not for misprints or other printing defects."
+)
+
+ASK_ERA = "A {kind}. Is it modern (still issued) or historical? Choose below, or choose Unknown."
+
+ASK_PHOTOS = (
+    "Please upload one or two photos of the {kind}: ideally the front and the back. Drop them on the chat, paste them "
+    "(Ctrl+V), or choose the files below."
+)
+
+PHOTOS_UNREADABLE = (
+    "I could not use these photos: {reasons}. Please try again with a sharp, well-lit photo of the whole {kind}, or "
+    "describe it in words instead."
+)
+
+ASK_DESCRIPTION = (
+    "Please describe the {kind} in your own words. Anything you know helps: the country, face value, year, colors, "
+    "words printed on it and what is shown. You can describe one side or both; leave out what you are not sure of."
+)
+
+ASK_PERIOD = (
+    "Do you know roughly when this {kind} is from? Choose below, or type the years. An approximate period is fine, "
+    "for example \"the 1970s\" or \"around 1900\"."
+)
+
+ASK_YEARS = (
+    "Roughly when is it from? An approximate period is fine, for example \"the 1970s\", \"around 1900\" or "
+    "\"early 20th century\". If you don't know, just say so."
+)
+
+OFF_TOPIC = "I can only help with finding a banknote or a coin. Please describe the {target} you are looking for."
+
+NOT_ENGLISH = "Sorry, I work in English only. Please write your message in English."
+
+DEFECT_NOTICE = (
+    "Just so you know: I only search for banknotes and coins as they were officially issued. Misprints and other "
+    "printing defects are not covered, so I'll look for the regular version."
+)
+
+NEW_CHAT = "This chat is about the {kind} you are looking for. To search for a different one, please start a **new chat**."
+
+SEARCH_FAILED = (
+    "Sorry, the catalog is not available right now, so I couldn't search. Please send your message again in a "
+    "moment."
+)
+
+NO_RESULTS = (
+    "I couldn't find a {kind} that matches this description. Could you check the details or add something "
+    "different, for example another year or what is shown on the other side?"
+)
+
+RESULTS_INTRO = "I found {count} {kind}s that match. Open **More details** on any of them to read more:"
+
+RESULTS_INTRO_ONE = "I found one {kind} that matches. Open **More details** to read more:"
+
+RESULTS_FOOTER = (
+    "The whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell "
+    "me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search "
+    "again."
+)
+
+MINE_SAVED = (
+    "Noted: {names}. Your **Found** list now keeps just that. Ask me anything about it, or tell me if it is not "
+    "right after all."
+)
+
+WHICH_IS_YOURS = "Which one is yours? Press **This is mine** under it, or tell me its number ({numbers})."
+
+EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
+           "AI's estimate. Open **More details** to see an item's catalog details again.)")
+
+FINISH = "Glad I could help! The result is saved in your **Found** list. Start a new chat to search for another one."
+
+OVERVIEW_INTRO = (
+    "{kinds} of the **{currency}** ({country}, {years}): {shown} examples from the lowest to the highest value. Open "
+    "**More details** on any of them to read more:"
+)
+
+
+# Scope in counts we actually have (the items on the catalog page we got), never a collection size.
+OVERVIEW_FOOTER = (
+    "These are {shown} of the {count} {kinds_lower} the catalog listed for this currency and period; they are saved "
+    "in your **Found** list. Ask for the others, tell me a period, a face value or what is shown to narrow it down, "
+    "or describe your {kind} and I'll look for it."
+)
+
+OVERVIEW_FOOTER_PAGE = (
+    "These are {shown} of the {count} {kinds_lower} on one catalog page; the catalog has more for these years, so "
+    "this is not the whole collection. They are saved in your **Found** list. Ask for the others, or tell me a "
+    "narrower period, a face value or what is shown."
+)
+
+OVERVIEW_PARTIAL = ("This is one page of the catalog: it has more for these years. Tell me the years you are "
+                    "interested in to see others.")
+
+OVERVIEW_ONE_PAGE = "This is one page of the catalog; there may be more. Tell me a narrower period to see others."
+
+CATALOG_PAUSED = (
+    "Catalog lookups are paused right now (our request allowance is used up or the catalog asked us to slow down). "
+    "I can still help with what I know: ask about the currency or the item, and try a catalog search later."
+)
+
+CATALOG_BUDGET = (
+    "I have used this message's catalog lookup. Press **One more search** to look once more, or tell me more details."
+)
+
+MORE_SEARCH_OFFER = (
+    "Not there? I can do **one more catalog search** with another country or catalogue number I considered: press "
+    "**One more search**."
+)
+
+NO_MORE_SEARCHES = (
+    "I have no other catalog search to try for this description. Tell me more details (country, value, years or "
+    "what is shown) and I'll search again."
+)
+
+RESULTS_WEAK = "None of these fits everything you described: check the details, or tell me what is different."
+
+OVERVIEW_NEED_PLACE = "Which country's currency would you like to see? For example \"the Ukrainian karbovanets\"."
+
+OVERVIEW_NOTHING = (
+    "I couldn't find {kinds_lower} of that currency in the catalog. Could you tell me the country and roughly the "
+    "years it was used?"
+)
+
+AMBIGUOUS_ISSUER = (
+    "**{title}**: {text}\n\n(Source: {source})\n\nWhich country is your note from, or what else is printed on it "
+    "(the currency, a year, a city)? Then I'll look it up."
+)
+
+LOCAL_ONLY = (
+    "**Local-only mode:** catalog lookups are switched off in Settings, so I haven't searched Numista."
+)
+
+LOCAL_ONLY_NOTES = "From our reference notes:"
+
+LOCAL_ONLY_NOTHING = "Switch the Numista catalog on in Settings to look it up there."
+
+
+# --- Dialogue policy: fixed, field-specific questions (no LLM call) -----------------------------------------------
+QUESTIONS = {
+    ("country", "identification"): "Which country is the {kind} from? If you're not sure, the script or a word "
+                                   "printed on it helps too.",
+    ("country", "thematic_search"): "Are you interested in {kind}s from a particular country or region, or "
+                                    "worldwide?",
+    ("country", "currency_overview"): "Which country's currency would you like to see? For example \"the "
+                                      "Ukrainian karbovanets\".",
+    ("country", "catalog_lookup"): "Which country is that catalogue number from? A number alone is not unique.",
+    ("denomination", "identification"): "What is the face value (the number) on it? If you don't know, just say so.",
+    ("theme", "identification"): "What is shown on it, for example a portrait, a building or an animal?",
+    ("theme", "thematic_search"): "What should the {kind}s show, for example an animal, a vehicle, a building or a "
+                                  "person?",
+    ("colors", "identification"): "What are its main colours?",
+}
+
+
+def question_for(field: str, mode, kind: str) -> str:
+    text = QUESTIONS.get((field, str(mode))) or QUESTIONS.get((field, "identification")) or \
+        "What else can you tell me about it?"
+    return text.format(kind=kind)
+
+
+ACKNOWLEDGE = ("Noted. I'm keeping your search as it is: {objective}. Nothing new to look up, so I haven't used "
+               "another catalog search. Tell me something more specific (a country, a period, a value or what it "
+               "shows) to narrow it down, or ask me about the list.")
+
+INSUFFICIENT = ("I don't have enough to search the catalog usefully yet: a search needs at least a country, something "
+                "printed on the {kind} (a word, a number, a name) or what it shows. If you can read any text on it, "
+                "even in another script, tell me exactly what it says.")
+
+UNCONFIRMED = ("I looked in the catalog, but none of the {count} items it returned could be linked to what you "
+               "are looking for ({what}), so I'm not listing them as matches. Say **show the others** to see them "
+               "anyway (no extra lookup), or tell me more.")
+
+NOTHING_ELSE_ON_PAGE = "There are no other items from the last catalog lookup to show."
+
+CONSIDERED_INTRO = ("The other items from the same catalog lookup. They could not be linked to your description, "
+                    "so none of them is confirmed:")
+
+CONSIDERED_FOOTER = "Press **Save to Found** on any you want to keep, or tell me more to search again."
+
+SAVE_LABEL = "Save to Found"
+
+SAVED_TO_FOUND = "Saved to your **Found** list: {names}. Ask me about it, or save others too."
+
+WITHOUT_CATALOG = {
+    "insufficient_information": "I haven't searched the catalog: there isn't enough yet to make a lookup useful.",
+    "answered_from_knowledge": "I haven't needed a catalog lookup for this.",
+    "no_plausible_candidates": ("I don't know of specific {kind}s showing {themes}{place} that I could check in the "
+                                "catalog, and its summaries cannot show what is depicted, so a lookup would only "
+                                "list unrelated {kind}s. I haven't used a catalog search."),
+    "catalog_cannot_verify_theme": ("A catalog lookup cannot verify what is shown on the {kind}s (its summaries "
+                                    "have no design descriptions), so I haven't used one."),
+    "no_safe_fallback": ("I couldn't decide on a useful catalog search this time, so I haven't used one. Tell me a "
+                         "bit more (a country, a value or a word printed on it)."),
+    "catalog_off": "Catalog lookups are switched off in Settings.",
+}
+
+
+def describe_objective(objective, criteria, kind: str, name_of) -> str:
+    """The search in our own words: '{kind}s showing a cow, from India, any denomination'."""
+    parts = []
+    themes = objective.required_themes()
+    if str(objective.mode) == "thematic_search":
+        parts.append(f"{kind}s showing {' and '.join(themes) or 'your theme'}")
+    elif str(objective.mode) == "currency_overview":
+        parts.append(f"{kind}s of a currency in general")
+    else:
+        parts.append(f"one {kind}" + (f" showing {' and '.join(themes)}" if themes else ""))
+    if criteria.countries:
+        parts.append("from " + ", ".join(name_of(c) for c in criteria.countries))
+    elif objective.statuses.get("country") in ("unrestricted", "unknown"):
+        parts.append("any country")
+    if objective.excluded_themes():
+        parts.append("not " + ", ".join(objective.excluded_themes()))
+    if criteria.denomination:
+        parts.append(f"value {criteria.denomination}")
+    elif objective.statuses.get("denomination") == "unrestricted":
+        parts.append("any value")
+    if criteria.year_from or criteria.year_to:
+        parts.append(f"{criteria.year_from or '?'}–{criteria.year_to or '?'}")
+    elif objective.statuses.get("period") == "unrestricted":
+        parts.append("any period")
+    return ", ".join(parts)
+
+
+def without_catalog(reason: str | None, objective, kind: str) -> str:
+    themes = " and ".join(objective.required_themes()) or "your theme"
+    text = WITHOUT_CATALOG.get(reason or "", WITHOUT_CATALOG["insufficient_information"])
+    return text.format(kind=kind, themes=themes, place="")
+
+
+def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) -> dict:
+    """Intro and footer of a result list, with what was and was not verified (our own words only)."""
+    from app.services.presentation import theme_line
+
+    kind = state["item_kind"]
+    outcome = state.get("search_outcome", "")
+    themes = objective.required_themes()
+    lines: list[str] = []
+    if str(objective.mode) == "thematic_search":
+        place = ""
+        if state.get("criteria", {}).get("countries"):
+            place = " from " + ", ".join(name_of(c) for c in state["criteria"]["countries"])
+        intro = (f"Possible {kind}s showing {' and '.join(themes)}{place} ({len(refs)}). "
+                 + ("Open **More details** on any of them to read more:" if any(r.ai_only for r in refs) else
+                    "Open **More details** on any of them to read the catalog's own description:"))
+        lines.append(theme_line([r.theme_status for r in refs], themes))
+        last = state.get("last_search", {})
+        considered = len(state.get("considered") or [])
+        if last.get("countries") or considered:
+            searched = ", ".join(name_of(c) for c in (last.get("queries") or [{}])[0].get("countries", []) or [])
+            note = f"I checked one catalog page{f' ({searched})' if searched else ''}."
+            if considered:
+                note += (f" {considered} other items on it could not be linked to {' and '.join(themes)} and are not "
+                         f"shown (say **show the others** to see them; no extra lookup).")
+            lines.append(note)
+        if not state.get("criteria", {}).get("countries"):
+            lines.append("This is not a complete worldwide list: one catalog lookup covers one country.")
+            if not state.get("criteria", {}).get("regions") and \
+                    objective.statuses.get("country") not in ("unrestricted", "unknown"):
+                lines.append(PLACE_OFFER)
+        if unchecked:
+            titles = "; ".join(f"{u.title}" + (" (from our sourced notes)" if u.source == "reference" else "")
+                               for u in unchecked[:5])
+            lines.append(f"Other suggestions, not checked in the catalog (our AI's knowledge, unverified): {titles}.")
+        lines.append(f"Nothing is saved yet: press **{SAVE_LABEL}** on the ones you want to keep. Tell me a country, "
+                     f"a period or another detail to refine the search.")
+    else:
+        verified = outcome == "strong" and all(r.verification == "verified" for r in refs)
+        if verified:
+            intro = (RESULTS_INTRO_ONE if len(refs) == 1 else RESULTS_INTRO).format(count=len(refs), kind=kind)
+        elif all(r.ai_only for r in refs):
+            intro = AI_ONLY_INTRO.format(count=len(refs), kind=kind, s="" if len(refs) == 1 else "s")
+        else:
+            intro = (f"I found one possible {kind}. Open **More details** to compare it with yours:" if len(refs) == 1
+                     else f"I found {len(refs)} possible {kind}s. Open **More details** to compare them with yours:")
+        if themes:
+            lines.append(theme_line([r.theme_status for r in refs], themes))
+        groups: dict[str, list[int]] = {}
+        for r in refs:
+            if r.shared_hypothesis > 1 and r.identification:
+                groups.setdefault(r.identification.title, []).append(r.number)
+        for title, numbers in groups.items():
+            listed = ", ".join(map(str, numbers[:-1])) + f" and {numbers[-1]}"
+            lines.append(f"Numbers {listed} are separate catalog entries that all fit one hypothesis, **{title}** "
+                         f"(not verified). The catalog summaries don't tell them apart: compare them with **More "
+                         f"details**.")
+        if outcome == "ambiguous" and not groups:
+            lines.append("Several of them fit equally well, so I can't tell yet which one is yours.")
+        if outcome == "weak":
+            lines.append(RESULTS_WEAK)
+        lines.append(RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
+    suggested = [r for r in refs if r.ai_only]
+    if suggested:
+        numbers = ", ".join(str(r.number) for r in suggested)
+        lines.insert(0, AI_SUGGESTIONS.format(numbers=numbers, s="s" if len(suggested) > 1 else "",
+                                              are="are" if len(suggested) > 1 else "is"))
+    again = [r for r in refs if r.reconsidered]
+    if again:
+        fields = sorted({FIELD_NAMES.get(f, f) for r in again for f in r.reconsidered})
+        numbers = ", ".join(str(r.number) for r in again)
+        many = len(again) > 1
+        lines.append(RECONSIDERED.format(numbers=numbers, s="s" if many else "", it="them" if many else "it",
+                                         they="they" if many else "it", be="are" if many else "is",
+                                         fields=" and ".join(fields)))
+    if more:
+        lines.append(MORE_SEARCH_OFFER)
+    return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
+
+
+PLACE_OFFER = "Interested in one country or region? Tell me which, and I'll look there (optional)."
+
+AI_ONLY_INTRO = ("The catalog did not confirm a match, but our AI suggests {count} possible {kind}{s} (not verified). "
+                 "Open **More details** to read about them:")
+
+AI_SUGGESTIONS = ("Number{s} {numbers} {are} our AI's suggestion{s}, **not verified** in the catalog (no catalog "
+                  "number or link yet). Press **Check in catalog** on one to look it up there (one catalog request).")
+
+VERIFY_NOT_AI = "That item is not an unchecked AI suggestion; open its **More details** instead."
+
+VERIFY_NOTHING = ("I can't look up number {number} in the catalog: our AI gave no country or catalogue number for it "
+                  "that fits your description. It stays an unverified suggestion.")
+
+VERIFY_NOT_FOUND = ("I looked up number {number} in the catalog (one request) and found no record that agrees with it. "
+                    "It stays an unverified suggestion: it may still exist, or our AI may be wrong.")
+
+VERIFY_ALREADY_LISTED = ("Number {number} matches the catalog record already listed as number {other}, so I haven't "
+                         "added it twice. See number {other} for its catalog details.")
+
+VERIFY_MATCHED = ("I looked up number {number} in the catalog: it agrees with **Numista · {numista_id}**. A catalog "
+                  "match does not confirm everything our AI said about it.")
+
+FIELD_NAMES = {"country": "the country", "denomination": "the face value", "period": "the years",
+               "currency": "the currency", "catalog_number": "the catalogue number", "material": "the material",
+               "colors": "the colours", "design": "what it shows"}
+
+RECONSIDERED = ("Number{s} {numbers}: you ruled {it} out earlier. I'm showing {it} again only because you have since "
+                "corrected or added {fields}; tell me if {they} still {be} not yours.")
+
+RESULTS_FOOTER_POSSIBLE = (
+    "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is "
+    "mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
+)
