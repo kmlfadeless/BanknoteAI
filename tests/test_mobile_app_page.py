@@ -26,6 +26,7 @@ def test_the_page_offers_the_apk_without_sign_in(client):
     assert 'href="/download/banknoteai.apk" download' in page and "/download/banknoteai.apk.sha256" in page
     assert "Android 10 or newer" in page and "Install unknown apps" in page and "Take a photo" in page
     assert "no camera or storage permission" in page and "/static/mobile.js" in page
+    assert 'id="apk-qr"' in page and "/static/img/apk-qr.svg" in page and "scan the QR code" in page
 
 
 def test_every_page_links_to_it_and_the_menu_too_when_signed_in(client):

@@ -10,11 +10,18 @@
         <a class="button" id="apk-download" href="/download/banknoteai.apk" download>Download the app (APK)</a>
     </div>
     <p class="apk-status" id="apk-status" aria-live="polite">Android 10 or newer, 64-bit phones.</p>
+    {# The QR code: on a computer, scan it with the phone's camera to download there. Shown on wide screens only. #}
+    <figure class="apk-qr" id="apk-qr">
+        <img src="{{ url_for('static', filename='img/apk-qr.svg') }}" width="164" height="164"
+             alt="QR code with the download link of the app">
+        <figcaption>On a computer? Scan this with your phone's camera to download the app there.</figcaption>
+    </figure>
 </section>
 
 <section class="steps" aria-label="Installing the app">
     <div class="step"><strong>1. Download</strong><span>Open this page on your phone and tap <em>Download the
-        app</em>. The app is not in Google Play: it comes only from this page.</span></div>
+        app</em>, or on a computer scan the QR code above with your phone. The app is not in Google Play: it comes
+        only from this page.</span></div>
     <div class="step"><strong>2. Install</strong><span>Open the downloaded file. The first time, Android asks to
         allow your browser to install apps (<em>Install unknown apps</em>): allow it, then tap <em>Install</em>.
         Google Play Protect may ask you to confirm an app it does not know yet.</span></div>
