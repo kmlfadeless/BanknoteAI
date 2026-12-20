@@ -13,4 +13,5 @@ langgraph-checkpoint-postgres==3.3.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
 Pillow==12.1.0
+opencv-python-headless==5.1.0.95  # same printed design: the photo vs catalog pictures (app/agent/picture_check.py), CPU only
 tzdata==2026.6  # the zones of the times shown (app/services/timezones.py), independent of the system's zone files

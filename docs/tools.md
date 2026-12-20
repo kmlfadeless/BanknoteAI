@@ -93,16 +93,19 @@ result only its list number, name, years and catalogue number (the site owner's 
 return our own labels and numbers, never the catalog's text or pictures:
 
 - `compare_with_photo`: the customer's photo (in memory, at most 1 hour) against each result's catalog picture
-  (downloaded into memory and dropped), with the signatures of `app/agent/picture_check.py`: a similarity 0..1 and
-  the strict check's verdict. Offered only in a search by photo.
+  (downloaded into memory and dropped), by feature matching (OpenCV ORB keypoints, one consistent perspective by
+  RANSAC, `app/agent/picture_check.py`): matched points, "same design" from 25 points, a score = points / 120.
+  Calibrated on Commons pictures of the 10 hryvnia issues with simulated photos (tilted, on wood): the same design
+  130-650 points, another design 0-6. Offered only in a search by photo.
 - `score_parameters`: country, face value, currency, years, design words and colours found, our catalog check score.
-- `search_free_pictures`: up to 3 Commons searches the model writes for one result; files that fit the result by
-  name are checked against the catalog picture, or else the customer's photo, and go on its card with their licence.
+- `search_free_pictures`: up to 3 Commons searches and 3 file-name prefixes ("10UAH", "10-Hryvnia") the model
+  writes for one result; files that fit the result by name are checked against the catalog picture, or else the
+  customer's photo, and go on its card with their licence.
 - `finish_ranking`: the order of all results, each with reason codes.
 
 The server decides what counts: every shown result keeps its place in the list (the model only orders them; AI
 suggestions stay after the catalog results), and a reason is kept only when a tool's result supports it ("closest
-to your photo" needs photo scores). The card shows the reasons ("AI ranking: closest to your photo, years fit").
+to your photo" and "looks like your photo" need the same design, "looks different" fewer than 15 points). The card shows the reasons ("AI ranking: closest to your photo, years fit").
 At most 4 rounds; model calls, tool calls, picture searches and downloads count against the turn's budget; a
 failure keeps the earlier order. The model calls run with LangSmith tracing off (the results' names and years are in
 them); the developer log gets the tools used, their outcomes, the photo scores and the order.

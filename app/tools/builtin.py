@@ -216,9 +216,12 @@ class NumbersArgs(BaseModel):
 
 class FreePictureArgs(BaseModel):
     number: int = Field(description="the result's list number")
-    queries: list[str] = Field(description="1-3 short Wikimedia Commons searches: every word must be in the file "
-                               "name, e.g. '10 hryvnia 2004', 'Ukraine 10 hryven banknote', 'P-119'",
-                               min_length=1, max_length=3)
+    queries: list[str] = Field(default_factory=list, max_length=3,
+                               description="0-3 short Wikimedia Commons searches: every word must be in the file "
+                               "name, e.g. '10 hryvnia 2004', 'Ukraine 10 hryven banknote', 'P-119'")
+    prefixes: list[str] = Field(default_factory=list, max_length=3,
+                                description="0-3 beginnings of Commons file names, e.g. '10 hryvnia', '10-Hryvnia', "
+                                "'10UAH' (case matters after the first letter); a lookup by name, always available")
 
 
 class RankEntry(BaseModel):
@@ -247,7 +250,7 @@ def score_parameters(context: ToolContext, args: NumbersArgs) -> dict:
 
 
 def search_free_pictures(context: ToolContext, args: FreePictureArgs) -> dict:
-    return _ranking(context).search_free_pictures(args.number, args.queries)
+    return _ranking(context).search_free_pictures(args.number, args.queries, args.prefixes)
 
 
 def finish_ranking(context: ToolContext, args: RankingArgs) -> dict:

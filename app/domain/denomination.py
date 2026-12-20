@@ -145,6 +145,19 @@ def unit_of(text: str | None) -> str | None:
     return next((word for word in found if fold(word) in _CANONICAL), found[0] if found else None)
 
 
+# ISO 4217 codes (current and historical) of the units above, as file names use them ("10UAH2015avers.jpg").
+ISO_CODES = {"hryvnia": ("uah",), "karbovanets": ("uak",), "ruble": ("rub", "rur", "sur", "byn", "byr"),
+             "euro": ("eur",), "dollar": ("usd", "cad", "aud", "nzd", "hkd", "sgd"), "pound": ("gbp",),
+             "franc": ("chf", "frf", "bef"), "mark": ("dem",), "markka": ("fim",), "krone": ("dkk", "nok", "sek"),
+             "rupee": ("inr", "pkr", "lkr", "npr"), "yen": ("jpy",), "yuan": ("cny",), "lira": ("itl", "try"),
+             "schilling": ("ats",)}
+
+
+def canonical_unit(word: str | None) -> str | None:
+    """The table's name of a printed unit: "Hryven" -> "hryvnia"; None if not in the table."""
+    return _CANONICAL.get(fold(word)) if word else None
+
+
 def _close(a: str, b: str) -> bool:
     """Minor spelling or plural variation of an unknown unit ("kapeek" / "kapeyek", "lats" / "lati")."""
     a, b = fold(a).rstrip("s"), fold(b).rstrip("s")
