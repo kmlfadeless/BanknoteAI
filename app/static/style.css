@@ -94,6 +94,8 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .hero p { color: var(--muted); max-width: 32rem; margin: 0 auto 1.5rem; font-size: 1.05rem; }
 .hero .actions { display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
 .hero .emblem { width: 4rem; height: 4rem; margin-bottom: .5rem; }
+.hero p.hero-note, .hero p.apk-status { font-size: .92rem; margin: 1.25rem auto 0; }
+.button.disabled { opacity: .45; cursor: default; pointer-events: none; }
 .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1rem; }
 .steps + .steps { margin-top: 1rem; }
 .step { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; }

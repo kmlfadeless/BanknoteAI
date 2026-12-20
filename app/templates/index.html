@@ -11,6 +11,8 @@
         <a class="button secondary" href="{{ url_for('chat.chats') }}">Your chats</a>
         <a class="button secondary" href="{{ url_for('chat.found') }}">Found</a>
     </div>
+    <p class="hero-note">On your phone: <a href="{{ url_for('main.mobile_app') }}">get the Android app</a>, with the
+       camera right in the chat.</p>
     {% else %}
     <h1>What is this banknote?</h1>
     <p>Upload a photo of a banknote or a coin, or describe it in your own words: the country, the value, the colours,
@@ -18,6 +20,8 @@
     <div class="actions">
         <a class="button" href="{{ url_for('auth.login') }}">Sign in with Google</a>
     </div>
+    <p class="hero-note">On your phone: <a href="{{ url_for('main.mobile_app') }}">get the Android app</a>, with the
+       camera right in the chat.</p>
     {% endif %}
 </section>
 <section class="steps" aria-label="How it works">
