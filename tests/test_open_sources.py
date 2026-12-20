@@ -1,6 +1,6 @@
 """The museum sources after Wikimedia Commons (app/integrations/open_sources.py) and their cascade
-(app/services/enrichment.py): Smithsonian Open Access, Europeana. Mocked HTTP and fake sources only: no network, no
-key, no Numista."""
+(app/services/enrichment.py): Smithsonian Open Access (Europeana, removed, only in saved rows). Mocked HTTP and fake
+sources only: no network, no key, no Numista."""
 
 import json
 import logging
@@ -9,7 +9,7 @@ import pytest
 import requests
 
 from app.agent.schemas import OpenSourceFact, Picture, ResultRef
-from app.integrations.open_sources import EuropeanaSource, OpenFind, SmithsonianSource, configured_sources
+from app.integrations.open_sources import OpenFind, SmithsonianSource, configured_sources
 from tests.test_chats import client, describe  # noqa: F401 (client: a fixture)
 from tests.test_graph import CATALOG_ONLY
 from tests.test_pictures import DEMO_FILES
@@ -69,18 +69,6 @@ def si(*rows):
     return {"status": 200, "response": {"rows": list(rows), "rowCount": len(rows)}}
 
 
-def eu_item(title="Demo Republic 50 dollars 2010", rights="http://creativecommons.org/licenses/by-sa/4.0/",
-            record="/2048/demo_50", creator=True):
-    """An item as the verified Europeana Search API v2 schema has it (profile=rich, 19 Dec 2026)."""
-    return {"id": record, "title": [title], "edmPreview": ["https://api.europeana.eu/thumbnail/v2/url.json?x=1"],
-            "edmIsShownBy": ["https://museum.example/full.jpg"], "edmIsShownAt": ["https://museum.example/item/1"],
-            "rights": [rights], "edmDataProvider": ["Demo Museum"], "country": ["Demo Republic"],
-            "year": ["2010"], "dcDescription": ["From Europeana."],
-            **({"dcCreator": ["A. Engraver"]} if creator else {}),
-            "link": f"https://api.europeana.eu/record/v2{record}.json?wskey=SECRET-KEY-123",
-            "guid": f"https://www.europeana.eu/item{record}?utm_source=api&wskey=SECRET-KEY-123"}
-
-
 # --- Smithsonian Open Access ----------------------------------------------------------------------------------------
 def test_smithsonian_numismatic_collection_first_then_all_of_the_smithsonian():
     session = Session(si(), si(si_row(), si_row(title="Other", media_access="Usage conditions apply")))
@@ -110,28 +98,6 @@ def test_smithsonian_keeps_only_cc0_pictures_and_reads_the_guid_without_a_record
     assert found.picture.page == "https://collections.si.edu/search/detail/edanmdm:nmah_1"
 
 
-# --- Europeana ------------------------------------------------------------------------------------------------------
-def test_europeana_open_pictures_with_their_licence_and_a_public_page_never_the_keyed_link():
-    session = Session({"success": True, "items": [
-        eu_item(), eu_item(rights="http://rightsstatements.org/vocab/InC/1.0/", record="/2048/closed"),
-        eu_item(record="javascript:alert(1)")]})
-    [found] = EuropeanaSource("EU-KEY-123456", session=session).search("Demo Republic banknote")
-    params = session.gets[0]["params"]
-    assert params["wskey"] == "EU-KEY-123456" and params["reusability"] == "open" and params["media"] == "true"
-    assert found.picture.page == "https://www.europeana.eu/item/2048/demo_50"
-    assert params["profile"] == "rich"
-    assert found.picture.licence == "CC BY-SA 4.0" and found.picture.author == "A. Engraver"
-    assert found.facts.source == "Europeana" and found.facts.licence == "CC0" and found.facts.years == "2010"
-    assert "SECRET-KEY-123" not in found.model_dump_json()  # the record's API link carries the key: never kept
-
-
-def test_europeana_credits_the_providing_museum_without_a_creator():
-    session = Session({"success": True, "totalResults": 1, "items": [eu_item(creator=False)]})
-    source = EuropeanaSource("k", session=session)
-    [found] = source.search("q")
-    assert found.picture.author == "Demo Museum" and source.status("q") == {"hits": 1, "records": 1}
-
-
 def test_a_link_that_is_not_a_web_link_never_reaches_a_page():
     row = si_row()
     row["content"]["descriptiveNonRepeating"]["record_link"] = "javascript:alert(1)"
@@ -139,13 +105,11 @@ def test_a_link_that_is_not_a_web_link_never_reaches_a_page():
 
 
 # --- Failures: no finds, never a failed search, never a key in the log --------------------------------------------
-@pytest.mark.parametrize("make", [
-    lambda s: SmithsonianSource("SI-KEY-123456", session=s), lambda s: EuropeanaSource("EU-KEY-123456", session=s)])
 @pytest.mark.parametrize("failure", [429, requests.Timeout("https://x?api_key=SI-KEY-123456"),
                                      requests.ConnectionError("down"), "not json"])
-def test_errors_and_rate_limits_give_no_finds_and_are_tried_again_later(make, failure, caplog):
+def test_errors_and_rate_limits_give_no_finds_and_are_tried_again_later(failure, caplog):
     session = Session(failure, failure, failure)
-    source = make(session)
+    source = SmithsonianSource("SI-KEY-123456", session=session)
     with caplog.at_level(logging.WARNING):
         assert source.search("q") == []
     assert "KEY-123456" not in caplog.text
@@ -154,18 +118,16 @@ def test_errors_and_rate_limits_give_no_finds_and_are_tried_again_later(make, fa
     assert len(session.gets) > gets  # an error is not cached
 
 
-def test_a_source_exists_only_with_its_credentials_in_the_fixed_order():
+def test_the_museum_source_exists_only_with_its_credentials():
     assert configured_sources({}) == []
-    assert [s.name for s in configured_sources({"EUROPEANA_API_KEY": "e"})] == ["europeana"]
-    every = configured_sources({"EUROPEANA_API_KEY": "e", "SMITHSONIAN_API_KEY": "s"})
-    assert [s.name for s in every] == ["smithsonian", "europeana"]
+    assert configured_sources({"EUROPEANA_API_KEY": "e"}) == []  # a key left in an old configuration: unused
+    assert [s.name for s in configured_sources({"SMITHSONIAN_API_KEY": "s"})] == ["smithsonian"]
 
 
 def test_the_new_credentials_are_redacted_from_logs(monkeypatch):
     from app.services.redaction import redact
-    for name in ("SMITHSONIAN_API_KEY", "EUROPEANA_API_KEY"):
-        monkeypatch.setenv(name, f"{name}-value-0123456789")
-        assert f"{name}-value-0123456789" not in redact(f"failed with {name}-value-0123456789")
+    monkeypatch.setenv("SMITHSONIAN_API_KEY", "SMITHSONIAN-value-0123456789")
+    assert "SMITHSONIAN-value-0123456789" not in redact("failed with SMITHSONIAN-value-0123456789")
 
 
 # --- The cascade (fake sources, the demo catalog) ---------------------------------------------------------------
@@ -182,8 +144,7 @@ def find(source, title, side="", **facts):
     picture = Picture(file=title, image=f"https://{source}.example/{title.replace(' ', '_')}_{side}.jpg",
                       page=f"https://{source}.example/record/{title.replace(' ', '_')}", author="Museum",
                       licence="CC0", side=side, source=source)
-    fact = OpenSourceFact(source={"smithsonian": "Smithsonian", "europeana": "Europeana"}[source],
-                          url=picture.page, title=title, **facts) if facts else None
+    fact = OpenSourceFact(source="Smithsonian", url=picture.page, title=title, **facts) if facts else None
     return OpenFind(picture=picture, facts=fact)
 
 
@@ -195,40 +156,30 @@ ALL_FACTS = {"years": "2010", "material": "cotton paper", "dimensions": "151 x 7
 
 
 def cascade_chat(chat):
-    """Commons has the 20 dollars; Smithsonian has the 50 (every fact) and the 20 (years only); Europeana has all
-    three."""
+    """Commons has the 20 dollars; Smithsonian has the 50 (every fact), the 20 (years only) and the 10."""
     chat.pictures.files = DEMO_FILES
     smithsonian = FakeSource("smithsonian", [
         find("smithsonian", "Demo Republic 50 dollars 2010", **ALL_FACTS),
-        find("smithsonian", "Demo Republic 20 dollars 2003", years="2003")])
-    europeana = FakeSource("europeana", [
-        find("europeana", "Demo Republic 50 dollars 2010", years="2009", material="polymer?", notes="Europeana's"),
-        find("europeana", "Demo Republic 20 dollars 2003", years="2004", material="paper", dimensions="145 mm"),
-        find("europeana", "Demo Republic 10 dollars 2001", years="2001")])
-    chat.graph_deps.open_sources = [smithsonian, europeana]
+        find("smithsonian", "Demo Republic 20 dollars 2003", years="2003"),
+        find("smithsonian", "Demo Republic 10 dollars 2001", years="2001")])
+    chat.graph_deps.open_sources = [smithsonian]
     describe(chat)
-    return smithsonian, europeana
+    return smithsonian
 
 
-def test_both_museums_are_always_asked_and_pictures_keep_their_priority(chat):
-    smithsonian, europeana = cascade_chat(chat)
+def test_the_museum_is_always_asked_and_commons_pictures_keep_their_priority(chat):
+    smithsonian = cascade_chat(chat)
     by_id = results(chat)
-    # Commons supplied the 20's pictures and Smithsonian every fact of the 50: both museums were asked all the same.
-    assert smithsonian.queries and europeana.queries
+    assert smithsonian.queries  # asked although Commons supplied the 20's pictures
     assert {p.source for p in by_id["N#D2"].pictures} == {""}  # Commons' pictures are never replaced
-    assert {p.source for p in by_id["N#D3"].pictures} == {"smithsonian"}  # then the first source that fits
-    assert {p.source for p in by_id["N#D1"].pictures} == {"europeana"}
-    for numista_id in ("N#D2", "N#D3"):  # a link to each museum's record, also where nothing was missing
+    assert {p.source for p in by_id["N#D3"].pictures} == {"smithsonian"}  # then the museum's, where they fit
+    assert {p.source for p in by_id["N#D1"].pictures} == {"smithsonian"}
+    for numista_id in ("N#D1", "N#D2", "N#D3"):  # a link to the museum's record, also where Commons had pictures
         assert [(f.source, f.url.split("/")[2]) for f in by_id[numista_id].open_sources] == [
-            ("Smithsonian", "smithsonian.example"), ("Europeana", "europeana.example")]
-    fifty = by_id["N#D3"].open_sources
-    assert fifty[0].model_dump(include=set(ALL_FACTS)) == ALL_FACTS  # Smithsonian's facts stay
-    assert fifty[1].missing() == set(ALL_FACTS)  # Europeana: only its link, nothing was missing
-    twenty = by_id["N#D2"].open_sources
-    assert twenty[0].years == "2003" and (twenty[1].years, twenty[1].material, twenty[1].dimensions) == (
-        "", "paper", "145 mm")  # Europeana fills only what Smithsonian lacked, never its years
-    report = chat.state()["picture_search"]["sources"]
-    assert report["smithsonian"]["linked"] == 2 and report["europeana"]["linked"] == 3
+            ("Smithsonian", "smithsonian.example")]
+    assert by_id["N#D3"].open_sources[0].model_dump(include=set(ALL_FACTS)) == ALL_FACTS  # every fact kept
+    assert by_id["N#D2"].open_sources[0].years == "2003"
+    assert chat.state()["picture_search"]["sources"]["smithsonian"]["linked"] == 3
 
 
 def test_the_numista_and_museum_links_are_shown_together(chat, client):
@@ -236,7 +187,7 @@ def test_the_numista_and_museum_links_are_shown_together(chat, client):
     items = {i["numista_id"]: i for i in chat.service.view(chat.id)["messages"][-1]["picker"]["items"]}
     twenty = items["N#D2"]
     # The demo catalog has no web links: its source line is "Numista · N#D2" (a link with the real catalog).
-    assert twenty["numista_id"] == "N#D2" and [m["source"] for m in twenty["museum"]] == ["Smithsonian", "Europeana"]
+    assert twenty["numista_id"] == "N#D2" and [m["source"] for m in twenty["museum"]] == ["Smithsonian"]
     from langchain_core.messages import AIMessage
 
     from app.agent import render
@@ -277,12 +228,15 @@ def test_the_fallback_searches_stay_within_the_turn_budget(chat):
 
     chat.pictures.files = []
     describe(chat)  # no fallback source yet
-    sources = [FakeSource("smithsonian", []), FakeSource("europeana", [])]
-    chat.graph_deps.open_sources = sources
+    source = FakeSource("smithsonian", [])
+    chat.graph_deps.open_sources = [source]
     with budget.opened(budget.TurnBudget(budget.BudgetLimits(open_source_queries=1), user_id="user-1")):
+        attach_pictures(chat.graph_deps, chat.state(), chat.id, frozenset({"find_pictures"}))
+    assert len(source.queries) == 1  # two queries wanted, one allowed
+    with budget.opened(budget.TurnBudget(budget.BudgetLimits(open_source_queries=0), user_id="user-1")):
         update = attach_pictures(chat.graph_deps, chat.state(), chat.id, frozenset({"find_pictures"}))
-    assert [len(s.queries) for s in sources] == [1, 0]
-    assert update["picture_search"]["sources"]["europeana"] == {"skipped": "budget"}
+    assert len(source.queries) == 1 and update["picture_search"]["sources"]["smithsonian"] == {"skipped": "budget"}
+    assert budget.BudgetLimits().open_source_queries == 2  # the museum's two searches, as before
 
 
 # --- Saved with the result: Found keeps the museum records; Numista's data stays transient -------------------------
@@ -347,24 +301,30 @@ def test_the_picture_search_reports_each_source_and_the_developer_log_exports_it
     chat.pictures.files = []
     smithsonian = FakeSource("smithsonian", [find("smithsonian", "Demo Republic 20 dollars 2003", years="2003")])
     smithsonian.status = lambda query: {"hits": 7, "records": 1}
-    chat.graph_deps.open_sources = [smithsonian, FailingSource("europeana", [])]
+    chat.graph_deps.open_sources = [smithsonian]
     describe(chat)
     report = chat.state()["picture_search"]
-    assert report["active"] == ["smithsonian", "europeana"]
+    assert report["active"] == ["smithsonian"]
     asked = len(smithsonian.queries)
     assert report["sources"]["smithsonian"] == {"queries": asked, "hits": 7 * asked, "records": 1, "matched": 1,
                                                 "pictures_for": 1, "linked": 1, "rejected": 0}
-    assert set(report["sources"]["europeana"]["errors"]) == {"Timeout"}
     text = devlog.to_json(chat.service.developer_log(chat.id))
     exported = json.loads(text)
     steps = [s for t in exported["turns"] for s in t["steps"]]
     pictures = next(s["changes"]["picture_search"] for s in steps if "picture_search" in s.get("changes", {}))
-    assert pictures["active"] == report["active"] and pictures["sources"]["europeana"]["errors"]
+    assert pictures["active"] == report["active"] and pictures["sources"]["smithsonian"]["records"] == 1
     refs = next(s["changes"]["results"] for s in reversed(steps) if "results" in s.get("changes", {}))
     two = next(r for r in refs if r["numista_id"] == "N#D2")
     assert two["pictures"] == ["smithsonian (unverified)"]
     assert two["open_sources"] == [{"source": "Smithsonian", "url": "https://smithsonian.example/record/"
                                     "Demo_Republic_20_dollars_2003", "facts": ["years"]}]
+
+
+def test_a_failing_source_is_reported_by_the_error_kind(chat):
+    chat.pictures.files = []
+    chat.graph_deps.open_sources = [FailingSource("smithsonian", [])]
+    describe(chat)
+    assert set(chat.state()["picture_search"]["sources"]["smithsonian"]["errors"]) == {"Timeout"}
 
 
 def test_without_queries_each_active_source_says_why_it_was_not_asked(chat):
@@ -382,3 +342,27 @@ def test_a_picture_saved_before_openverse_was_removed_still_loads():
     old = Picture.model_validate({"file": "t", "image": "https://x.example/1.jpg", "page": "https://x.example/1",
                                   "source": "openverse"})
     assert old.source_name == "Openverse"  # rows saved during live testing keep loading with their credit
+
+
+def test_europeana_records_saved_before_its_removal_still_load_with_their_credit_and_links(chat, client):
+    """Rows saved while Europeana was a source (until 20 Dec 2026): pictures and museum records still load and are
+    shown with their source, licence and link; nothing is dropped."""
+    chat.pictures.files = []
+    describe(chat)
+    ref = results(chat)["N#D2"]
+    legacy = ref.model_copy(update={
+        "pictures": [Picture(file="Demo Republic 20 dollars 2003", image="https://api.europeana.eu/thumbnail/v2/x.jpg",
+                             page="https://www.europeana.eu/item/2048/demo_20", author="Demo Museum",
+                             licence="CC BY-SA 4.0", source="europeana")],
+        "open_sources": [OpenSourceFact(source="Europeana", url="https://www.europeana.eu/item/2048/demo_20",
+                                        years="2003")]})
+    stored = json.loads(legacy.model_dump_json())  # as the database and the checkpoints keep it
+    assert ResultRef.model_validate(stored) == legacy
+    assert legacy.pictures[0].source_name == "Europeana"
+    chat.service.mark_mine("user-1", chat.id, legacy.number)
+    chat.store.set_pictures(chat.id, {legacy.id: legacy.pictures}, {legacy.id: legacy.open_sources})  # an older row
+    [entry] = chat.service.found("user-1")
+    assert [p.source for p in entry.items[0].pictures] == ["europeana"]
+    assert [f.source for f in entry.items[0].open_sources] == ["Europeana"]
+    page = client.get("/found").get_data(as_text=True)
+    assert "Europeana" in page and "https://www.europeana.eu/item/2048/demo_20" in page and "CC BY-SA 4.0" in page

@@ -310,7 +310,7 @@ commons_pictures = _commons  # for the lazy enrichment (app/agent/service.py)
 
 
 def museum_links(ref: ResultRef) -> dict:
-    """The item's pages in the museum collections (Smithsonian, Europeana), shown next to its Numista link."""
+    """The item's pages in the museum collections (Smithsonian; Europeana in older records), shown next to its Numista link."""
     links = [{"source": f.source, "url": f.url} for f in ref.open_sources if f.url]
     return {"museum": links} if links else {}
 

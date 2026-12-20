@@ -284,7 +284,7 @@
     });
   }
 
-  // The item's pages in museum collections (Smithsonian, Europeana), after its Numista link.
+  // The item's pages in museum collections (Smithsonian; Europeana in older records), after its Numista link.
   function museumLinks(list) {
     if (!list || !list.length) return "";
     const links = list.map((m) =>
