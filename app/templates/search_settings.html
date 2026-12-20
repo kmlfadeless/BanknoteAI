@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Search settings · {{ app_name }}{% endblock %}
+{% block title %}Settings · {{ app_name }}{% endblock %}
 {% block content %}
-<h1>Search settings</h1>
-<p class="updated">Changes apply from your next message.</p>
+<h1>Settings</h1>
+<p class="updated">A change of AI model applies from your next message.</p>
 
 <section class="settings-card">
     <h2>AI model</h2>
@@ -28,6 +28,16 @@
 </section>
 {% endif %}
 <section class="settings-card">
+    <h2><label for="timezone">Timezone</label></h2>
+    <p><small>The times on the website and in the app are shown in this timezone.</small></p>
+    <select id="timezone" data-timezone>
+        {% for zone in timezones %}{% set region = zone.split('/')[0] if '/' in zone else '' %}
+        {% if loop.changed(region) %}{% if not loop.first %}</optgroup>{% endif %}<optgroup label="{{ region or 'Universal' }}">{% endif %}
+        <option value="{{ zone }}" {% if zone == timezone %}selected{% endif %}>{{ zone.replace('_', ' ') }}</option>
+        {% endfor %}</optgroup>
+    </select>
+</section>
+<section class="settings-card">
     <h2>Your account</h2>
     <p><small><strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved
     photos, your usage records and your settings. You stay signed in and can start again.<br>
@@ -50,6 +60,6 @@
 <p id="settings-status" class="source" role="status"></p>
 <p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
 <script src="{{ url_for('static', filename='settings.js') }}" data-model-url="{{ url_for('chat.save_model_choice') }}"
-        data-photos-url="{{ url_for('chat.save_photo_setting') }}"
+        data-photos-url="{{ url_for('chat.save_photo_setting') }}" data-timezone-url="{{ url_for('chat.save_timezone') }}"
         data-clear-url="{{ url_for('chat.clear_account') }}" data-remove-url="{{ url_for('chat.remove_account') }}"></script>
 {% endblock %}

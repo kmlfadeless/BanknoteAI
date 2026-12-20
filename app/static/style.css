@@ -53,14 +53,17 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
          font-family: var(--serif); font-size: 1.35rem; font-weight: 600; letter-spacing: .02em; }
 .brand:hover { color: #fff; }
 .brand img { width: 2.1rem; height: 2.1rem; flex: none; }
+.icon { width: 1.15em; height: 1.15em; flex: none; fill: currentColor; }
 .site-nav { display: flex; gap: .25rem; margin-left: 1.25rem; }
-.site-nav a { color: #eadfbf; text-decoration: none; padding: .3rem .75rem; border-radius: 999px; font-size: .95rem; }
+.site-nav a { display: inline-flex; align-items: center; gap: .4rem; color: #eadfbf; text-decoration: none;
+              padding: .3rem .75rem; border-radius: 999px; font-size: .95rem; white-space: nowrap; }
 .site-nav a:hover, .site-nav a[aria-current=page] { background: rgba(255, 255, 255, .12); color: #fff; }
 .header-left { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
 .user { display: flex; align-items: center; gap: .6rem; font-size: .88rem; color: #e4dabd; margin: 0; }
 .user img { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--gold-light); }
 .user button { font: inherit; background: none; border: 1px solid rgba(231, 214, 166, .5); color: #f3ecd8;
-               border-radius: 999px; padding: .2rem .75rem; cursor: pointer; }
+               border-radius: 999px; padding: .2rem .75rem; cursor: pointer; display: inline-flex;
+               align-items: center; gap: .35rem; }
 .user button:hover { background: rgba(255, 255, 255, .1); }
 
 /* --- Footer ----------------------------------------------------------------------------------------------------- */
@@ -348,6 +351,29 @@ html { scroll-padding-top: calc(var(--header-h) + 3.5rem); }
 .setting small { color: var(--muted); }
 .setting.is-off strong { color: var(--muted); }
 .setting-note { color: #9a5b13 !important; }
+.settings-card select { font: inherit; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 6px;
+                        background: #fff; color: var(--ink); max-width: 100%; }
 
 .usage-line { display: block; margin-top: .35rem; color: var(--muted); font-size: .75rem; }
 details.settings-card summary { cursor: pointer; }
+
+/* --- Small screens: the menu is a bar of icons at the bottom (as in the app); the header keeps the name and the
+   account. The chat's text box stays above the bar. --- */
+:root { --menu-h: 0px; }
+@media (max-width: 52rem) {
+    body.signed-in { --menu-h: calc(3.6rem + env(safe-area-inset-bottom)); padding-bottom: var(--menu-h); }
+    .site-header .page { flex-wrap: nowrap; padding-top: .55rem; padding-bottom: .55rem; }
+    .site-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; gap: 0;
+                display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: var(--menu-h);
+                padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+                background: var(--green); border-top: 2px solid var(--gold);
+                box-shadow: 0 -2px 8px rgba(0, 0, 0, .18); }
+    .site-nav a { flex-direction: column; justify-content: center; gap: .1rem; border-radius: 0; padding: .3rem .1rem;
+                  font-size: .7rem; line-height: 1.1; }
+    .site-nav a .icon { width: 1.5rem; height: 1.5rem; }
+    .site-nav a[aria-current=page] { background: rgba(255, 255, 255, .16); box-shadow: inset 0 3px 0 var(--gold-light); }
+    .user-email, .user button span { display: none; }
+    .user button { padding: .35rem; }
+    .user button .icon { width: 1.25rem; height: 1.25rem; }
+    .composer { bottom: var(--menu-h); }
+}

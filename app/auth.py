@@ -88,6 +88,7 @@ def callback():
     info = token["userinfo"]
     pending = session.get("app_challenge")
     session.clear()
+    session.permanent = True  # PERMANENT_SESSION_LIFETIME (config.py)
     session["user"] = {
         "id": info["sub"],
         "email": info.get("email"),

@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 
 from dotenv import load_dotenv
 
@@ -18,6 +19,9 @@ class Config:
     SESSION_COOKIE_SECURE = not DEBUG
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
+    # Signed in for 30 days after the last visit (renewed on every request). Without an expiry date the cookie
+    # lasted only as long as the browser's session, which phones end whenever they close the browser in the background.
+    PERMANENT_SESSION_LIFETIME = timedelta(days=30)
 
     # Google sign-in
     GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
@@ -58,7 +62,7 @@ class Config:
     APP_NAME = "BanknoteAI"
     OPERATOR_NAME = "Kostiantyn Lozhkin"
     CONTACT_EMAIL = "kostiantyn@lozhkin.dev"
-    LEGAL_UPDATED = "19 December 2026"
+    LEGAL_UPDATED = "20 December 2026"
     PUBLIC_URL = "https://banknote.lozhkin.dev"
 
     # Wikimedia Commons pictures (no key): its API etiquette asks for a User-Agent with the app's name and a
