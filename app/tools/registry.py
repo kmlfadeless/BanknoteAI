@@ -67,6 +67,29 @@ def tool_context(config: RunnableConfig) -> ToolContext:
     return context
 
 
+def listed_numbers(arguments: object, limit: int = 12) -> list[int]:
+    """The result list numbers a tool call names (`number`, `numbers`, `ranking[].number`), for the chat-scope check
+    and the logs: whole numbers only, also when written as digits; anything malformed is left out, never echoed."""
+    if not isinstance(arguments, dict):
+        return []
+    values: list = []
+    for key in ("number", "numbers"):
+        value = arguments.get(key)
+        values += value if isinstance(value, list) else [value]
+    ranking = arguments.get("ranking")
+    if isinstance(ranking, list):
+        values += [entry.get("number") for entry in ranking if isinstance(entry, dict)]
+    numbers = [int(v) if isinstance(v, str) else v for v in values
+               if (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())]
+    return numbers[:limit]
+
+
+def known_tool(name: object, names) -> str:
+    """A tool name for the logs: one of `names` (the registry's), or a neutral placeholder (never the model's own
+    text)."""
+    return name if isinstance(name, str) and name in names else "unknown_tool"
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """A registered tool: the LangChain tool itself (None: a capability flag) and what the server decides about it."""
@@ -110,6 +133,9 @@ class ToolRegistry:
 
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
+
+    def names(self) -> frozenset[str]:
+        return frozenset(self._specs)
 
     def specs(self) -> list[ToolSpec]:
         return list(self._specs.values())

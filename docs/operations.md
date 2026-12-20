@@ -32,7 +32,9 @@ A request is reserved **before** it is sent. When the quota cannot be checked, n
 **Without a catalog** (a deployment where the catalog tools are not available): no catalog request is made;
 country, period and our reference notes still answer.
 
-**More searches:** one search per turn; **One more search** is the customer's explicit choice for the next one.
+**More searches:** one automatic search per turn (plus at most two cached metadata lists and the details of one
+confidently matched item); **One more search** is the customer's explicit choice for the next one. **More details**
+and **Show printing figures** are one request each, on their own buttons.
 
 ## Numista data (terms)
 

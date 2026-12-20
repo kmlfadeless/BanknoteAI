@@ -382,7 +382,7 @@ Numista's terms decide where its data may go. The design keeps two kinds of data
 | | Our own data | Numista data |
 |---|---|---|
 | What | the customer's words and criteria, our LLM's identification, list numbers, N# and links built from it | titles, years, mintages, catalogue numbers, side descriptions, pictures |
-| Where | graph state, PostgreSQL, LangSmith traces, the LLM | **only** the chat's short-term memory (`app/agent/memory.py`): this process, dropped after 1 hour without activity |
+| Where | graph state, PostgreSQL, LangSmith traces; the LLM gets all but the N# and links (D27) | **only** the chat's short-term memory (`app/agent/memory.py`): this process, dropped after 1 hour without activity; the ranking model alone gets a result's title, years and Pick/KM number (D27) |
 | Shown | always | only while the chat is active, with **Source: Numista · N#...** on every result and card |
 
 How that is enforced:
@@ -395,8 +395,11 @@ How that is enforced:
   only kept while the chat is active".
 - **Results:** every result shown is saved (`search_results`, see below) with the N#, its link, our score, and
   the title, years and description written by our LLM; never Numista data.
-- **LLM:** never gets Numista data.
-  - The question agent sees only our identification. For exact figures it points to the card and the Numista link.
+- **LLM:** never gets Numista data, except a result's title, years and Pick/KM number in the ranking brief (D27).
+  No model gets an N# or a record link: the conversation goes to the models through `render.for_model` (list
+  numbers and our own names).
+  - The question agent sees only our identification and whether an item has a catalog record. For exact figures it
+    points to the card and the Numista link.
   - The comparison is local code.
 - **Tools:** no tool returns Numista data, because tool calls are traced and tool results go to the LLM.
 - **Caching:** the Numista client keeps no item cache. Only the issuer and object type lists stay in memory, for
@@ -442,7 +445,8 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
 - `find_pictures` runs **after** the Numista lookup and the names, only for a list that is shown (not before a
   "more details, please" question).
 - Queries come from OUR data only: the items' names from our LLM ("karbovanets 1995", "Ukraine banknote 1995"), the
-  overview's currency names, or the customer's words. At most 3 queries, one at a time (Commons answers parallel
+  overview's currency names, or the customer's words. At most 3 queries, one at a time, and only what is left of the
+  message's 6 picture queries after the ranking step's own searches (Commons answers parallel
   searches "too busy" sooner), cached for a day. A search reads 200 file names and asks the pictures of up to 50
   that name the face value.
 - Matching by file name is local: the item's face value, years within the item's years, the currency (any form of
@@ -625,7 +629,7 @@ the question is about, and a kept question.
 |---|---|
 | buttons, text in another script, fixed replies | none |
 | any other message | 1 (analyzer) |
-| search | +1 (identification), +1 to 4 (search step, only when there are several ways to search), +1 (notes list) only if a shown item has no name; Numista: at most 1 search request per turn, details and figures on their own buttons |
+| search | +1 (identification), +1 to 4 (search step, only when there are several ways to search), +1 (notes list) only if a shown item has no name, +1 to 4 (ranking step, two or more catalog results); Numista per turn: 1 automatic search, up to 2 metadata lists (issuers, object types; cached) and the details of one confidently matched item; More details and printing figures on their own buttons (1 request each) |
 | **More details** | none (the record is re-ranked by local code) |
 | clarifying question / "what else do you remember?" | +1 |
 | an identification or overview answer cut off at the output limit (2,000 tokens) | +1 shorter retry, never more |

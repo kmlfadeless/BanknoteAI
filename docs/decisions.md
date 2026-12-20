@@ -7,8 +7,9 @@ and one catalog lookup per turn.
 *Why:* catalog quota and data terms must hold whatever the model does.
 
 **D2. One automatic catalog search per turn.**
-More searches happen only by an explicit choice (**One more search**). Details and figures run on their own
-buttons and are reused.
+More searches happen only by an explicit choice (**One more search**). Besides that search, a turn may read up to
+two metadata lists (issuers, object types; cached) and preload the details of one confidently matched item. Details
+and figures otherwise run on their own buttons (one request each) and are reused.
 *Why:* the Numista quota is small (2000 a month). A double click or a retry must not spend it.
 
 **D3. Evidence, not the model's order, ranks results.**
@@ -162,9 +163,15 @@ customer (`LLM_USER_DAILY_LIMIT`, default 150) protects the OpenRouter key.
 
 **D27. The model ranks the shown results with tools; the server checks its reasons.**
 After the search, `app/agent/ranking_agent.py` gives the model photo similarity, fit to the description and its own
-free-picture searches as tools, and it orders the results. It sees each result's name, years and catalogue number
-and our scores, never the catalog's text or pictures. The server keeps every result in the list and keeps a reason
-only if a tool's result supports it.
+free-picture searches as tools, and it orders the results. The server keeps every result in the list, keeps a reason
+only if a tool's result supports it, and keeps a result of the photo's design before one of another design.
+*Catalog data and external models (the site owner's rule, 20 Dec 2026):* from a catalog record, only the item's
+name, its years and its standard catalogue number (Pick for banknotes, Krause-Mishler for coins) may go to an
+external model, and only where useful: today, the ranking brief and its picture searches. Not the Numista N#, not a
+record link, not descriptions, catalog pictures, printing or mintage figures or any other field. Models refer to
+results by their list numbers; the conversation they see is our replies without N# and links
+(`render.for_model`). Our own hypotheses, scores, comparisons, list numbers and the customer's words are ours and may
+be sent. The N# and links stay where they are needed: catalog lookups, the database, cards, Found, the source line
+and the web and Android API.
 *Why:* the local ranking could not tell apart notes of one value (10 hryven of 1918 and of 2004) and never used the
-customer's photo; the site owner allowed scores and names, years and catalogue numbers to go to the model (20 Dec
-2026).
+customer's photo; the N# tells a model nothing it needs.

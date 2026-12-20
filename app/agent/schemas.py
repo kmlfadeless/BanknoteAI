@@ -3,10 +3,11 @@
 Two kinds of data, kept apart because of Numista's terms of use (docs/agent-graph.md, "Numista data"):
 
 * Our own data, which may be saved (graph state, database, traces) and sent to the LLM provider: what the customer
-  said (`SearchCriteria`), the LLM's own identification (`Identification`), and references to catalog items by their
-  Numista ID (`ResultRef`, `FoundItem`).
+  said (`SearchCriteria`), the LLM's own identification (`Identification`), and references to catalog items
+  (`ResultRef`, `FoundItem`), saved with their Numista ID and link; the ID and link are never sent to a model (D27).
 * Numista data (`ItemSummary`, `ItemDetails`): only in the short-term memory of an active chat
-  (app/agent/memory.py), shown to the customer with "Source: Numista · N#...", never saved, never sent to the LLM.
+  (app/agent/memory.py), shown to the customer with "Source: Numista · N#...", never saved; of it, only a result's
+  title, years and Pick/KM number go to the ranking model (D27).
 """
 
 from __future__ import annotations

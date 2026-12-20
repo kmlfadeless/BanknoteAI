@@ -10,7 +10,7 @@ Status: **Done**, **Partly** (done in part, or done and later changed), **Not do
 | Section | Done | Partly | Not done |
 |---|---|---|---|
 | Task requirements (5) | 5 | 0 | 0 |
-| Easy (5) | 2 | 0 | 3 |
+| Easy (5) | 3 | 0 | 2 |
 | Medium (8) | 6 | 1 | 1 |
 | Hard (5) | 3 | 0 | 2 |
 
@@ -23,7 +23,7 @@ Bonus points ask for at least 2 medium and 1 hard task: 6 medium and 3 hard are 
 | 1 | **Agent purpose**: a clear purpose, why it is useful, target users | Done | [README.md](../README.md): it identifies a banknote or coin from a description or photos, for people who inherited or found notes and coins, beginner collectors, and anyone checking an item before looking at marketplaces. |
 | 2 | **Core functionality**: main features, primary tasks, user interactions | Done | Search by description or catalog number; search by photo (one or two photos); a results list with how sure each match is; **This is mine** → **Found**; **More details**, **Check in catalog**, **One more search**; questions about the results. Graph: `app/agent/graph.py`. |
 | 3 | **User interface**: user-friendly, intuitive | Done | Flask templates and plain JavaScript (`app/templates/`, `app/static/`): a chat with buttons for every decision, Found, My photos, Settings, Help, legal pages; an Android app on the same `/api/` routes. **Comment:** the course suggests Streamlit or Next.js; Flask was chosen for a production site with Google sign-in, sessions and PostgreSQL. |
-| 4 | **Technical implementation**: tools and libraries, error handling, real-world usage | Done | LangGraph, LangChain (`@tool`, `create_agent`, middleware), OpenRouter, PostgreSQL, Flask ([decisions.md](decisions.md)). **Error handling:** catalog pauses on 429/5xx and timeouts; the request counter fails closed; tool errors and refusals go back to the model; a failed ranking keeps the local order; actions on an older list are refused. **Real-world use:** Docker, CI/CD, a non-root read-only container, per-action limits, monthly and daily catalog allowances, a daily limit of AI calls per customer. 684 offline tests (398 unit, 286 integration). |
+| 4 | **Technical implementation**: tools and libraries, error handling, real-world usage | Done | LangGraph, LangChain (`@tool`, `create_agent`, middleware), OpenRouter, PostgreSQL, Flask ([decisions.md](decisions.md)). **Error handling:** catalog pauses on 429/5xx and timeouts; the request counter fails closed; tool errors and refusals go back to the model; a failed ranking keeps the local order; actions on an older list are refused. **Real-world use:** Docker, CI/CD, a non-root read-only container, per-action limits, monthly and daily catalog allowances, a daily limit of AI calls per customer. 688 offline tests (401 unit, 287 integration). |
 | 5 | **Documentation**: how to use, examples, technical decisions | Done | [README.md](../README.md) (purpose, use, a demonstration, architecture, one function call end to end, memory, retrieval, errors, limitations), the in-app Help page, [examples.md](examples.md), [decisions.md](decisions.md), [agent-graph.md](agent-graph.md), [tools.md](tools.md), [images.md](images.md), [operations.md](operations.md). |
 
 ## Optional tasks
@@ -32,7 +32,7 @@ Bonus points ask for at least 2 medium and 1 hard task: 6 medium and 3 hard are 
 
 | # | Task | Status | Where / comment |
 |---|---|---|---|
-| 1 | Ask an LLM to critique the solution (usability, security, prompt engineering) | Not done | The project was built and reviewed with an AI assistant, but no critique report is in the repository. |
+| 1 | Ask an LLM to critique the solution (usability, security, prompt engineering) | Done | Independent reviews by ChatGPT and Gemini during development; what they led to is under [LLM critique](#llm-critique-easy-1). |
 | 2 | Give the agent a personality (formal, friendly, concise) | Not done | The tone is fixed in the prompts (short and friendly, English only); the customer cannot choose a style. |
 | 3 | Choose from a list of LLMs | Done | Settings → AI model: Gemini Flash (default) or Claude Haiku, both through OpenRouter (`app/services/models.py`, `LLM_MODEL_CHOICES`). |
 | 4 | Main model settings (temperature, max tokens) as sliders or fields | Not done | **A deliberate choice:** the settings page keeps only what a customer understands. Temperature, output tokens and reasoning effort are fixed in code (`app/agent/llm.py`). |
@@ -61,6 +61,26 @@ Bonus points ask for at least 2 medium and 1 hard task: 6 medium and 3 hard are 
 | 4 | An agent that learns from user feedback | Not done | Depends on Medium 5 (ratings). |
 | 5 | External data sources to enrich knowledge | Done | Numista (search, details, printing figures), Wikimedia Commons pictures, Smithsonian Open Access and Europeana museum records; each metered with its own limits. |
 
+## LLM critique (Easy 1)
+
+The project was reviewed independently by ChatGPT and by Gemini during development. Examples from the ChatGPT
+review, and what became of them:
+
+| Side | Finding | Status |
+|---|---|---|
+| Usability | Photo results: a result not compared with the photo could move in the order | Fixed: only compared results move, within their own places |
+| Usability | Result cards should look the same in the web page and the app | Partly: the page and the app get the same card data from the server (`render.result_items`, `render.card_view`); the app's layout is in its own repository |
+| Usability | Possible stale replies when switching chats quickly in the Android app | Open (Android repository) |
+| Security, privacy | OAuth codes in the query string end up in the nginx access log | Open: needs the change in [nginx-logging.md](nginx-logging.md) (infrastructure) |
+| Security, privacy | Malformed tool arguments could reach tracing metadata | Fixed: only whole list numbers and known tool names are recorded |
+| Security, privacy | Internal catalog identifiers sent to models without need | Fixed: no N# or record link reaches a model (D27) |
+| Prompt engineering | Keep model instructions apart from customer-facing replies | Done: `prompts.py` vs `replies.py` |
+| Prompt engineering | Limit the tool schemas and context a model sees | Done: per-step tool sets in the registry; short briefs instead of records |
+| Prompt engineering | Send no unneeded catalog fields | Done: the ranking model alone gets name, years and Pick/KM (D27) |
+| Prompt engineering | Validate the model's ranking against local evidence | Done: every result kept, reasons need a tool's support, the photo guard |
+
+Gemini's review is not recorded here item by item. Not every recommendation of either review was implemented.
+
 ## Evaluation criteria: where to look
 
 | Criterion | Evidence |
@@ -82,3 +102,4 @@ Bonus points ask for at least 2 medium and 1 hard task: 6 medium and 3 hard are 
 - The nginx access log of the server still needs the change in [nginx-logging.md](nginx-logging.md) (infrastructure
   repository).
 - Medium 6 is only partly done: no UI to switch tools.
+- From the reviews: stale replies on fast chat switching in the Android app are not handled yet.

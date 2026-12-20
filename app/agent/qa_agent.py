@@ -1,6 +1,6 @@
 """Agent that answers questions about the item(s) found in a chat (results and selected phases).
 
-The model gets a short index of the listed items (number, N#, our title) and retrieves what it needs through tools:
+The model gets a short index of the listed items (list number, catalog record yes/no, our title) and retrieves what it needs through tools:
 `get_identification` (our hypothesis for one item), `compare_identifications`, the reference notes and currency
 finder (app/knowledge) and plugins such as the calendar converter: the `@tool`s of `QA_TOOLS` (app/tools/builtin.py)
 that are on in this deployment. LangChain's `create_agent` runs them; the middleware passes every call through the

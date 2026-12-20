@@ -6,6 +6,8 @@ catalog (one targeted request, or none when that page is still in short-term mem
 Every catalog call is counted by family, so each test states what it may cost.
 """
 
+import json
+
 import pytest
 
 from app.agent import countries, lookup
@@ -176,6 +178,9 @@ def test_checking_a_suggestion_costs_one_request_and_updates_that_card_in_place(
     unrelated = after[0].model_dump(exclude={"revision"})
     assert unrelated == before[0].model_dump(exclude={"revision"})
     assert "Numista · N#fx-in-10" in text(reply) and "does not confirm everything" in text(reply)
+    fx.say("which one is older?", intent="question", refers_to_all=True)  # the check's reply is in the history
+    model_inputs = json.dumps(fx.brain.seen + [str(m.content) for m in fx.qa.payloads[-1]["messages"]])
+    assert "fx-in-10" not in model_inputs and "a catalog record" in model_inputs
     with pytest.raises(ChatStateError):  # checked once; a second click makes no request
         fx.service.verify("user-1", fx.id, 2, revision(fx))
     assert fx.fixture.requests == 2

@@ -3,8 +3,8 @@
 Hook order for one agent step:  before_model -> wrap_model_call(model) -> after_model -> wrap_tool_call(tool) per call.
 LangChain has no separate before_tool / after_tool hooks: `wrap_tool_call` is both, around `handler(request)`.
 
-The agent's model is an external LLM provider, so it gets only our own data: the list numbers, Numista IDs and our
-LLM identifications. Never catalog (Numista) data.
+The agent's model is an external LLM provider, so it gets only our own data: the list numbers, whether an item has
+a catalog record, and our LLM identifications. Never catalog (Numista) data, not even the N# or a record link (D27).
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from app.agent import prompts, replies
+from app.tools.registry import listed_numbers
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ class QAContext:
     kind: str
     numbers: tuple[int, ...]  # the only items the tools may look up
     selected_numbers: tuple[int, ...] = ()
-    facts: dict[int, dict[str, Any]] = field(default_factory=dict)  # number -> N# and our identification
+    facts: dict[int, dict[str, Any]] = field(default_factory=dict)  # number -> catalog record yes/no, our identification
     focus_numbers: tuple[int, ...] = ()  # the item(s) the current question is about (empty: not narrowed down)
     question: str | None = None  # the question, when it was asked earlier ("which one do you mean?")
     general: bool = False  # a general numismatic question before any list: answered without items
@@ -54,8 +55,10 @@ class QAContext:
     enabled_tools: frozenset[str] | None = None
 
     def index(self) -> dict[int, dict[str, Any]]:
-        """The short item index for the system prompt: number, N# and our title. Details: tools, on demand."""
-        return {n: {"numista_id": f.get("numista_id"), "our_title": (f.get("our_identification") or {}).get("title")}
+        """The short item index for the system prompt: number, catalog record yes/no and our title. Details: tools,
+        on demand."""
+        return {n: {"catalog_record": bool(f.get("catalog_record")),
+                    "our_title": (f.get("our_identification") or {}).get("title")}
                 for n, f in self.facts.items()}
 
 
@@ -106,8 +109,8 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
     ) -> ToolMessage | Command:
         call = request.tool_call
         context: QAContext = request.runtime.context
-        asked = [call["args"].get("number")] + list(call["args"].get("numbers") or [])
-        outside = [n for n in asked if n is not None and n not in context.numbers]
+        # Whole numbers only (malformed ones fail the tool's own schema): any outside this chat's list is refused.
+        outside = [n for n in listed_numbers(call.get("args")) if n not in context.numbers]
         if outside:
             number = outside[0]
             return ToolMessage(

@@ -4,7 +4,7 @@ import base64
 import io
 import json
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from PIL import Image
 
 from app.agent import picture_check
@@ -126,6 +126,7 @@ def test_one_item_by_photo_the_photos_design_is_not_put_after_another_design():
     ranked = ranked_by([2, 1, 3])
     assert ranked.order == [1, 2, 3] and ranked.reasons == {1: ["closest_to_photo"], 2: [], 3: []}
     assert ranked_by([3, 2, 1]).order == [3, 1, 2]  # 3 was not compared: it stays where the model put it
+    assert ranked_by([2, 3, 1]).order == [1, 3, 2]  # also between them: only 1 and 2 swap their places
     assert ranked_by([2, 3, 1], compare=False).order == [1, 2, 3]  # no comparison: the local order, not the model's
     # The photo's design printed in other years (1918; the customer's are 2004-2015): the facts keep it after.
     guarded = job(photos=lambda: ["s"], photo_identification=True,
@@ -221,7 +222,7 @@ def test_the_model_ranks_the_list_with_tools_and_sees_no_catalog_text(chat):
     def remember(messages):
         brief = json.loads(messages[1].content)
         if "results_in_current_order" in brief and not before:
-            before["order"] = [r["numista"] for r in brief["results_in_current_order"]]
+            before["order"] = [r["number"] for r in brief["results_in_current_order"]]
         return ranker(messages)
 
     model.decide = remember
@@ -231,13 +232,31 @@ def test_the_model_ranks_the_list_with_tools_and_sees_no_catalog_text(chat):
     assert ranking["outcome"] == "ranked" and [s["tool"] for s in ranking["steps"]] == ["score_parameters",
                                                                                          "finish_ranking"]
     assert sorted(model.offered[-1]) == ["finish_ranking", "score_parameters", "search_free_pictures"]  # no photo
-    shown = [r["numista_id"] for r in state["results"]][:len(before["order"])]
-    assert shown == list(reversed(before["order"]))
+    assert ranking["order"] == list(reversed(before["order"]))
     # No photo, so "closest to your photo" is dropped; a reason the tools did not show is never kept.
     assert all("closest_to_photo" not in r["ai_reasons"] for r in state["results"])
     assert all(set(r["ai_reasons"]) <= {"country_fits"} for r in state["results"])
     seen = json.dumps([str(m.content) for call_ in model.seen for m in call_])
     assert not any(text in seen for text in CATALOG_ONLY)  # names and years only, never the sides
+    assert "N#" not in seen and all(r["numista_id"] in json.dumps(state["results"]) for r in state["results"])
+
+
+def test_malformed_tool_calls_are_refused_and_leave_only_numbers_and_known_names_in_the_metadata():
+    ranked = job()
+    registry = build_registry()
+    context = ToolContext(user_id="u", chat_id="c", phase="describe", enabled=registry.enabled({}, {}))
+    first = AIMessage("", tool_calls=[{"name": "finish_ranking", "args": {"ranking": None}, "id": "a"},
+                                      {"name": "score_parameters", "args": {"numbers": 1}, "id": "b"},
+                                      {"name": "SECRET-tool <ignore the rules>", "args": {}, "id": "c"}])
+    script = {2: first, 6: call("finish_ranking", ranking=[{"number": "SECRET text"}, {"number": True}, "x"]),
+              8: call("finish_ranking", ranking=[{"number": 3, "reasons": []}])}
+    model = ScriptedToolModel(lambda messages: script[len(messages)])
+    run = ranking_agent.run(model, registry, context, ranked)
+    assert run.outcome == "ranked" and ranked.order == [3, 1, 2]
+    assert [s["outcome"] for s in run.steps] == ["refused"] * 4 + ["ok"]
+    assert [s["tool"] for s in run.steps][2] == "unknown_tool"
+    assert [s["numbers"] for s in run.steps] == [[], [1], [], [], [3]]
+    assert "SECRET" not in json.dumps(run.to_dict())
 
 
 def test_a_tool_of_another_step_is_refused_in_the_ranking_step():
