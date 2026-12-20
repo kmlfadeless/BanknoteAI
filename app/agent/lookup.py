@@ -17,6 +17,7 @@ independent evidence (app/services/evaluation.py).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -26,6 +27,7 @@ from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
 from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
+from app.domain.denomination import face_value
 
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
@@ -55,10 +57,11 @@ class Plan:
     year_to: int | None = None
     number: str | None = None
     members: list[int] = field(default_factory=list)  # hypothesis indexes it covers
+    value: str | None = None  # the face value its hypotheses share ("10"): the country's page is narrowed to it
 
     def key(self) -> tuple:
         return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
-                self.year_to, self.number)
+                self.year_to, self.number, self.value)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -102,7 +105,8 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
         indexes = [index for index, _ in members]
         year_from, year_to = _years(criteria, [candidates[i] for i in indexes])
         plans.append(Plan(BY_COUNTRY, "hypothesis", codes=list(members[0][1]), country=candidates[indexes[0]].country,
-                          year_from=year_from, year_to=year_to, members=indexes))
+                          year_from=year_from, year_to=year_to, members=indexes,
+                          value=_named_value(criteria, [candidates[i] for i in indexes])))
 
     # 3. Our model's numbers: hypotheses, one request each, only as explicit further options.
     for index, codes in open_candidates:
@@ -134,8 +138,35 @@ def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind
     if plan.method == BY_NUMBER:
         found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
         return _linked(found, BY_NUMBER, indexes, members, comparator, criteria)
-    page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace)
+    page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace, value=plan.value)
     return _linked(page, BY_COUNTRY, indexes, members, comparator, criteria)
+
+
+def _named_value(criteria: SearchCriteria, candidates: list[Identification]) -> str | None:
+    """The face value to narrow a country's page to: only one the customer (or the photo) named and all these
+    hypotheses share. A thematic search ("any note with elephants") names none, so it keeps the whole page."""
+    value = shared_face_value(candidates)
+    return value if value is not None and face_value(criteria.denomination) == float(value) else None
+
+
+def shared_face_value(candidates: list[Identification]) -> str | None:
+    """The face value all these hypotheses share, as it is written ("10" of "10 hryven"), to narrow a country's page:
+    one page holds at most 50 of a country's items (Ukraine has 113 banknotes), and without the value the right
+    one can be on a page never asked for. Only a whole number written as such: not "10 Millionen" (the catalog
+    writes the word), not "1/2", not "1,000"."""
+    found = set()
+    for candidate in candidates:
+        text = candidate.denomination or ""
+        value = face_value(text)
+        if value is None or value < 1 or value != int(value):
+            return None
+        written = str(int(value))
+        if not re.match(rf"\s*{written}\s*(?:$|[^\W\d_])", text):  # "10" or "10 hryven": the number, then the unit
+            return None
+        if re.search(r"\d\s*(?:million|millionen|milliarde|billion|thousand|tausend|lakh|crore)", text.lower()):
+            return None
+        found.add(written)
+    return found.pop() if len(found) == 1 else None
 
 
 def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members: list[Identification],

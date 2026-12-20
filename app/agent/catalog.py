@@ -18,6 +18,7 @@ from app.agent import countries
 from app.integrations.numista_transport import CatalogUnavailable
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
+from app.domain.denomination import face_value
 
 
 # The catalog cannot be reached or refused the request (quota, budget, key, network): one error type for the
@@ -34,8 +35,9 @@ class Catalog(Protocol):
         """The item with this Pick (banknote) or KM (coin) number in this country: one request."""
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
-               year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
-        """The items of one country in a period: one request. Nothing without a known country (too broad)."""
+               year_to: int | None, trace: list[dict], value: str | None = None) -> list[ItemDetails]:
+        """The items of one country in a period: one request. Nothing without a known country (too broad).
+        value ("10"): only the items of that face value."""
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int,
                trace: list[dict]) -> list[ItemDetails]:
@@ -157,12 +159,14 @@ class DemoCatalog:
         return [_summary(i).model_copy(update={"requested_number": wanted}) for i in found]
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
-               year_to: int | None, trace: list[dict]) -> list[ItemDetails]:
+               year_to: int | None, trace: list[dict], value: str | None = None) -> list[ItemDetails]:
         if not (codes or country_name):
             return []
         found = [i for i in self._of(kind, codes, country_name)
-                 if years_overlap(i.years, year_from, year_to) in (True, None)]
-        trace.append({"catalog": "demo", "country": country_name, "years": [year_from, year_to], "hits": len(found)})
+                 if years_overlap(i.years, year_from, year_to) in (True, None)
+                 and (value is None or face_value(i.denomination) == float(value))]
+        trace.append({"catalog": "demo", "country": country_name, "years": [year_from, year_to], "hits": len(found),
+                      **({"value": value} if value else {})})
         return found
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,

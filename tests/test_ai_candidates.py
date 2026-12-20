@@ -301,6 +301,26 @@ def test_the_customers_historical_issuer_is_looked_up_with_the_models_successor(
     assert by_country.codes[0] == "soviet_union" and "ru" in by_country.codes
 
 
+def test_a_country_page_is_narrowed_to_the_face_value_the_hypotheses_share():
+    def ukraine(denomination):
+        return Identification(title=f"{denomination}, Ukraine", country="Ukraine", denomination=denomination,
+                              currency="hryvnia", description="Read from the photo.")
+    resolve = lambda text, a, b: countries.find_places(text).countries  # noqa: E731
+    criteria = SearchCriteria(countries=["ua"], denomination="10 hryven")
+    [by_country] = [p for p in lookup.plan_searches("banknote", [ukraine("10 hryven")], criteria, resolve, [])
+                    if p.method == lookup.BY_COUNTRY]
+    assert by_country.value == "10"
+    for named in (None, "20 hryven"):  # no face value named (a thematic search), or another one: the whole page
+        [plain] = [p for p in lookup.plan_searches("banknote", [ukraine("10 hryven")],
+                                                   SearchCriteria(countries=["ua"], denomination=named), resolve, [])
+                   if p.method == lookup.BY_COUNTRY]
+        assert plain.value is None
+    for unclear in ("10 Millionen Mark", "1/2", "1,000", "½", "0.5", "hryven", "", "10 thousand"):
+        assert lookup.shared_face_value([ukraine(unclear)]) is None, unclear
+    assert lookup.shared_face_value([ukraine("5"), ukraine("5 hryven")]) == "5"
+    assert lookup.shared_face_value([ukraine("5 hryven"), ukraine("10 hryven")]) is None  # one page for both
+
+
 # --- Ranking keeps categories, materials and preferences ------------------------------------------------------------
 def _item(title, **extra):
     return ItemDetails(id="fx-x", kind="banknote", title=title, country="India", years="2005", denomination="10",
