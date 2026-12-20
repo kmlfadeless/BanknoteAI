@@ -16,7 +16,7 @@ buttons and are reused.
 an outcome (strong, tentative, ambiguous, weak, empty), and separate statuses for verification and theme. Country
 and years alone are never strong while the defining visual feature is unverified.
 *Why:* the order is explainable and testable. A number the customer typed is not evidence; the record must carry
-it.
+it. Since D27, evidence decides which results are shown; the model's ranking step then orders them.
 
 **D4. Our own reference data for RAG, in JSON.**
 Countries, aliases and issuer notes are validated JSON with sources, retrieved by hybrid local search.
@@ -156,3 +156,12 @@ Wikimedia Commons User-Agent is built from the app's name and contact, and the s
 (`FLASK_SECRET_KEY`): without it the app does not start in production. A daily limit of AI model calls per
 customer (`LLM_USER_DAILY_LIMIT`, default 150) protects the OpenRouter key.
 *Why:* every setting is a way to misconfigure production; a missing key must stop a deploy, not weaken it.
+
+**D27. The model ranks the shown results with tools; the server checks its reasons.**
+After the search, `app/tools/ranking_agent.py` gives the model photo similarity, fit to the description and its own
+free-picture searches as tools, and it orders the results. It sees each result's name, years and catalogue number
+and our scores, never the catalog's text or pictures. The server keeps every result in the list and keeps a reason
+only if a tool's result supports it.
+*Why:* the local ranking could not tell apart notes of one value (10 hryven of 1918 and of 2004) and never used the
+customer's photo; the site owner allowed scores and names, years and catalogue numbers to go to the model (20 Dec
+2026).

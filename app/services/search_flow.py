@@ -25,7 +25,7 @@ from app.domain.denomination import face_value, same_unit, unit_of
 from app.domain.ranking import Code, shows
 from app.knowledge import themes as theme_data
 from app.services import budget, dialogue, evaluation, presentation
-from app.tools import search_agent
+from app.tools import ranking_agent, search_agent
 from app.tools.registry import ToolContext, ToolRefused
 from app.tools.search_agent import SearchJob
 
@@ -526,6 +526,58 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
     return {"results": [r.model_dump() for r in refs], "results_saved": False,
             "overview": False, "search_outcome": outcome, "result_revision": revision,
             "considered": considered, "presentation": selection.to_dict() | {"ai_suggestions": len(suggestions)}}
+
+
+# --- The ranking step: our model orders the shown results with tools ------------------------------------------------
+def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str]) -> dict:
+    """app/tools/ranking_agent.py. The model only orders the shown catalog results (nobody is dropped; AI suggestions
+    stay after them) and gives checked reasons; pictures its searches found go on the cards. Without a tool-calling
+    model, for a currency overview or with fewer than two catalog results: nothing (the local order stays)."""
+    if deps.search_model is None or state.get("overview"):
+        return {}
+    refs = [ResultRef(**r) for r in state.get("results", [])]
+    shown = refs[:MAX_RESULTS_SHOWN]
+    items = {}
+    for ref in shown:
+        item = deps.memory.get(chat_id, ref.catalog_key) if not ref.ai_only else None
+        if item is not None:
+            items[ref.number] = item
+    if len(items) < 2:
+        return {"ranking": {"skipped": "fewer than two catalog results"}}
+    from app.agent import picture_check
+    from app.agent.schemas import Picture
+
+    photos = deps.customer_photos(chat_id) if deps.customer_photos is not None else []
+    tools = getattr(deps, "tools", {}) or {}
+    pictures_on = "find_pictures" in enabled and "find_pictures" in tools
+    job = ranking_agent.RankJob(
+        kind=state["item_kind"], chat_id=chat_id, refs=[r for r in shown if r.number in items], items=items,
+        criteria=SearchCriteria(**state.get("criteria", {})), readings=list(state.get("photo_readings") or []),
+        candidates=[Identification(**i) for i in state.get("identifications", [])],
+        photos=(lambda: picture_check.photo_signatures(photos))
+        if photos and deps.picture_similarity is not None else None,
+        picture_score=deps.picture_similarity,
+        find_pictures=(lambda queries: [Picture(**p) for p in tools["find_pictures"].invoke({"queries": queries})])
+        if pictures_on else None,
+        pictures_check=deps.pictures_check, photo_check=deps.photo_check)
+    context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
+                          revision=state.get("result_revision", 0))
+    run = ranking_agent.run(deps.search_model, deps.registry, context, job)
+    by_number = {ref.number: ref for ref in shown}
+    for number, found in job.found_pictures.items():
+        by_number[number].pictures = found
+    report = run.to_dict() | {"tool_calls": context.calls,
+                              "photo_scores": {n: s.get("score") for n, s in job.photo_scores.items()},
+                              "pictures_found": {n: len(p) for n, p in job.found_pictures.items()}}
+    if job.order is not None:
+        for number, reasons in job.reasons.items():
+            by_number[number].ai_reasons = reasons
+        ordered = [by_number[n] for n in job.order] + [r for r in shown if r.number not in items]
+        refs = ordered + refs[len(shown):]
+        report |= {"order": list(job.order), "reasons": {n: r for n, r in job.reasons.items() if r}}
+        for number, ref in enumerate(refs, 1):
+            ref.number = number
+    return {"results": [r.model_dump() for r in refs], "ranking": report}
 
 
 # --- AI suggestions: our hypotheses as results ----------------------------------------------------------------------

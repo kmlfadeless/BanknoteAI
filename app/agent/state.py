@@ -52,6 +52,7 @@ class SearchState(TypedDict, total=False):
     search_failed: bool  # the catalog could not be reached in this turn
     picture_search: dict  # the Commons queries of the last list, files found, picture checks (developer log)
     naming: dict  # how the shown items got our own names (developer log)
+    ranking: dict  # the ranking step: tools used, the order and reasons (developer log; no catalog data)
     overview_plan: dict | None  # a currency overview: our LLM's CurrencyOverview, country codes and years
     search_plans: list[dict]  # lookup.Plan: every single-request lookup planned for the current criteria (ours)
     plans_done: list[int]  # plans executed for these criteria; the others are offered as "one more search"

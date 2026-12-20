@@ -57,7 +57,7 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
     for ref in shown:
         kept, verdict, gone = _match(deps, chat_id, ref, found)
         rejected += gone
-        if kept is not None:
+        if kept is not None and (kept or not ref.pictures):  # the ranking step's pictures stay if nothing fits
             ref.pictures = kept
         if verdict:
             checked[ref.numista_id] = verdict

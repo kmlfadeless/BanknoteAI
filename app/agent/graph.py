@@ -93,6 +93,10 @@ class Dependencies:
     # The fallback open-licence sources after Commons, in priority order (app/integrations/open_sources.py): only
     # those whose credentials are set. Switched on and off with `find_pictures`.
     open_sources: list = field(default_factory=list)
+    # The ranking step (app/tools/ranking_agent.py, runs with `search_model`): the customer's photos of the chat (in
+    # memory, base64 JPEG) and our photo-vs-catalog-picture similarity ((photo signatures, catalog links) -> score).
+    customer_photos: Callable[[str], list[str]] | None = None
+    picture_similarity: Callable[[list, list[str]], dict] | None = None
 
 
 def plans_left(state: dict) -> bool:
@@ -549,6 +553,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return {"results": [r.model_dump() for r in refs],
                 "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}}
 
+    def rank_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """Our model orders the shown catalog results with tools (photo similarity, fit to the description, its own
+        free-picture searches): app/tools/ranking_agent.py. Skipped for a currency overview, without a tool-calling
+        model, or with fewer than two catalog results."""
+        return search_flow.rank_with_agent(deps, state, runtime.context.user_id, runtime.context.chat_id,
+                                           tools_on(runtime))
+
     def find_pictures(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """After the Numista lookup (when pictures are not loaded lazily by the page): Commons pictures."""
         return attach_pictures(deps, state, runtime.context.chat_id, tools_on(runtime))
@@ -955,7 +966,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     steps = (set_item_kind, set_era, set_method, read_photos, set_period, analyze_input, defect_notice, merge_criteria,
              note_details,
              reject_results,
-             identify_item, search_catalog, search_more, compare_results, name_items, find_pictures, name_currency,
+             identify_item, search_catalog, search_more, compare_results, name_items, rank_results, find_pictures,
+             name_currency,
              browse_currency)
     for node in (*steps, *replies):
         graph.add_node(node.__name__, node)
@@ -990,8 +1002,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                 ["ask_clarification", "name_items", "report_unconfirmed", "report_no_results",
                                  "report_without_catalog"])
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
+    graph.add_edge("name_items", "rank_results")  # then our model's ranking with tools
     graph.add_conditional_edges(
-        "name_items", lambda state: route_after_pictures(state) if deps.lazy_pictures else "find_pictures",
+        "rank_results", lambda state: route_after_pictures(state) if deps.lazy_pictures else "find_pictures",
         ["find_pictures", "present_overview", "present_results"])
     graph.add_conditional_edges("find_pictures", route_after_pictures,
                                 ["present_overview", "present_results"])

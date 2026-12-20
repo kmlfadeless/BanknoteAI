@@ -41,10 +41,10 @@ STATE_FIELDS = (
     "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
-    "photo_readings", "photo_hypotheses",
+    "photo_readings", "photo_hypotheses", "ranking",
 )
 REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verification", "theme_status",
-              "shared_hypothesis", "identification", "revision", "pictures", "open_sources")
+              "shared_hypothesis", "identification", "revision", "pictures", "open_sources", "ai_reasons")
 RESULT_FIELDS = ("search_no", "number", "numista_id", "url", "kind", "title", "years", "visible", "chosen",
                  "created_at")
 DROPPED_KEYS = {"score", "side_mismatch", "matched_sides"}  # transient catalog-derived values: misleading here
@@ -66,6 +66,8 @@ NESTED: dict[str, dict] = {
                                         "rejected", "errors", "cached"))
                    for name in ("smithsonian", "europeana")}},
     "naming": dict.fromkeys(("unnamed", "named", "asked_llm", "llm_notes")),
+    "ranking": dict.fromkeys(("outcome", "model_calls", "tools_offered", "steps", "order", "reasons", "photo_scores",
+                              "pictures_found", "skipped")) | {"tool_calls": frozenset({"tool", "outcome", "ms"})},
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
 }

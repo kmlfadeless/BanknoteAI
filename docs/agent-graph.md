@@ -58,7 +58,7 @@ flowchart TD
     search & more --> compare[compare_results<br/><i>local ranking + presentation policy:<br/>presented / considered</i>]
     compare -->|nothing linked| unconfirmed[report_unconfirmed]
     compare -->|identification, too many| clarify
-    compare --> names[name_items] --> pics[find_pictures<br/><i>unless lazy</i>]
+    compare --> names[name_items] --> rank[rank_results<br/><i>model + tools: photo similarity,<br/>fit, free pictures</i>] --> pics[find_pictures<br/><i>unless lazy</i>]
     pics --> list[present_results<br/><i>statuses; grouped hypothesis;<br/>thematic: nothing auto-saved</i>]
     pics --> overview[present_overview<br/><i>honest page coverage</i>]
 
@@ -582,7 +582,9 @@ ID (N#)**. A serial number identifies one single note, not the type.
 All tools are in a typed registry with per-user switches and plugins; see [tools.md](tools.md). The graph calls
 local tools directly (`find_country`, the reference index). When a turn has several ways to search, a
 tool-calling search step (`app/tools/search_agent.py`) lets the model choose its tools, with at most one catalog
-lookup per turn. Catalog records never reach a model.
+lookup per turn. Catalog records never reach a model; after the search, the ranking step
+(`app/tools/ranking_agent.py`) orders the shown results with tools, seeing only each result's name, years and
+catalogue number plus our own scores.
 
 ## Question-answering agent and its middleware
 
@@ -664,7 +666,8 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 - Buttons and local code wherever the answer is fixed or can be looked up; the LLM only where language has to be
   understood or written.
 - Numista data stays in short-term memory, with attribution, and never goes to the LLM provider, the database or
-  logs.
+  logs. The one exception: the ranking step's model gets each shown result's name, years and catalogue number,
+  and our own scores about it (untraced).
 - All results shown are kept (our own data only); the Found list shows the visible ones.
 - No local LLM: the production server has no GPU. Comparison and country detection stay plain code.
 - PostgreSQL, not a vector database: everything stored is structured and per customer and chat.

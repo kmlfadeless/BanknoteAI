@@ -67,7 +67,15 @@ def status_label(ref: ResultRef) -> str:
              "unverified": "theme not verified", "not_found": "theme not mentioned in the catalog description"}
     if ref.theme_status in theme:
         parts.append(theme[ref.theme_status])
-    return " · ".join(parts + _claims(ref))
+    return " · ".join(parts + _claims(ref) + _ranked(ref))
+
+
+def _ranked(ref: ResultRef) -> list[str]:
+    """The ranking step's reasons (codes the server checked against the tools' results)."""
+    from app.tools.ranking_agent import REASONS
+
+    said = [REASONS[code] for code in ref.ai_reasons if code in REASONS]
+    return [f"AI ranking: {', '.join(said)}"] if said else []
 
 
 def _claims(ref: ResultRef) -> list[str]:

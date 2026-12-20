@@ -40,8 +40,12 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `analyze_photo` | model | never | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
 | `find_pictures` | external | graph only | Wikimedia Commons pictures |
 | `convert_calendar_year` | local | yes | plugin |
+| `compare_with_photo` | external | yes (ranking) | our local comparison of the customer's photo with each result's catalog picture: a similarity 0..1 |
+| `score_parameters` | local | yes (ranking) | how each result fits the description and the photo: country, face value, currency, years, design words, colours |
+| `search_free_pictures` | external | yes (ranking) | the model's own Wikimedia Commons searches for one result; fitting files are checked and shown |
+| `finish_ranking` | none | always on (ranking) | the order of all results with reason codes, checked by the server |
 
-The tool groups are `SEARCH_AGENT_TOOLS` and `QA_TOOLS`. The tools are no longer switched on or off by customers:
+The tool groups are `SEARCH_AGENT_TOOLS`, `RANKING_AGENT_TOOLS` and `QA_TOOLS`. The tools are no longer switched on or off by customers:
 the Search settings page now has only the AI model and "Save my photos". The registry still supports per-user
 switches and a local-only mode (no catalog requests), but the app ignores switches saved earlier
 (`ToolSettings(customer_switches=False)`), so the deployment's defaults apply to everyone.
@@ -80,6 +84,32 @@ Example sequences:
    - `search_catalog(option=1)`
 4. A second catalog call in the same turn is refused (`budget_search`). The model gets that observation and
    stops.
+
+## Tool-calling ranking step (`app/tools/ranking_agent.py`)
+
+After the catalog search, when at least two catalog results are shown, the search model orders them with tools
+(graph node `rank_results`, after `name_items`). It gets the customer's description and photo readings, and per
+result only its list number, name, years and catalogue number (the site owner's decision, 20 Dec 2026). The tools
+return our own labels and numbers, never the catalog's text or pictures:
+
+- `compare_with_photo`: the customer's photo (in memory, at most 1 hour) against each result's catalog picture
+  (downloaded into memory and dropped), with the signatures of `app/agent/picture_check.py`: a similarity 0..1 and
+  the strict check's verdict. Offered only in a search by photo.
+- `score_parameters`: country, face value, currency, years, design words and colours found, our catalog check score.
+- `search_free_pictures`: up to 3 Commons searches the model writes for one result; files that fit the result by
+  name are checked against the catalog picture, or else the customer's photo, and go on its card with their licence.
+- `finish_ranking`: the order of all results, each with reason codes.
+
+The server decides what counts: every shown result keeps its place in the list (the model only orders them; AI
+suggestions stay after the catalog results), and a reason is kept only when a tool's result supports it ("closest
+to your photo" needs photo scores). The card shows the reasons ("AI ranking: closest to your photo, years fit").
+At most 4 rounds; model calls, tool calls, picture searches and downloads count against the turn's budget; a
+failure keeps the earlier order. The model calls run with LangSmith tracing off (the results' names and years are in
+them); the developer log gets the tools used, their outcomes, the photo scores and the order.
+
+Example: a photo of a 10 hryven note with Ivan Mazepa. `compare_with_photo([])` scores the 2004–2015 notes highest;
+`score_parameters([])` says the 1918 notes are outside the reading's years; `search_free_pictures(1, ["10 hryvnia
+2004"])` finds a Commons file; `finish_ranking` puts the closest note first.
 
 The question agent (`app/agent/qa_agent.py`, LangChain `create_agent`) gets `QA_TOOLS` built per invoke from the
 registry, with middleware (`app/agent/middleware.py`): chat-scoped item numbers, error handling, call limits.
