@@ -7,7 +7,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
 
 from app.agent import devlog
 from app.auth import current_user
-from app.services import failures
+from app.services import failures, timezones
 from app.agent.service import ChatStateError
 from app.domain.images import MAX_BYTES, MAX_IMAGES
 
@@ -294,13 +294,14 @@ def found():
 @bp.route("/settings/search")
 @login_required
 def search_settings():
-    """Search settings: the AI model and "Save my photos". Changes apply from the next message."""
+    """Settings: the AI model, "Save my photos", the timezone and the account."""
     service = _service()
     if service is None:
         return render_template("chat_unavailable.html"), 503
     user_id = current_user()["id"]
     return render_template("search_settings.html", models=service.model_view(user_id),
-                           store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id))
+                           store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id),
+                           timezone=service.timezone_of(user_id), timezones=timezones.names())
 
 
 def _confirmed(word: str) -> bool:
@@ -345,6 +346,27 @@ def save_photo_setting():
         return jsonify(error="The assistant is not configured."), 503
     on = (request.get_json(silent=True) or {}).get("store") if request.is_json else None
     return _run(lambda: service.set_store_photos(current_user()["id"], on))
+
+
+@bp.app_template_filter("local_time")
+def local_time(value):
+    """A stored (UTC) time in the signed-in customer's timezone: "19 Dec 2026, 19:05 CET"."""
+    service, user = _service(), current_user()
+    return timezones.show(value, service.timezone_of(user["id"]) if service and user else None)
+
+
+@bp.route("/api/settings/timezone", methods=["POST"])
+@login_required
+def save_timezone():
+    """{"timezone": "Europe/Berlin"}: the zone of the times shown on the website and in the app."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    zone = (request.get_json(silent=True) or {}).get("timezone") if request.is_json else None
+    try:
+        return jsonify(service.set_timezone(current_user()["id"], zone))
+    except ChatStateError as error:
+        return jsonify(error=str(error)), 400
 
 
 @bp.app_context_processor
@@ -477,13 +499,15 @@ def api_photos():
 @bp.route("/api/settings")
 @login_required
 def api_settings():
-    """The search settings: the AI model choices, "Save my photos", and whether photos are offered at all."""
+    """The settings: the AI model choices, "Save my photos", whether photos are offered at all, and the timezone (an
+    IANA name; the app converts the times itself)."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     user_id = current_user()["id"]
     return jsonify(models=service.model_view(user_id), store_photos=service.stores_photos(user_id),
-                   photos=service.photos_available(user_id), has_photos=service.has_photos(user_id))
+                   photos=service.photos_available(user_id), has_photos=service.has_photos(user_id),
+                   timezone=service.timezone_of(user_id))
 
 
 @bp.route("/help")

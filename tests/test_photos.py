@@ -219,7 +219,7 @@ def test_the_vision_reads_stay_within_the_turn_budget():
     assert BudgetLimits().photo_reads == 2 and BudgetLimits().for_details().photo_reads == 0
 
 
-# --- "Save my photos" (Search settings; off by default) ------------------------------------------------------------
+# --- "Save my photos" (Settings; off by default) ------------------------------------------------------------
 def test_photos_are_not_kept_unless_the_customer_switched_saving_on(chat):
     upload_step(chat, red=FRONT)
     reply = chat.service.submit_photos("user-1", chat.id, [photo("red")])

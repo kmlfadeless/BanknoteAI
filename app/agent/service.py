@@ -37,7 +37,7 @@ from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.agent.tools import make_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer, analyzer_for
-from app.services import app_tokens, budget, models, photos as photo_store, search_flow, usage
+from app.services import app_tokens, budget, models, photos as photo_store, search_flow, timezones, usage
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
@@ -82,7 +82,7 @@ class ChatService:
         self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
         self.models: models.ModelPool | None = None  # allowed models and role defaults
         self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
-        self.preferences = models.Preferences()  # the customer's model choice and "Save my photos"
+        self.preferences = models.Preferences()  # the model choice, "Save my photos" and the timezone
         self.photos = photo_store.InMemoryPhotoStore()  # the customer's photos, only with "Save my photos" on
         self.usage = usage.UsageStore()  # usage per chat
         self.prices = usage.PriceTable("unset", {})
@@ -290,6 +290,17 @@ class ChatService:
         self.preferences.set(user_id, photo_store.PREFERENCE, "1" if on else "0")
         return {"store_photos": on}
 
+    def timezone_of(self, user_id: str | None) -> str:
+        """The customer's timezone for the times shown (Europe/Berlin unless they chose another)."""
+        chosen = self.preferences.get(user_id, timezones.PREFERENCE) if user_id else None
+        return chosen if timezones.valid(chosen) else timezones.DEFAULT
+
+    def set_timezone(self, user_id: str, zone: object) -> dict:
+        if not timezones.valid(zone):
+            raise ChatStateError("Choose a timezone from the list.")
+        self.preferences.set(user_id, timezones.PREFERENCE, zone)
+        return {"timezone": zone}
+
     def photo(self, user_id: str, chat_id: str, photo_id: str) -> bytes | None:
         """A saved photo, for its owner only, in the chat where it was sent."""
         return self.photos.get(user_id, chat_id, photo_id) if self.owns(user_id, chat_id) else None
@@ -366,7 +377,7 @@ class ChatService:
     def more_search(self, user_id: str, chat_id: str, revision: object = None) -> dict:
         """"One more search": exactly one more catalog request, with the next plan kept from the last search."""
         if not self._catalog_allowed(user_id):
-            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+            raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
         state = self._state(chat_id)
         self._check_revision(state, revision)
         if not plans_left(state):
@@ -379,7 +390,7 @@ class ChatService:
         """"Check in catalog" under an AI suggestion: ONE targeted catalog lookup for that suggestion (never for the
         others), within the ordinary one-search budget; the suggestion's card is updated in place."""
         if not self._catalog_allowed(user_id):
-            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+            raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
         number = _number(number)
         state = self._state(chat_id)
         self._check_revision(state, revision)
@@ -435,7 +446,7 @@ class ChatService:
         Shown and kept with the item in the short-term memory (a second click costs nothing); never saved, never
         sent to the LLM. No graph run: the dialogue does not change."""
         if not self._catalog_allowed(user_id):
-            raise ChatStateError("Catalog lookups are switched off in your Search settings (local-only mode).")
+            raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
         state = self._state(chat_id)
         self._check_revision(state, revision)
         ref = self._listed(state, _number(number))
