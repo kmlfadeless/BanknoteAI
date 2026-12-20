@@ -1,0 +1,68 @@
+{
+ "chat_title": "20 Demo Dollars 2003, Demo Republic",
+ "found_count": 1,
+ "kind": "banknote",
+ "messages": [
+  {
+   "picker": {
+    "footer": "I could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
+    "intro": "I found one banknote that matches. Open **More details** to read more:",
+    "items": [
+     {
+      "ai": false,
+      "checkable": false,
+      "country": "Demo Republic",
+      "ids": "P-D2",
+      "images": [],
+      "note": "",
+      "number": 1,
+      "numista_id": "N#D2",
+      "source": "Source: Numista · N#D2",
+      "status": "matches what you described · catalog confirms: face value, years, a described feature",
+      "title": "20 Demo Dollars (Demo Republic)",
+      "url": null,
+      "years": "2003"
+     }
+    ],
+    "mine_buttons": true,
+    "mine_label": "This is mine",
+    "more_search": true,
+    "revision": 1
+   },
+   "role": "assistant",
+   "text": "I found one banknote that matches. Open **More details** to read more:\n1. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n\nI could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
+  }
+ ],
+ "mine": [],
+ "more_search": true,
+ "phase": "results",
+ "photo_offered": false,
+ "usage": {
+  "chat": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_usd": 0.0,
+   "currency": "USD",
+   "messages": 5,
+   "model_calls": 0,
+   "picture_queries": 2,
+   "tokens_in": 0,
+   "tokens_out": 0
+  },
+  "message": {
+   "catalog_requests": 0,
+   "cost_complete": true,
+   "cost_source": "unknown",
+   "cost_usd": null,
+   "currency": "USD",
+   "model_calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0
+  }
+ },
+ "user_photos": [
+  "/api/chat/chat-1/photos/photo-1",
+  "/api/chat/chat-1/photos/photo-2"
+ ],
+ "user_text": "Photo 1 (front): 20 dollars, Demo Republic, 2003. Shows: eagle. Text: TWENTY.\nPhoto 2 (back): 20, Demo Republic. Shows: parliament building."
+}
