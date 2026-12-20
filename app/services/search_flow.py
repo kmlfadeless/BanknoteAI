@@ -11,6 +11,7 @@ A model's decision to ask or to stop is never overridden by a search.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 
@@ -722,6 +723,8 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
     plan = plans[0]
     key = _key(plan, criteria)
     page = cached_page(deps, state, chat_id, key)  # [] (an empty page) is reused like any other
+    if page is None and plan.value:  # the search's page of this country and years, not narrowed to one face value
+        page = cached_page(deps, state, chat_id, _key(dataclasses.replace(plan, value=None), criteria))
     reused = page is not None
     items = page or []
     log = {"plan": plan.to_dict(), "reused": reused, "queries": trace}
