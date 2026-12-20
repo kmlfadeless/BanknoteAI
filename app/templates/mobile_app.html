@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Mobile app · {{ app_name }}{% endblock %}
+{% block content %}
+<section class="hero">
+    <img class="emblem" src="{{ url_for('static', filename='img/emblem.svg') }}" alt="">
+    <h1>{{ app_name }} for Android</h1>
+    <p>Everything this website does, in an app: chats, Found, My photos and your settings. And one thing more: take
+       the photo of a banknote or a coin with the camera, right in the chat.</p>
+    <div class="actions">
+        <a class="button" id="apk-download" href="/download/banknoteai.apk" download>Download the app (APK)</a>
+    </div>
+    <p class="apk-status" id="apk-status" aria-live="polite">Android 10 or newer, 64-bit phones.</p>
+    {# The QR code: on a computer, scan it with the phone's camera to download there. Shown on wide screens only. #}
+    <figure class="apk-qr" id="apk-qr">
+        <img src="{{ url_for('static', filename='img/apk-qr.svg') }}" width="164" height="164"
+             alt="QR code with the download link of the app">
+        <figcaption>On a computer? Scan this with your phone's camera to download the app there.</figcaption>
+    </figure>
+</section>
+
+<section class="steps" aria-label="Installing the app">
+    <div class="step"><strong>1. Download</strong><span>Open this page on your phone and tap <em>Download the
+        app</em>, or on a computer scan the QR code above with your phone. The app is not in Google Play: it comes
+        only from this page.</span></div>
+    <div class="step"><strong>2. Install</strong><span>Open the downloaded file. The first time, Android asks to
+        allow your browser to install apps (<em>Install unknown apps</em>): allow it, then tap <em>Install</em>.
+        Google Play Protect may ask you to confirm an app it does not know yet.</span></div>
+    <div class="step"><strong>3. Sign in</strong><span>Tap <em>Sign in with Google</em>: your browser opens the
+        usual Google sign-in of this website, then brings you back to the app. Your chats and Found are the same
+        as here.</span></div>
+</section>
+
+<details class="settings-card">
+    <summary><strong>Photos in the app</strong></summary>
+    <p>In the photo step of a chat, choose <strong>Take a photo</strong> to use your camera, or <strong>Choose
+    photos</strong> for one or two pictures from your gallery. A photo taken in the app is read once and removed
+    from your gallery at once. Before it is sent, the app turns it upright, makes it smaller and removes its
+    hidden details, such as the place where it was taken. Photos are then handled as on this website: read by our
+    AI provider for the search and not stored, unless you switch on <strong>Save my photos</strong>.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>What the app may do on your phone</strong></summary>
+    <p>The app asks only for internet access. It needs no camera or storage permission: your phone's own camera
+    app takes the photos. On the phone it keeps only your sign-in, never your chats or pictures. Signing out in the
+    app, or <strong>Remove my account</strong>, ends its sign-in on our side too. See the
+    <a href="{{ url_for('main.privacy') }}">Privacy Policy</a>.</p>
+</details>
+
+<details class="settings-card">
+    <summary><strong>Updates and checking the file</strong></summary>
+    <p>The app does not update itself. When a new version is out, download it here again and install it over the
+    old one: your sign-in stays. Every version is signed with the same key, so Android installs it only when it
+    really comes from us. The file's SHA-256 checksum is in
+    <a href="/download/banknoteai.apk.sha256">banknoteai.apk.sha256</a>.</p>
+</details>
+<script src="{{ url_for('static', filename='mobile.js') }}"></script>
+{% endblock %}
