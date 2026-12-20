@@ -11,7 +11,7 @@
             {% if chat.id == chat_id %}data-current{% endif %}>
             <a href="{{ url_for('chat.show_chat', chat_id=chat.id) }}" title="{{ chat.title }}"
                {% if chat.id == chat_id %}aria-current="page"{% endif %}>{{ chat.title }}
-            <time datetime="{{ chat.updated_at.isoformat() }}">{{ chat.updated_at.strftime('%d %b %Y, %H:%M') }} UTC</time></a>
+            <time datetime="{{ chat.updated_at.isoformat() }}">{{ chat.updated_at | local_time }}</time></a>
             <button type="button" class="chat-delete" aria-label="Delete chat: {{ chat.title }}" title="Delete chat">×</button>
         </li>
     {% endfor %}
@@ -59,7 +59,7 @@
     <div id="photo-previews" class="photo-previews"></div>
     <p id="photo-problem" class="photo-problem" role="alert" hidden></p>
     <p class="photo-notice">{% if store_photos %}Your photos are analyzed by our AI provider and saved with this chat
-        (only you see them; <a href="{{ url_for('chat.search_settings') }}">Search settings</a>).{% else %}Your photos
+        (only you see them; <a href="{{ url_for('chat.search_settings') }}">Settings</a>).{% else %}Your photos
         are analyzed by our AI provider and are not stored.{% endif %}</p>
     <div class="photo-actions">
         <button type="button" id="photo-send" class="button confirm" disabled>Search</button>

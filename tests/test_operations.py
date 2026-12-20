@@ -136,7 +136,7 @@ def test_the_legal_pages_name_the_picture_sources_the_photos_and_the_models():
         assert "Wikimedia Commons" in page and "Smithsonian Open Access" in page and "Europeana" in page
         assert "Claude Haiku 5.5" in page and "google/gemini-3.8-flash" in page
     assert "sent to our AI provider" in privacy and "Save my photos" in privacy and "2 AI models" in privacy
-    assert "You can choose between them in Search settings" in privacy and "Remove my account" in privacy
+    assert "You can choose between them in Settings" in privacy and "Remove my account" in privacy
 
 
 

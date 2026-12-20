@@ -36,7 +36,7 @@ def test_every_page_links_to_it_and_the_menu_too_when_signed_in(client):
     with client.session_transaction() as session:
         session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann"}
     menu = flat(client.get("/mobile-app"))
-    assert '<a href="/mobile-app" aria-current="page">Mobile app</a>' in menu
+    assert '<a href="/mobile-app" aria-current="page"><svg class="icon"' in menu and "<span>Mobile app</span></a>" in menu
     assert "get the Android app" in flat(client.get("/"))
 
 

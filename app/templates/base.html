@@ -1,14 +1,15 @@
 <!DOCTYPE html>
+{% from "_icons.html" import icon %}
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#1d4a37">
     <title>{% block title %}{{ app_name }}{% endblock %}</title>
     <link rel="icon" href="{{ url_for('static', filename='img/emblem.svg') }}" type="image/svg+xml">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body class="{% block body_class %}{% endblock %}">
+<body class="{% block body_class %}{% endblock %}{% if session.user %} signed-in{% endif %}">
     <header class="site-header">
         <div class="page">
             <div class="header-left">
@@ -17,21 +18,22 @@
                     {{ app_name }}
                 </a>
                 {% if session.user %}
+                {% set settings_pages = ('chat.found', 'chat.my_photos', 'chat.search_settings', 'chat.help_page') %}
                 <nav class="site-nav" aria-label="Main">
-                    <a href="{{ url_for('chat.chats') }}" {% if request.blueprint == 'chat' and request.endpoint not in ('chat.found', 'chat.my_photos', 'chat.search_settings', 'chat.help_page') %}aria-current="page"{% endif %}>Chats</a>
-                    <a href="{{ url_for('chat.found') }}" {% if request.endpoint == 'chat.found' %}aria-current="page"{% endif %}>Found</a>
-                    {% if has_photos %}<a href="{{ url_for('chat.my_photos') }}" {% if request.endpoint == 'chat.my_photos' %}aria-current="page"{% endif %}>My photos</a>{% endif %}
-                    <a href="{{ url_for('chat.search_settings') }}" {% if request.endpoint == 'chat.search_settings' %}aria-current="page"{% endif %}>Search settings</a>
-                    <a href="{{ url_for('chat.help_page') }}" {% if request.endpoint == 'chat.help_page' %}aria-current="page"{% endif %}>Help</a>
-                    <a href="{{ url_for('main.mobile_app') }}" {% if request.endpoint == 'main.mobile_app' %}aria-current="page"{% endif %}>Mobile app</a>
+                    <a href="{{ url_for('chat.chats') }}" {% if request.blueprint == 'chat' and request.endpoint not in settings_pages %}aria-current="page"{% endif %}>{{ icon('chats') }}<span>Chats</span></a>
+                    <a href="{{ url_for('chat.found') }}" {% if request.endpoint == 'chat.found' %}aria-current="page"{% endif %}>{{ icon('found') }}<span>Found</span></a>
+                    {% if has_photos %}<a href="{{ url_for('chat.my_photos') }}" {% if request.endpoint == 'chat.my_photos' %}aria-current="page"{% endif %}>{{ icon('photos') }}<span>My photos</span></a>{% endif %}
+                    <a href="{{ url_for('chat.search_settings') }}" {% if request.endpoint == 'chat.search_settings' %}aria-current="page"{% endif %}>{{ icon('settings') }}<span>Settings</span></a>
+                    <a href="{{ url_for('chat.help_page') }}" {% if request.endpoint == 'chat.help_page' %}aria-current="page"{% endif %}>{{ icon('help') }}<span>Help</span></a>
+                    <a href="{{ url_for('main.mobile_app') }}" {% if request.endpoint == 'main.mobile_app' %}aria-current="page"{% endif %}>{{ icon('app') }}<span>Mobile app</span></a>
                 </nav>
                 {% endif %}
             </div>
             {% if session.user %}
             <form class="user" method="post" action="{{ url_for('auth.logout') }}">
                 {% if session.user.picture %}<img src="{{ session.user.picture }}" alt="" referrerpolicy="no-referrer">{% endif %}
-                <span>{{ session.user.email }}</span>
-                <button type="submit">Sign out</button>
+                <span class="user-email">{{ session.user.email }}</span>
+                <button type="submit" aria-label="Sign out" title="Sign out">{{ icon('logout') }}<span>Sign out</span></button>
             </form>
             {% endif %}
         </div>

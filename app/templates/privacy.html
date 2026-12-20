@@ -49,7 +49,7 @@ metadata, such as the camera model and the place where it was taken. It is then 
 the search. The photo is not sent to the catalogue, to the picture sources, to LangSmith or to anyone else.</p>
 <p>By default the photo is <strong>not stored</strong>: it is used for the search and then forgotten; the chat
 keeps only what was read from it (for example “1000 hryvnia, Ukraine, 2019”). If you switch on <strong>Save my
-photos</strong> in Search settings, the reduced photo is saved with the chat, shown only to you, and deleted when you
+photos</strong> in Settings, the reduced photo is saved with the chat, shown only to you, and deleted when you
 remove it on the My photos page, delete the chat, or clear your account.</p>
 
 <h2>5. AI models</h2>
@@ -57,7 +57,7 @@ remove it on the My photos page, delete the chat, or clear your account.</p>
 through OpenRouter:
 {% for model in ai_models %}<strong>{{ model.label }}</strong> by {{ model.maker }}{% if model.default %} (the
 default){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.{% if ai_models | length > 1 %} You can choose
-between them in Search settings; your choice applies to your own messages only.{% endif %} The model you use receives
+between them in Settings; your choice applies to your own messages only.{% endif %} The model you use receives
 your messages and, for a search by photo, your photos.</p>
 
 <h2>6. Third-party services</h2>
@@ -94,12 +94,13 @@ Policy</a>, including its Limited Use requirements. We use Google account data o
 app, and we do not transfer it to anyone except as described in this policy.</p>
 
 <h2>8. Cookies</h2>
-<p>The app uses cookies, including a session cookie that keeps you signed in. It may also use cookies or
+<p>The app uses cookies, including a session cookie that keeps you signed in for 30 days after your last visit,
+or until you sign out. It may also use cookies or
 similar technologies to collect usage statistics.</p>
 
 <h2>9. How long we keep data</h2>
 <p>You can delete a chat at any time: its messages, search details and saved photos are deleted at once. If you
-choose to keep its items in your Found list, only those items stay, until you remove them there. In Search settings,
+choose to keep its items in your Found list, only those items stay, until you remove them there. In Settings,
 <strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved photos, your usage
 records and your settings, and <strong>Remove my account</strong> deletes all of that and your account itself. Records kept by our service
 providers, such as the AI provider and our error and diagnostics tools, follow their own retention periods.</p>

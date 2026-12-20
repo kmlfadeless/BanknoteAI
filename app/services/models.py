@@ -90,7 +90,7 @@ class ModelPool:
 
 
 class Preferences:
-    """The customer's model choice (our own data). PostgreSQL: table user_preferences."""
+    """The customer's settings: model choice, "Save my photos", timezone (our own data). PostgreSQL: user_preferences."""
 
     def __init__(self, pool=None) -> None:
         self._pool = pool
