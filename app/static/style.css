@@ -98,6 +98,9 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .hero .actions { display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
 .hero .emblem { width: 4rem; height: 4rem; margin-bottom: .5rem; }
 .hero p.hero-note, .hero p.apk-status { font-size: .92rem; margin: 1.25rem auto 0; }
+.hero p.hero-byline { font-size: .98rem; margin: -.75rem auto 1rem; }
+.hero p.hero-about { font-size: .92rem; margin-bottom: 1.25rem; }
+.hero p.hero-legal { font-size: .85rem; margin: .9rem auto 0; }
 .button.disabled { opacity: .45; cursor: default; pointer-events: none; }
 .apk-qr { margin: 1.5rem auto 0; display: none; }
 .apk-qr img { display: block; margin: 0 auto; padding: .5rem; background: #fff; border: 1px solid var(--line);
