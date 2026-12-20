@@ -15,9 +15,10 @@ nothing else of the catalog record does). Tools:
 - `finish_ranking`: the order, with reasons from a fixed list.
 
 The server checks the answer: every shown result keeps its place in the list (the model only orders them), and a
-reason stays only when a tool's result supports it ("closest to your photo" needs a photo score). The model calls
-run with LangSmith tracing off (the results' names and years are in them); the developer log gets the tools, their
-outcomes and the order only. Model calls, tool calls, picture searches and downloads count against the turn's
+reason stays only when a tool's result supports it ("closest to your photo" needs a photo score). The model and
+tool calls run with LangSmith tracing off (the results' names and years are in them); LangSmith gets one
+metadata-only run, `ranking_agent` (counts, tool names, list numbers, outcomes, time), and the developer log the
+tools, their outcomes and the order only. Model calls, tool calls, picture searches and downloads count against the turn's
 budget; a failure keeps the list in its earlier order.
 """
 
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langsmith import traceable
 
 from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
@@ -305,9 +307,23 @@ class RankRun:
                 "steps": self.steps}
 
 
+def _traced_inputs(inputs: dict) -> dict:
+    """What LangSmith gets as the ranking run's inputs: counts only (never the job, the context or the model)."""
+    job = inputs.get("job")
+    return {"results": len(getattr(job, "refs", None) or []), "with_photo": getattr(job, "photos", None) is not None,
+            "max_rounds": inputs.get("max_rounds", MAX_ROUNDS)}
+
+
+def _traced_outputs(rank_run: RankRun) -> dict:
+    """...and as its outputs: tool names, list numbers and outcomes (the developer log's view, no catalog data)."""
+    return rank_run.to_dict()
+
+
+@traceable(name="ranking_agent", run_type="chain", tags=["metadata_only"], process_inputs=_traced_inputs,
+           process_outputs=_traced_outputs)
 def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:
     """model -> tool calls -> observations -> model ..., until `finish_ranking` or a limit. Tracing is off for the
-    model calls (the results' names and years are in them)."""
+    model and tool calls (the results' names and years are in them); the run itself is traced with metadata only."""
     from langsmith import tracing_context
 
     context.services["ranking"] = job

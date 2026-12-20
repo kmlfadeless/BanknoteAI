@@ -234,7 +234,7 @@ class ChatService:
                     saved.append(photo_store.StoredPhoto(photo_store.new_id(), chat_id, user_id,
                                                          base64.b64decode(photo)))
             turn.charge("photo_reads", len(prepared))
-            config = {"callbacks": [recorder], "metadata": {"langgraph_node": "read_photo"}}
+            config = {"callbacks": [recorder], "metadata": {"langgraph_node": "read_photo", "thread_id": chat_id}}
 
             def one(photo: str) -> vision.PhotoReading:
                 try:
@@ -356,7 +356,8 @@ class ChatService:
                 enabled = self.tools_on(user_id) or self.deps.registry.enabled({}, {})
                 turn = budget.TurnBudget(limits, user_id=user_id)
                 recorder = usage.UsageRecorder(self.prices)
-                checking = _PHOTO_CHECK.set({"callbacks": [recorder], "metadata": {"langgraph_node": "photo_check"}}
+                checking = _PHOTO_CHECK.set({"callbacks": [recorder],
+                                             "metadata": {"langgraph_node": "photo_check", "thread_id": chat_id}}
                                             if self._model_calls_allowed(user_id) else False)
                 try:
                     with budget.opened(turn), models.selected(self.model_of(user_id)):
