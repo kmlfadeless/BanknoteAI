@@ -283,12 +283,12 @@ AMBIGUOUS_ISSUER = (
 )
 
 LOCAL_ONLY = (
-    "**Local-only mode:** catalog lookups are switched off in your Search settings, so I haven't searched Numista."
+    "**Local-only mode:** catalog lookups are switched off in Settings, so I haven't searched Numista."
 )
 
 LOCAL_ONLY_NOTES = "From our reference notes:"
 
-LOCAL_ONLY_NOTHING = "Switch the Numista catalog on in Search settings to look it up there."
+LOCAL_ONLY_NOTHING = "Switch the Numista catalog on in Settings to look it up there."
 
 
 # --- Dialogue policy: fixed, field-specific questions (no LLM call) -----------------------------------------------
@@ -343,7 +343,7 @@ WITHOUT_CATALOG = {
                                     "have no design descriptions), so I haven't used one."),
     "no_safe_fallback": ("I couldn't decide on a useful catalog search this time, so I haven't used one. Tell me a "
                          "bit more (a country, a value or a word printed on it)."),
-    "catalog_off": "Catalog lookups are switched off in your Search settings.",
+    "catalog_off": "Catalog lookups are switched off in Settings.",
 }
 
 

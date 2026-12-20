@@ -11,7 +11,7 @@ photos</a> was on. Only you see them. Removing a photo keeps what was read from 
         <a href="{{ photo.url }}" target="_blank"><img src="{{ photo.url }}" alt="Your photo" loading="lazy"></a>
         <button type="button" class="remove-x" data-remove aria-label="Remove this photo" title="Remove this photo">×</button>
         <p><a href="{{ url_for('chat.show_chat', chat_id=photo.chat_id) }}">{{ photo.chat_title }}</a><br>
-        <span class="source">{{ photo.created_at.strftime("%d %b %Y, %H:%M") }} UTC</span></p>
+        <span class="source">{{ photo.created_at | local_time }}</span></p>
     </li>
 {% endfor %}
 </ul>

@@ -41,7 +41,11 @@ calls as the website's pages.
 | `GET /api/chat/<id>` | the chat page's view (messages, phase, …), its title, and whether "By photo" is offered |
 | `GET /api/found` | the Found list |
 | `GET /api/photos` | the saved photos ("My photos") |
-| `GET /api/settings` | the AI model choices, "Save my photos", and whether photos are offered |
+| `GET /api/settings` | the AI model choices, "Save my photos", whether photos are offered, and the `timezone` |
+| `POST /api/settings/timezone` | `{"timezone": "Asia/Tokyo"}` saves the timezone of the times shown (an IANA name) |
+
+Times in the JSON are UTC (ISO 8601). The website and the app show them in the customer's timezone: Europe/Berlin
+unless they chose another in Settings (`app/services/timezones.py`; the same setting for both).
 
 Rules:
 

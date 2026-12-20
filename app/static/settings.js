@@ -1,9 +1,9 @@
-// Search settings: the AI model and "Save my photos", each saved at once.
+// Settings: the AI model, "Save my photos" and the timezone, each saved at once.
 (() => {
   const script = document.currentScript;
   const status = document.getElementById("settings-status");
 
-  async function save(url, body) {
+  async function save(url, body, saved = "Saved. It applies from your next message.") {
     status.textContent = "Saving…";
     try {
       const response = await fetch(url, {
@@ -13,7 +13,7 @@
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || response.statusText);
-      status.textContent = "Saved. It applies from your next message.";
+      status.textContent = saved;
       return true;
     } catch (error) {
       status.textContent = `Not saved: ${error.message}`;
@@ -61,6 +61,16 @@
       window.location.assign(data.redirect);
     } catch (error) {
       status.textContent = `Not deleted: ${error.message}`;
+    }
+  });
+
+  const timezone = document.querySelector("[data-timezone]");
+  let zone = timezone?.value;
+  timezone?.addEventListener("change", async () => {
+    if (await save(script.dataset.timezoneUrl, { timezone: timezone.value }, "Saved. Times are shown in this timezone.")) {
+      zone = timezone.value;
+    } else {
+      timezone.value = zone;
     }
   });
 
