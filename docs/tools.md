@@ -156,9 +156,10 @@ Example sequences:
 ## Tool-calling ranking step (`app/agent/ranking_agent.py`)
 
 After the catalog search, when at least two catalog results are shown, the search model orders them with tools
-(graph node `rank_results`, after `name_items`). It gets the customer's description and photo readings, and per
-result only its list number, name, years and catalogue number (the site owner's decision, 20 Dec 2026). The tools
-return our own labels and numbers, never the catalog's text or pictures:
+(graph node `rank_results`, after `name_items`). It gets the customer's description (what the photos showed is
+already applied to it), and per result only its list number, name, years and Pick or KM number (D27: no N#, no
+link, nothing else of the record). The tools return our own labels and numbers, never the catalog's text or
+pictures:
 
 - `compare_with_photo`: the customer's photo (in memory, at most 1 hour) against each result's catalog picture
   (downloaded into memory and dropped), by feature matching (OpenCV ORB keypoints, one consistent perspective by
@@ -166,8 +167,9 @@ return our own labels and numbers, never the catalog's text or pictures:
   Calibrated on Commons pictures of the 10 hryvnia issues with simulated photos (tilted, on wood): the same design
   130-650 points, another design 0-6. Offered only in a search by photo.
 - `score_parameters`: country, face value, currency, years, design words and colours found, our catalog check score.
-- `search_free_pictures`: up to 3 Commons searches and 3 file-name prefixes ("10UAH", "10-Hryvnia") the model
-  writes for one result; files that fit the result by name are checked against the catalog picture, or else the
+- `search_free_pictures`: up to 3 Commons searches and 3 file-name prefixes ("10UAH", "10-Hryvnia") per call, which
+  the model writes for one result; searches and prefixes share the message's 6 picture queries with the
+  `find_pictures` step that runs after the ranking; files that fit the result by name are checked against the catalog picture, or else the
   customer's photo, and go on its card with their licence.
 - `finish_ranking`: the order of all results, each with reason codes.
 

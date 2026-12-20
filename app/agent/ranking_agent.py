@@ -1,9 +1,9 @@
 """The ranking step: after the catalog search, our model orders the shown results with tools; the server decides
 what the tools may do and what the reasons may say.
 
-The model gets the customer's description and photo readings (our own data) and, for each shown catalog result, its
-list number, name, years and catalogue number (the site owner's decision, 20 Dec 2026: these may go to the model;
-nothing else of the catalog record does). Tools:
+The model gets the customer's description (with what the photos showed, already applied to it: our own data) and,
+for each shown catalog result, its list number, name, years and Pick or KM number (the site owner's decision, D27:
+these may go to the model; nothing else of the catalog record does, not even the Numista N# or link). Tools:
 - `compare_with_photo`: our local feature matching of the customer's photo with each result's catalog picture
   (app/agent/picture_check.py): matched points, a score 0..1 and "same design" (the catalog picture is downloaded
   into memory and dropped; only the numbers go to the model);
@@ -38,7 +38,7 @@ from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, S
 from app.domain.denomination import compare_denominations, same_unit, unit_of, unit_of_record
 from app.services import budget
 from app.tools.builtin import RANKING_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool, listed_numbers
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,6 @@ class RankJob:
     refs: list[ResultRef]  # shown catalog results, in the order presented
     items: dict[int, ItemDetails]  # by list number (short-term memory; never given to the model)
     criteria: SearchCriteria
-    readings: list[dict] = field(default_factory=list)  # the customer's photo readings (ours)
     candidates: list[Identification] = field(default_factory=list)
     photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: no photo)
     picture_score: Callable[[list, list[str]], dict] | None = None  # (photo keypoints, catalog links) -> score
@@ -217,12 +216,17 @@ class RankJob:
                         fit["currency"] == "different", fit["years"] == "outside"))
 
         order = list(order)
-        for same in [n for n in order if design(n) == "same"]:
-            at = order.index(same)
-            other = next((i for i, n in enumerate(order[:at]) if design(n) == "other"
+        # Only results with a design verdict move, and only within their own places: the others keep theirs.
+        slots = [i for i, n in enumerate(order) if design(n) is not None]
+        judged = [order[i] for i in slots]
+        for same in [n for n in judged if design(n) == "same"]:
+            at = judged.index(same)
+            other = next((i for i, n in enumerate(judged[:at]) if design(n) == "other"
                           and conflicts(n) >= conflicts(same)), None)
             if other is not None:
-                order.insert(other, order.pop(at))
+                judged.insert(other, judged.pop(at))
+        for slot, number in zip(slots, judged):
+            order[slot] = number
         return order
 
     def _claim(self, number: int) -> Identification | None:
@@ -367,9 +371,11 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
                 except ToolRefused as error:
                     observation, status = {"refused": error.reason}, "refused"
                 except Exception as error:
-                    log.warning("ranking tool %s failed: %s", call["name"], type(error).__name__)
+                    log.warning("ranking tool %s failed: %s", known_tool(call["name"], registry.names()),
+                                type(error).__name__)
                     observation, status = {"error": type(error).__name__}, "error"
-                rank_run.steps.append({"tool": call["name"], "numbers": _numbers_of(call.get("args")),
+                rank_run.steps.append({"tool": known_tool(call["name"], registry.names()),
+                                       "numbers": listed_numbers(call.get("args")),
                                        "outcome": status})
                 messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
                                             tool_call_id=call["id"], name=call["name"],
@@ -382,30 +388,20 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
 
 
 def brief(job: RankJob, photo: bool) -> str:
-    """What the model ranks: the customer's words and photo readings (ours), and per result its number, name,
-    years and catalogue number (allowed for the model; nothing else of the record)."""
+    """What the model ranks: the customer's description (ours; photo readings are already applied to it), and per
+    result its list number, name, years and Pick or KM number (allowed for the model; nothing else of the record,
+    no N#)."""
     c = job.criteria
     said = {k: v for k, v in {
         "countries": [countries.name_of(code) for code in c.countries], "value": c.denomination,
         "currency": c.currency, "years": [c.year_from, c.year_to], "era": c.era,
         "sides": [s.model_dump(exclude_defaults=True) for s in c.sides]}.items() if v and v != [None, None]}
-    readings = [{k: r.get(k) for k in ("side", "country", "denomination", "year_from", "year_to", "features",
-                                        "colors", "inscriptions") if r.get(k)} for r in job.readings]
     results = []
     for ref in job.refs:
         item = job.items[ref.number]
         number = item.catalog_ids.pick if job.kind == "banknote" else item.catalog_ids.krause
         results.append({"number": ref.number, "name": item.title, "years": item.years,
-                        **({"catalogue_number": number} if number else {}), "numista": ref.numista_id})
-    return json.dumps({"item": job.kind, "customer_said": said, "photo_readings": readings,
+                        **({"catalogue_number": number} if number else {})})
+    return json.dumps({"item": job.kind, "customer_said": said,
                        "customer_photo_available": photo, "results_in_current_order": results,
                        "reasons_you_may_give": list(REASONS)}, ensure_ascii=False, default=str)
-
-
-def _numbers_of(args: dict | None) -> list[int]:
-    args = args or {}
-    if "ranking" in args:
-        return [e.get("number") for e in args["ranking"] if isinstance(e, dict)][:12]
-    if "number" in args:
-        return [args["number"]]
-    return [n for n in args.get("numbers") or [] if isinstance(n, int)][:12]

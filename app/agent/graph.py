@@ -106,8 +106,10 @@ def plans_left(state: dict) -> bool:
 
 
 # --- Helpers -------------------------------------------------------------------------------------------------
-def _say(text: str) -> dict:
-    return {"messages": [AIMessage(text, id=str(uuid.uuid4()))]}
+def _say(text: str, model_text: str | None = None) -> dict:
+    """One reply. model_text: the same reply without a catalog record's N# (what an external model may see)."""
+    extra = {render.MODEL_TEXT_KEY: model_text} if model_text is not None else {}
+    return {"messages": [AIMessage(text, id=str(uuid.uuid4()), additional_kwargs=extra)]}
 
 
 ENGLISH_MARKERS = {"it", "says", "say", "the", "a", "an", "is", "on", "with", "note", "coin", "banknote", "from",
@@ -295,13 +297,14 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def analyze_input(state: SearchState) -> dict:
         items = "; ".join(
-            f"{n}: {r.identification.title if r.identification else 'catalog item ' + r.numista_id}"
+            f"{n}: {r.identification.title if r.identification else 'a catalog item (no name of ours)'}"
             for n, r in _on_screen(state).items()
         )
         # The analyzer sees what we know so far (our own data: the objective, the criteria, the fields we asked):
         # one structured call reads the message in that context; local code below validates and applies it.
         known = objective_of(state).summary() | {"details": json.loads(describe_criteria(_criteria(state)))}
-        analysis = deps.brain.analyze(state["messages"], state["phase"], state.get("item_kind"), items,
+        history = [render.for_model(m) for m in state["messages"]]  # without N# and record links (D27)
+        analysis = deps.brain.analyze(history, state["phase"], state.get("item_kind"), items,
                                       objective=known)
         return {"analysis": analysis.model_dump(), "search_failed": False, "agent_question": None,
                 "search_decision": None, "photo_offered": False}
@@ -761,13 +764,15 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         else:
             deps.store.choose(runtime.context.chat_id, chosen)
         names = ", ".join(render.own_name(ref) for ref in mine)
+        model_names = ", ".join(render.own_name(ref, catalog_id=False) for ref in mine)
         reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED
-        return {**_say(reply.format(names=names, kind=state["item_kind"])), "mine_number": None,
+        return {**_say(reply.format(names=names, kind=state["item_kind"]),
+                       model_text=reply.format(names=model_names, kind=state["item_kind"])), "mine_number": None,
                 "selected_item_ids": chosen}
 
     def answer_question(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-        """The question-answering agent gets only our own data: numbers, N# and our LLM identification (on demand,
-        through its tools, which follow the customer's switches)."""
+        """The question-answering agent gets only our own data: list numbers and our LLM identification (on demand,
+        through its tools), never the N# or a record link (D27)."""
         screen = _on_screen(state)
         analysis = _analysis(state)
         focus = () if analysis.refers_to_all else tuple(n for n in analysis.selected_numbers if n in screen)
@@ -776,7 +781,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             kind=state["item_kind"],
             numbers=tuple(screen),
             selected_numbers=tuple(n for n, r in screen.items() if r.id in selected),
-            facts={n: {"numista_id": r.numista_id, "found_by": r.found_by, "confidence": r.confidence,
+            facts={n: {"catalog_record": bool(r.numista_id), "found_by": r.found_by, "confidence": r.confidence,
                        "verification": r.verification, "theme_status": r.theme_status,
                        "our_identification": r.identification.model_dump(exclude_none=True) if r.identification
                        else None, "provenance": "our sourced reference notes" if r.identification and
@@ -789,7 +794,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
             phase=state.get("phase") or "results", enabled_tools=tools_on(runtime),
         )
-        conversation = [m for m in state["messages"] if isinstance(m, (HumanMessage, AIMessage))]
+        conversation = [render.for_model(m) for m in state["messages"] if isinstance(m, (HumanMessage, AIMessage))]
         result = deps.qa_agent.invoke({"messages": conversation}, context=context)
         return {**_say(str(result["messages"][-1].content)), "pending_question": None}
 
@@ -810,11 +815,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                          search_flow.unchecked_hypotheses(published), plans_left(published))
             thematic = objective.mode == SearchMode.THEMATIC_SEARCH
             message = render.results_message(refs, state["item_kind"], intro=update["verify"]["text"],
+                                             model_intro=update["verify"].get("model_text"),
                                              footer=text["footer"], revision=update["result_revision"],
                                              mine_label=replies.SAVE_LABEL if thematic else None)
             return {**update, "messages": [message], "published_revision": update["result_revision"],
                     "pictures_revision": update["result_revision"], "verify_number": None}
-        return {**_say(update["verify"]["text"]), **{k: v for k, v in update.items() if k != "verify"},
+        return {**_say(update["verify"]["text"], update["verify"].get("model_text")),
+                **{k: v for k, v in update.items() if k != "verify"},
                 "verify_number": None}
 
     def suggest_new_chat(state: SearchState) -> dict:

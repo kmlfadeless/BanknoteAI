@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from app.agent import prompts, replies
-from app.agent.schemas import Identification
+from app.agent import prompts, render, replies
+from app.agent.memory import ShortTermMemory
+from app.agent.schemas import Identification, ResultRef
 from app.agent.service import ChatStateError
 
 DETAILED = {"place": "Demo Republic", "denomination": "20", "currency": "Demo Dollar", "year_from": 2003,
@@ -170,6 +171,31 @@ def test_saying_which_ones_are_theirs_narrows_found(chat):
     assert reply == replies.MINE_SAVED.format(names=names, kind="banknote") and chat.state()["phase"] == "results"
     [entry] = chat.store.list_for_user("user-1")
     assert numistas(entry.items) == ["N#D1", "N#D3"]
+
+
+def test_models_see_list_numbers_and_our_names_while_the_customer_sees_the_n_and_its_source(chat):
+    listed(chat)
+    reply = texts(chat.say("1 and 3 are mine", intent="select", selected_numbers=[1, 3]))[0]
+    chat.say("which is older?", intent="question", refers_to_all=True)
+    history = "\n".join(m["text"] for m in chat.service.history(chat.id))
+    assert "Numista · N#D1" in reply and history.count("Source: Numista · N#D") == 3
+    analyzer = json.dumps(chat.brain.seen)  # the analyzer's history and item list
+    qa = json.dumps([str(m.content) for m in chat.qa.payloads[-1]["messages"]])
+    context = chat.qa.contexts[-1]
+    assert "N#" not in analyzer and "N#" not in qa and "N#" not in json.dumps(context.index())
+    assert "N#" not in json.dumps(context.facts) and context.index()[1]["catalog_record"] is True
+    assert "1 and 3 are mine" in qa and "number 1" in qa  # the customer's words and our list numbers stay
+
+
+def test_a_record_link_and_n_reach_the_customer_but_never_a_model():
+    ref = ResultRef(id="numista-987654", number=1, kind="banknote", numista_id="N#987654",
+                    url="https://en.numista.com/catalogue/note987654.html", catalog_item="numista-987654")
+    message = render.results_message([ref], "banknote", intro="Here it is.")
+    shown = render.for_customer(message, ShortTermMemory(ttl_seconds=60), "c")  # the record has expired
+    model = str(render.for_model(message).content)
+    assert "N#987654" in shown and "numista.com" in shown
+    assert "987654" not in model and "numista.com" not in model and model.startswith("Here it is.\n1. ")
+    assert render.for_model(message).additional_kwargs == {}  # no view data either
 
 
 def test_invalid_number_asks_again(chat):

@@ -10,7 +10,7 @@ Live at https://banknote.lozhkin.dev (web) and as an Android app ([docs/mobile-a
 - **Who it is for:** people who inherited or found notes and coins, beginner collectors, and anyone who wants to
   know what an item is before searching marketplaces. English only.
 - **What the agent does:** it works out the issuer, period and currency, asks one question when the answer would
-  change the search, chooses how to search the catalog (at most one metered request per message), ranks the
+  change the search, chooses how to search the catalog (one automatic catalog search per message), ranks the
   results by evidence and explains it. It does not just run a keyword search.
 
 ## Using it
@@ -104,6 +104,11 @@ without activity (`app/agent/memory.py`), as the Numista terms require. Long-ter
 state (LangGraph checkpointer, thread id = chat id), the chats, Found, saved photos (only when the customer allows)
 and preferences; never catalog text.
 
+**Catalog data and models.** Models get our own data: the customer's words, our hypotheses, scores and list
+numbers. From a catalog record, only the ranking model gets the item's name, years and Pick or KM number; no model
+gets the Numista N#, a record link or any other field (decision D27). The conversation reaches the models through
+`render.for_model`, which keeps the list numbers and our own names and drops the N# and links that the customer sees.
+
 **Agentic retrieval and the knowledge base.** `app/knowledge/data/` holds our own sourced notes: 284 countries and
 historical issuers in 21 regions (names in many languages and scripts), 16 issuer and currency notes, 28 themes and
 9 motif notes, each with sources. The search agent decides when to call `search_issuer_knowledge`,
@@ -121,8 +126,8 @@ actions on an older list are refused; every request gets an answer the page can 
 are redacted; catalog data, photos and keys never reach them.
 
 **Known limitations.**
-- One catalog request per message (2,000 a month in Numista's free tier): a page may not cover everything, and
-  the reply says so.
+- One automatic catalog search per message (2,000 requests a month in Numista's free tier; metadata lists and
+  detail requests are counted separately): a page may not cover everything, and the reply says so.
 - Our identification and the AI suggestions are hypotheses; only a catalog record confirms an item, and matching
   pictures do not prove the year.
 - The knowledge base is small; no evaluation report (Ragas or DeepEval) measures the answer quality yet.

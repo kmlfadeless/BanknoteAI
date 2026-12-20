@@ -1,9 +1,10 @@
 """Replies that show catalog items: what is saved, and what the customer sees.
 
 A result list or an item card is saved as an AIMessage whose text holds only our own data (list numbers, our LLM
-identification, the N# and its link): that is what the LLM, the database and the traces see. The references are in
+identification, the N# and its link): that is what the database saves. The references are in
 `additional_kwargs["catalog_view"]`. When the reply goes to the browser, `for_customer` adds the Numista data from
 the chat's short-term memory, with the attribution Numista's terms require ("Source: Numista · N#...").
+An external model never gets the N# or the record link (D27): `for_model` gives it list numbers and our own names.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from app.agent.memory import ShortTermMemory
 from app.agent.schemas import ItemDetails, ItemKind, ResultRef
 
 VIEW_KEY = "catalog_view"
+MODEL_TEXT_KEY = "model_text"  # a reply that names a catalog record: the same reply without its N# (for the model)
 
 
 AI_SOURCE = "Source: our AI's suggestion, not verified in the catalog"
@@ -89,16 +91,21 @@ def own_line(ref: ResultRef, numbered: bool = True) -> str:
     return f"{f'{ref.number}. ' if numbered else ''}{own_label(ref)} · {source(ref)}"
 
 
-def own_name(ref: ResultRef) -> str:
-    """"number 3, **100 Karbovantsiv 1992**": our LLM's name, or the N# if we have none."""
+def own_name(ref: ResultRef, catalog_id: bool = True) -> str:
+    """"number 3, **100 Karbovantsiv 1992**": our LLM's name, or the N# if we have none (catalog_id False: for the
+    model, which never gets the N#)."""
     known = ref.identification
-    name = f"number {ref.number}, **{known.title}**" if known else f"number {ref.number} (Numista · {ref.numista_id})"
+    if known:
+        name = f"number {ref.number}, **{known.title}**"
+    else:
+        name = f"number {ref.number} (Numista · {ref.numista_id})" if catalog_id else f"number {ref.number}"
     return name + (" (AI suggestion, not verified)" if ref.ai_only else "")
 
 
 def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = None,
                     footer: str | None = None, mine_buttons: bool = True, revision: int = 0,
-                    more_search: bool = False, mine_label: str | None = None) -> AIMessage:
+                    more_search: bool = False, mine_label: str | None = None,
+                    model_intro: str | None = None) -> AIMessage:
     """The list: every item with its details folded. mine_buttons: "This is mine" under each item (not for a
     currency overview: the customer asked about the whole collection)."""
     if intro is None:
@@ -107,12 +114,30 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
     footer = footer or replies.RESULTS_FOOTER
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
     return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons, revision=revision,
-                    more_search=more_search, mine_label=mine_label or "This is mine")
+                    more_search=more_search, mine_label=mine_label or "This is mine",
+                    **({"model_intro": model_intro} if model_intro else {}))
 
 
 def _message(text: str, view: str, refs: list[ResultRef], intro: str, footer: str, **extra) -> AIMessage:
     payload = {"type": view, "intro": intro, "footer": footer, "refs": [r.model_dump() for r in refs], **extra}
     return AIMessage(text, id=str(uuid.uuid4()), additional_kwargs={VIEW_KEY: payload})
+
+
+def for_model(message: BaseMessage) -> BaseMessage:
+    """One of our replies as an external model may see it in the conversation: a list or a card as list numbers and
+    our own names, a reply naming a catalog record as its model text; no N#, no record link, no view data (D27).
+    The customer's own messages are passed as they are."""
+    if not isinstance(message, AIMessage):
+        return message
+    view = message.additional_kwargs.get(VIEW_KEY)
+    if view:
+        numbered = view["type"] == "results" or len(view["refs"]) > 1
+        lines = [f"{f'{r.number}. ' if numbered else ''}{own_label(r)}" for r in map(ResultRef.model_validate,
+                                                                                        view["refs"])]
+        text = "\n".join([view.get("model_intro") or view["intro"], *lines, "", view["footer"]])
+    else:
+        text = message.additional_kwargs.get(MODEL_TEXT_KEY, str(message.content))
+    return AIMessage(text, id=message.id)
 
 
 def for_customer(message: BaseMessage, memory: ShortTermMemory, chat_id: str) -> str:

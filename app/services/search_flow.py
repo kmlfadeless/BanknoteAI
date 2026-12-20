@@ -552,7 +552,7 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
     pictures_on = "find_pictures" in enabled and "find_pictures" in tools
     job = ranking_agent.RankJob(
         kind=state["item_kind"], chat_id=chat_id, refs=[r for r in shown if r.number in items], items=items,
-        criteria=SearchCriteria(**state.get("criteria", {})), readings=list(state.get("photo_readings") or []),
+        criteria=SearchCriteria(**state.get("criteria", {})),
         candidates=[Identification(**i) for i in state.get("identifications", [])],
         photos=(lambda: picture_check.photo_designs(photos))
         if photos and deps.picture_similarity is not None else None,
@@ -824,13 +824,14 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
         text += f" It does **not** fit: {', '.join(conflicts)}, so it may not be your item."
     elif not checked:
         text += " It agrees with the suggestion's name, but nothing more could be confirmed from the summary."
-    return update | _verified(refs, state, ref, item, log | {"code": "matched"}, text)
+    model_text = text.replace(f"**Numista · {numista_id}**", "a catalog record")  # no N# for the model (D27)
+    return update | _verified(refs, state, ref, item, log | {"code": "matched"}, text, model_text)
 
 
 def _verified(refs: list[ResultRef], state: dict, checked: ResultRef, item: ItemDetails | None, log: dict,
-              text: str) -> dict:
+              text: str, model_text: str | None = None) -> dict:
     """The list again, the checked suggestion replaced in place (same id, same number), a new revision."""
     revision = state.get("result_revision", 0) + 1
     updated = [(checked if r.id == checked.id else r).model_copy(update={"revision": revision}) for r in refs]
     return {"results": [r.model_dump() for r in updated], "result_revision": revision, "results_saved": True,
-            "verify": {"code": log.get("code"), "text": text}, "last_verify": log}
+            "verify": {"code": log.get("code"), "text": text, "model_text": model_text or text}, "last_verify": log}
