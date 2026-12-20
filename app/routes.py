@@ -18,6 +18,11 @@ def terms():
     return render_template("terms.html")
 
 
+@bp.route("/mobile-app")
+def mobile_app():
+    return render_template("mobile_app.html")
+
+
 @bp.route("/health")
 def health():
     return {"status": "ok"}

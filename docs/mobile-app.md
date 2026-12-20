@@ -3,6 +3,14 @@
 The app (Kivy, repository `BanknoteAI-mobile`) uses this website's `/api/` calls. This page describes what the
 website does for it.
 
+## Download page
+
+`/mobile-app` (open to everyone; linked in the menu, the footer and on the home page) offers the APK. The APK is not
+part of this app: the mobile repository's release workflow uploads it to the server, and nginx serves
+`/download/banknoteai.apk`, `banknoteai.apk.sha256` and `version.txt` itself (infrastructure repository,
+`docs/banknote-app.md`, "Android app"). The page's script (`static/mobile.js`) reads the version and the size from
+there; without a release it disables the button and says the app is not available yet.
+
 ## Sign-in
 
 Google allows its sign-in only in the phone's browser, never in an app's own web view. The app therefore signs
