@@ -80,6 +80,7 @@ class RankJob:
     find_pictures: Callable[[list[str], list[str]], list[Picture]] | None = None  # Commons: searches, prefixes
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] | None = None
     photo_check: Callable[[str, list[Picture], str], tuple[list[Picture], str]] | None = None
+    photo_identification: bool = False  # one item identified by its photo: the photo's design guards the order
     photo_scores: dict[int, dict] = field(default_factory=dict)
     parameters: dict[int, dict] = field(default_factory=dict)
     found_pictures: dict[int, list[Picture]] = field(default_factory=dict)
@@ -182,6 +183,8 @@ class RankJob:
                 order.append(number)
                 reasons[number] = [r for r in entry.get("reasons") or [] if self._supported(number, r)]
         order += [n for n in (r.number for r in self.refs) if n not in order]  # nobody is dropped
+        if self.photo_identification:
+            order = self._photo_guarded(order)
         self.order, self.reasons = order, reasons
         dropped = {n: [r for r in e.get("reasons") or [] if r not in reasons.get(n, [])]
                    for e in ranking for n in [e.get("number")] if n in self.items}
@@ -190,6 +193,36 @@ class RankJob:
                    if any(dropped.values()) else {})}
 
     # --- Our own evidence ----------------------------------------------------------------------------------------
+    def _photo_guarded(self, order: list[int]) -> list[int]:
+        """One item identified by its photo: a result of another design (few matched points) never stays before one
+        of the photo's design, unless that one breaks more of the customer's facts (country, face value, currency,
+        years). A result not compared is unknown and stays where the model put it; results of the photo's design keep
+        the model's order among themselves (one design is printed in several years). No comparison at all: the
+        earlier (local) order, since the photo supports no reorder."""
+        if not self.photo_scores:
+            return [r.number for r in self.refs]
+
+        def design(number: int) -> str | None:
+            found = self.photo_scores.get(number, {})
+            if found.get("same_design"):
+                return "same"
+            points = found.get("points")
+            return "other" if points is not None and points < picture_check.OTHER_DESIGN else None
+
+        def conflicts(number: int) -> int:  # our own labels (no request): the tool's, or computed the same way
+            fit = self.parameters.get(number) or self._fit(self.items[number], self._claim(number))
+            return sum((fit["country"] == "conflict", fit["face_value"] == "conflict",
+                        fit["currency"] == "different", fit["years"] == "outside"))
+
+        order = list(order)
+        for same in [n for n in order if design(n) == "same"]:
+            at = order.index(same)
+            other = next((i for i, n in enumerate(order[:at]) if design(n) == "other"
+                          and conflicts(n) >= conflicts(same)), None)
+            if other is not None:
+                order.insert(other, order.pop(at))
+        return order
+
     def _claim(self, number: int) -> Identification | None:
         ref = next((r for r in self.refs if r.number == number), None)
         if ref is not None and ref.identification is not None:

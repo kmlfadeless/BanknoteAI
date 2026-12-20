@@ -107,6 +107,39 @@ def test_the_order_keeps_every_result_and_only_supported_reasons():
         ranked.finish([])
 
 
+def test_one_item_by_photo_the_photos_design_is_not_put_after_another_design():
+    # Results 1 and 2: the same facts (10 hryven, 2004-2015). 1 has the photo's design (180 points), 2 another (2).
+    same_facts = {1: note(1, "10 Hryven", "2004-2015"), 2: note(2, "10 Hryven", "2004-2015"),
+                  3: note(3, "10 Hryven", "1918")}
+
+    def ranked_by(model_order, compare=True):
+        ranked = job(photos=lambda: ["s"], photo_identification=True,
+                     picture_score=design_score(lambda links: {"1a": 180, "2a": 2, "3a": 170}[
+                         links[0].rsplit("/", 1)[1][:2]]))
+        ranked.items.update(same_facts)
+        if compare:
+            ranked.compare_with_photo([1, 2])  # 3 not compared: unknown
+        ranked.finish([{"number": n, "reasons": ["closest_to_photo", "years_fit"]} for n in model_order])
+        return ranked
+
+    ranked = ranked_by([2, 1, 3])
+    assert ranked.order == [1, 2, 3] and ranked.reasons == {1: ["closest_to_photo"], 2: [], 3: []}
+    assert ranked_by([3, 2, 1]).order == [3, 1, 2]  # 3 was not compared: it stays where the model put it
+    assert ranked_by([2, 3, 1], compare=False).order == [1, 2, 3]  # no comparison: the local order, not the model's
+    # The photo's design printed in other years (1918; the customer's are 2004-2015): the facts keep it after.
+    guarded = job(photos=lambda: ["s"], photo_identification=True,
+                  picture_score=design_score(lambda links: {"1a": 2, "2a": 3, "3a": 170}[links[0].rsplit("/", 1)[1][:2]]))
+    guarded.items[3] = note(3, "10 Hryven", "1918")
+    guarded.compare_with_photo([])
+    guarded.finish([{"number": 2, "reasons": []}, {"number": 3, "reasons": []}, {"number": 1, "reasons": []}])
+    assert guarded.order == [2, 3, 1]  # 3 has the design, but its years are outside: the facts keep 2 first
+    off = job(photos=lambda: ["s"], picture_score=design_score(lambda links: 180 if "1a" in links[0] else 2))
+    off.items.update(same_facts)
+    off.compare_with_photo([1, 2])
+    off.finish([{"number": 2, "reasons": []}, {"number": 1, "reasons": []}])
+    assert off.order == [2, 1, 3]  # a thematic list or several items: the model's order, as before
+
+
 def test_the_card_says_why_the_ai_ranked_it_so():
     ref = ResultRef(id="numista-2", number=1, kind="banknote", numista_id="N#2", verification="verified",
                     ai_reasons=["closest_to_photo", "years_fit"])
