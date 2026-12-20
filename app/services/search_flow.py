@@ -554,10 +554,11 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         kind=state["item_kind"], chat_id=chat_id, refs=[r for r in shown if r.number in items], items=items,
         criteria=SearchCriteria(**state.get("criteria", {})), readings=list(state.get("photo_readings") or []),
         candidates=[Identification(**i) for i in state.get("identifications", [])],
-        photos=(lambda: picture_check.photo_signatures(photos))
+        photos=(lambda: picture_check.photo_designs(photos))
         if photos and deps.picture_similarity is not None else None,
         picture_score=deps.picture_similarity,
-        find_pictures=(lambda queries: [Picture(**p) for p in tools["find_pictures"].invoke({"queries": queries})])
+        find_pictures=(lambda queries, prefixes: [Picture(**p) for p in tools["find_pictures"].invoke(
+            {"queries": queries, "prefixes": prefixes})])
         if pictures_on else None,
         pictures_check=deps.pictures_check, photo_check=deps.photo_check)
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,

@@ -4,6 +4,7 @@ data, matched to the items locally, saved for Found (never Numista's pictures)."
 import pytest
 import requests
 
+from app.agent import pictures as pictures_module
 from app.agent.pictures import CommonsPictures, pictures_for, queries, values_in
 from app.agent.schemas import CatalogIds, CurrencyOverview, Identification, ItemDetails, Picture, SearchCriteria
 from tests.test_chats import client, describe  # noqa: F401 (client: a fixture)
@@ -99,7 +100,8 @@ class FakeSession:
         return Response()
 
 
-def test_commons_answers_are_read_cached_and_errors_give_no_pictures():
+def test_commons_answers_are_read_cached_and_errors_give_no_pictures(monkeypatch):
+    monkeypatch.setattr(pictures_module, "RETRY_AFTER", (0, 0))
     page = {"index": 1, "title": "File:Zimbabwe $10 billion 2008 Obverse.jpg", "imageinfo": [{
         "thumburl": "https://upload.wikimedia.org/x.jpg", "url": "https://upload.wikimedia.org/full.jpg",
         "descriptionurl": "https://commons.wikimedia.org/wiki/File:Z.jpg",
@@ -118,19 +120,23 @@ def test_commons_answers_are_read_cached_and_errors_give_no_pictures():
     assert failing.search("anything") == []
     busy = FakeSession({"error": {"code": "cirrussearch-too-busy-error"}})
     commons = CommonsPictures(session=busy)
-    assert commons.search("anything") == [] and busy.calls == 2  # tried once more, then no pictures
-    assert commons.search("anything") == [] and busy.calls == 4  # not cached: asked again next time
+    assert commons.search("anything") == [] and busy.calls == 3  # tried twice more, then no pictures
+    assert commons.search("anything") == [] and busy.calls == 6  # not cached: asked again next time
 
 
 class AskedSession(FakeSession):
-    def __init__(self, names):
+    def __init__(self, names, busy=False, files=()):
         super().__init__(None)
-        self.names, self.asked = names, []
+        self.names, self.asked, self.busy, self.files = names, [], busy, list(files)
 
     def get(self, url, params, timeout):
         self.asked.append(params)
         if params.get("list") == "search":
-            self.answer = {"query": {"search": [{"title": n} for n in self.names]}}
+            self.answer = {"error": {"code": "cirrussearch-too-busy-error"}} if self.busy else \
+                {"query": {"search": [{"title": n} for n in self.names]}}
+        elif params.get("list") == "allimages":  # file names beginning with the prefix (case matters)
+            self.answer = {"query": {"allimages": [{"name": f.replace(" ", "_")} for f in self.files
+                                                   if f.startswith(params["aiprefix"])]}}
         else:
             self.answer = {"query": {"pages": [  # in another order than asked
                 {"title": n, "imageinfo": [{"thumburl": f"https://u/{n}", "descriptionurl": f"https://c/{n}"}]}
@@ -138,19 +144,44 @@ class AskedSession(FakeSession):
         return super().get(url, params, timeout)
 
 
-def test_a_search_reads_500_names_and_asks_pictures_only_of_those_naming_the_face_value():
+def test_a_search_reads_200_names_and_asks_pictures_only_of_those_naming_the_face_value():
     names = [f"File:100 hryvnia {chr(97 + i % 26)}{i // 26}.jpg" for i in range(60)] + \
         ["File:10 Ukrainian hryvnia in 2015 Obverse.jpg", "File:Ukraine 10 hryvnia 2004 reverse.jpg"]
     session = AskedSession(names)
     found = CommonsPictures(session=session).search("10 hryvnia")
     search, details = session.asked
-    assert search["srlimit"] == "500" and "imageinfo" not in search.values()
+    assert search["srlimit"] == "200" and "imageinfo" not in search.values()
     assert details["titles"] == "File:10 Ukrainian hryvnia in 2015 Obverse.jpg|File:Ukraine 10 hryvnia 2004 reverse.jpg"
     assert [p.file for p in found] == details["titles"].split("|")  # in Commons' order
     none = AskedSession(["File:100 hryvnia.jpg"])
     assert CommonsPictures(session=none).search("10 hryvnia") == [] and len(none.asked) == 1
     plain = AskedSession([f"File:Karbovanets {i}.jpg" for i in range(70)])
     assert len(CommonsPictures(session=plain).search("karbovanets 1995")) == 50  # no face value: the first 50
+
+
+def test_a_busy_search_falls_back_to_the_files_whose_names_begin_like_the_query(monkeypatch):
+    monkeypatch.setattr(pictures_module, "RETRY_AFTER", (0, 0))
+    files = ["10 hryvnia 1992 front.jpg", "10 hryvnia 2006 back.jpg", "10-Hryvnia-2004-front.jpg",
+             "100 hryvnia 2014.jpg", "10 Hryvnia note.jpg"]
+    session = AskedSession([], busy=True, files=files)
+    found = CommonsPictures(session=session).search("10 Hryvnia")
+    assert [a["aiprefix"] for a in session.asked if a.get("list") == "allimages"] == ["10 hryvnia", "10-Hryvnia"]
+    assert [p.file for p in found] == ["File:10 hryvnia 1992 front.jpg", "File:10 hryvnia 2006 back.jpg",
+                                       "File:10-Hryvnia-2004-front.jpg"]  # 100 hryvnia names another value
+    by_prefix = AskedSession([], files=["10UAH2015avers.jpg", "10UAH2015revers.jpg"])
+    assert [p.side for p in CommonsPictures(session=by_prefix).by_prefix("10UAH")] == ["obverse", "reverse"]
+
+
+def test_file_names_match_a_record_by_any_form_of_its_currency_or_its_code():
+    record = ItemDetails(id="numista-202676", kind="banknote", title="10 Hryven", country="Ukraine",
+                         years="2006-2015", denomination="10", currency="", short_description="", obverse="",
+                         reverse="", record="summary")
+    files = [picture("Kyiv Fortress 10 hryvnia silver obverse.jpg", "obverse"),  # a coin: never for a banknote
+             picture("10 hryvnia note.jpg", ""),  # no year: after the files that name one of the item's years
+             picture("10 hryvnia 2006 back.jpg", "reverse"), picture("10UAH2015avers.jpg", "obverse"),
+             picture("10 hryvnia 1992 front.jpg", "obverse"), picture("10 RUB 2010.jpg", "")]
+    assert [p.file for p in pictures_module.fitting(record, files)] == [
+        "File:10 hryvnia 2006 back.jpg", "File:10UAH2015avers.jpg", "File:10 hryvnia note.jpg"]
 
 
 DEMO_FILES = [picture("Demo Republic 20 dollars 2003 obverse.jpg", "obverse"),

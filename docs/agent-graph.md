@@ -432,20 +432,26 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
 - `find_pictures` runs **after** the Numista lookup and the names, only for a list that is shown (not before a
   "more details, please" question).
 - Queries come from OUR data only: the items' names from our LLM ("karbovanets 1995", "Ukraine banknote 1995"), the
-  overview's currency names, or the customer's words. At most 3 queries, 2 at a time, cached for a day.
-- Matching by file name is local: the item's face value, years within the item's years, the currency (or the country
-  and a word for money); a Pick number decides alone; another country's file never fits.
+  overview's currency names, or the customer's words. At most 3 queries, one at a time (Commons answers parallel
+  searches "too busy" sooner), cached for a day. A search reads 200 file names and asks the pictures of up to 50
+  that name the face value.
+- Matching by file name is local: the item's face value, years within the item's years, the currency (any form of
+  its name: "hryvnia" / "hryven", or its ISO code: "10UAH2015avers.jpg"; or the country and a word for money); a
+  Pick number decides alone; another country's file never fits, nor a coin's file for a banknote (or the reverse).
+  Files naming one of the item's years come before files without a year.
 - Then the picture itself (`app/agent/picture_check.py`): the Commons picture and Numista's are downloaded into memory,
   trimmed, reduced to a difference hash (64 bits) and a colour layout, and compared; a Commons picture that looks
   different is not used. Numista's picture is dropped right after (never saved or logged). Numista's picture host
   challenges unknown clients (Cloudflare); by the site owner's decision the check sends a browser-like User-Agent
   ("Mozilla/5.0"). If it is refused anyway, the check says "not checked", pauses for 10 minutes, and the file-name
   match alone decides. Alike: (shape bits <= 11 and colour <= 0.09) or (bits <= 20 and colour <= 0.05), calibrated
-  on real karbovanets pictures (no other value passed; 22 of 34 same-item pairs did).
+  on real karbovanets pictures (no other value passed; 22 of 34 same-item pairs did); or the same printed design by
+  feature matching (25 or more matched points, OpenCV ORB, as in the ranking step's photo comparison).
 - At most the front and the back. Shown: Commons pictures first; otherwise Numista's while the memory has them.
   Found: Commons or the "no image" icon.
-- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error`: tried once more after 1 s, then
-  no pictures (never a failed search). The User-Agent names the app and its public contact
+- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error` (often, 20 Dec 2026): tried twice
+  more (after 1 s and 2.5 s), then the files whose names begin like the query ("10 hryvnia", "10-Hryvnia": a lookup
+  by name, `list=allimages`, which does not use the search engine); else no pictures (never a failed search). The User-Agent names the app and its public contact
   (`COMMONS_USER_AGENT` in config.py).
 
 ## A currency in general (`app/agent/overview.py`)

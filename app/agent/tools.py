@@ -31,12 +31,18 @@ def make_tools(picture_source: PictureSource | None = None) -> dict[str, BaseToo
     """picture_source: Wikimedia Commons (app/agent/pictures.py); None: no pictures are searched (tests, demo)."""
 
     @tool
-    def find_pictures(queries: list[str]) -> list[dict]:
-        """Free-licence pictures from Wikimedia Commons for short search phrases ("Ukraine banknote 1995"): file
-        name, picture link, file page, author, licence. The queries run in parallel."""
+    def find_pictures(queries: list[str], prefixes: list[str] | None = None) -> list[dict]:
+        """Free-licence pictures from Wikimedia Commons for short search phrases ("Ukraine banknote 1995") and
+        file-name beginnings ("10UAH", "10-Hryvnia"): file name, picture link, file page, author, licence."""
         if picture_source is None:
             return []
-        return [p.model_dump() for p in pictures.search_all(picture_source, queries)]
+        found = pictures.search_all(picture_source, queries)
+        by_prefix = getattr(picture_source, "by_prefix", None)
+        if by_prefix is not None:
+            seen = {p.image for p in found}
+            for prefix in prefixes or []:
+                found += [p for p in by_prefix(prefix) if p.image not in seen and not seen.add(p.image)]
+        return [p.model_dump() for p in found]
 
     return {t.name: t for t in (find_country, find_pictures)}
 

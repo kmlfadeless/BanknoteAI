@@ -4,8 +4,9 @@ what the tools may do and what the reasons may say.
 The model gets the customer's description and photo readings (our own data) and, for each shown catalog result, its
 list number, name, years and catalogue number (the site owner's decision, 20 Dec 2026: these may go to the model;
 nothing else of the catalog record does). Tools:
-- `compare_with_photo`: our local picture comparison of the customer's photo with each result's catalog picture: a
-  similarity 0..1 (the catalog picture is downloaded into memory and dropped; only the number goes to the model);
+- `compare_with_photo`: our local feature matching of the customer's photo with each result's catalog picture
+  (app/agent/picture_check.py): matched points, a score 0..1 and "same design" (the catalog picture is downloaded
+  into memory and dropped; only the numbers go to the model);
 - `score_parameters`: how each result fits what the customer said and the photo showed (country, face value,
   currency, years, design words, colours): our own labels and numbers, never the catalog text;
 - `search_free_pictures`: the model writes Wikimedia Commons searches for one result (its name, years, catalogue
@@ -29,7 +30,7 @@ from typing import Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from app.agent import countries, pictures, prompts
+from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
 from app.domain.denomination import compare_denominations, same_unit, unit_of, unit_of_record
@@ -60,7 +61,7 @@ REASONS = {
     "colours_fit": "colours fit",
     "free_picture_found": "free picture found",
 }
-LIKE, UNLIKE, CLOSEST_MARGIN = 0.6, 0.45, 0.02
+CLOSEST_MARGIN = 0.02
 
 
 @dataclass
@@ -74,9 +75,9 @@ class RankJob:
     criteria: SearchCriteria
     readings: list[dict] = field(default_factory=list)  # the customer's photo readings (ours)
     candidates: list[Identification] = field(default_factory=list)
-    photos: Callable[[], list] | None = None  # the customer's photo signatures (lazy; None: no photo)
-    picture_score: Callable[[list, list[str]], dict] | None = None  # (photo signatures, catalog links) -> score
-    find_pictures: Callable[[list[str]], list[Picture]] | None = None  # Commons search
+    photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: no photo)
+    picture_score: Callable[[list, list[str]], dict] | None = None  # (photo keypoints, catalog links) -> score
+    find_pictures: Callable[[list[str], list[str]], list[Picture]] | None = None  # Commons: searches, prefixes
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] | None = None
     photo_check: Callable[[str, list[Picture], str], tuple[list[Picture], str]] | None = None
     photo_scores: dict[int, dict] = field(default_factory=dict)
@@ -125,10 +126,12 @@ class RankJob:
                 continue
             result = self.photo_scores[number]
             out.append({"number": number, "photo_similarity": result.get("score"),
-                        **({"strict_match": result["alike"]} if "alike" in result else {}),
+                        **({k: result[k] for k in ("points", "same_design") if k in result}),
                         **({"why": result["why"]} if result.get("why") else {})})
-        return {"results": out, "scale": "0 = unrelated, 1 = the same picture; above 0.6 looks alike. A rough "
-                "signal: a photo at an angle or on a busy background scores lower."}
+        return {"results": out, "scale": f"matched points of the printed design: {picture_check.SAME_DESIGN} or "
+                f"more = the same design (another issue of one design matches too); under "
+                f"{picture_check.OTHER_DESIGN} = another design. photo_similarity = points / {picture_check.FULL_SCORE},"
+                " at most 1. Strong evidence: put results of another design after those of the same design."}
 
     def score_parameters(self, numbers: list[int]) -> dict:
         numbers = self._numbers("score_parameters", numbers)
@@ -137,18 +140,21 @@ class RankJob:
         return {"results": [{"number": n, **self.parameters[n]} for n in numbers],
                 "note": "unknown: nothing to compare (the customer did not say, or the catalog summary lacks it)"}
 
-    def search_free_pictures(self, number: int, queries: list[str]) -> dict:
+    def search_free_pictures(self, number: int, queries: list[str], prefixes: list[str] | None = None) -> dict:
         [number] = self._numbers("search_free_pictures", [number])
         if self.find_pictures is None:
             raise ToolRefused("search_free_pictures", "picture search is off")
-        asked = [" ".join(q.split())[:80] for q in queries if q and q.strip()][:MAX_QUERIES]
+        clean = lambda texts: [" ".join(t.split())[:80] for t in texts or [] if t and t.strip()][:MAX_QUERIES]  # noqa: E731
+        asked, starts = clean(queries), clean(prefixes)
         turn = budget.current()
-        if turn is not None:
-            asked = asked[:max(0, turn.remaining("picture_queries"))]
-            if not asked:
+        if turn is not None:  # searches and prefix lookups count alike
+            room = max(0, turn.remaining("picture_queries"))
+            asked = asked[:room]
+            starts = starts[:max(0, room - len(asked))]
+            if not (asked or starts):
                 raise ToolRefused("search_free_pictures", "picture search budget of this message used up")
-            turn.charge("picture_queries", len(asked))
-        found = self.find_pictures(asked)
+            turn.charge("picture_queries", len(asked) + len(starts))
+        found = self.find_pictures(asked, starts)
         item = self.items[number]
         fitting = pictures.fitting(item, found)
         kept, verdict = (self.pictures_check(fitting, item.image_urls) if fitting and self.pictures_check
@@ -162,7 +168,7 @@ class RankJob:
         shown = [p.model_copy(update={"check": state}) for p in pictures.front_and_back(kept)]
         if shown:
             self.found_pictures[number] = shown
-        return {"number": number, "queries": asked, "files_found": len(found), "fit_this_result_by_name": len(fitting),
+        return {"number": number, "queries": asked, "prefixes": starts, "files_found": len(found), "fit_this_result_by_name": len(fitting),
                 "kept": len(shown), "checked": checked or "not checked",
                 "files": [p.file for p in shown], "licences": sorted({p.licence for p in shown if p.licence})}
 
@@ -231,13 +237,15 @@ class RankJob:
         if reason not in REASONS:
             return False
         photo = self.photo_scores.get(number, {})
-        score = photo.get("score")
+        score, points = photo.get("score"), photo.get("points")
         fit = self.parameters.get(number, {})
         scores = [s.get("score") for s in self.photo_scores.values() if s.get("score") is not None]
+        same = bool(photo.get("same_design"))
         return {
-            "closest_to_photo": score is not None and len(scores) > 1 and score >= max(scores) - CLOSEST_MARGIN,
-            "looks_like_photo": score is not None and (score >= LIKE or bool(photo.get("alike"))),
-            "differs_from_photo": score is not None and score < UNLIKE and not photo.get("alike"),
+            # Only a result of the photo's design can be the closest, and only among others compared.
+            "closest_to_photo": same and len(scores) > 1 and score >= max(scores) - CLOSEST_MARGIN,
+            "looks_like_photo": same,
+            "differs_from_photo": points is not None and points < picture_check.OTHER_DESIGN,
             "no_picture_to_compare": number in self.photo_scores and score is None,
             "face_value_fits": fit.get("face_value") == "match",
             "currency_fits": fit.get("currency") == "same",

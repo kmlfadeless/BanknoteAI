@@ -55,11 +55,13 @@ def test_the_photo_score_is_only_a_number_and_the_catalog_picture_is_not_returne
 
     def score(photos, links):
         asked.append(links)
-        return {"score": 0.81 if "2a" in links[0] else 0.4, "alike": "2a" in links[0]}
+        points = 97 if "2a" in links[0] else 4
+        return {"score": round(points / 120, 2), "points": points, "same_design": points >= 20}
 
-    ranked = job(photos=lambda: ["signature"], picture_score=score)
+    ranked = job(photos=lambda: ["keypoints"], picture_score=score)
     answer = ranked.compare_with_photo([])
-    assert [r["photo_similarity"] for r in answer["results"]] == [0.4, 0.81, 0.4]
+    assert [r["photo_similarity"] for r in answer["results"]] == [0.03, 0.81, 0.03]
+    assert [r["same_design"] for r in answer["results"]] == [False, True, False]
     assert "img.example" not in json.dumps(answer)  # the model never gets the catalog's picture links
     ranked.compare_with_photo([2])
     assert len(asked) == 3  # compared once per result
@@ -75,7 +77,7 @@ def test_the_models_picture_search_puts_checked_free_pictures_on_the_card():
                      page="https://commons.example/a", licence="CC BY-SA 4.0", side="obverse"),
              Picture(file="File:Cat.jpg", image="https://upload.example/cat.jpg", page="p")]
     asked = []
-    ranked = job(find_pictures=lambda queries: asked.append(queries) or files,
+    ranked = job(find_pictures=lambda queries, prefixes: asked.append(queries) or files,
                  pictures_check=lambda found, numista: (found, f"{len(found)} of {len(found)} look alike"))
     turn = budget.TurnBudget()
     with budget.opened(turn):
@@ -87,8 +89,13 @@ def test_the_models_picture_search_puts_checked_free_pictures_on_the_card():
     assert shown.check == "verified" and shown.licence == "CC BY-SA 4.0"
 
 
+def design_score(points):
+    return lambda photos, links: {"score": round(min(1, points(links) / 120), 2), "points": points(links),
+                                  "same_design": points(links) >= 20}
+
+
 def test_the_order_keeps_every_result_and_only_supported_reasons():
-    ranked = job(photos=lambda: ["s"], picture_score=lambda p, links: {"score": 0.8 if "2a" in links[0] else 0.3})
+    ranked = job(photos=lambda: ["s"], picture_score=design_score(lambda links: 96 if "2a" in links[0] else 3))
     ranked.compare_with_photo([])
     ranked.score_parameters([])
     answer = ranked.finish([{"number": 2, "reasons": ["closest_to_photo", "years_fit", "currency_fits", "made_up"]},
@@ -106,19 +113,54 @@ def test_the_card_says_why_the_ai_ranked_it_so():
     assert status_label(ref).endswith("AI ranking: closest to your photo, years fit")
 
 
-def test_photo_similarity_is_high_for_the_same_picture_and_lower_for_another():
-    def jpeg(colour, stripes):
-        image = Image.new("RGB", (160, 80), colour)
-        for x in range(0, 160, stripes):
-            image.paste((0, 0, 0), (x, 0, x + 4, 80))
-        out = io.BytesIO()
-        image.save(out, "JPEG")
-        return out.getvalue()
+def test_closest_to_the_photo_needs_the_same_design_not_just_the_highest_low_score():
+    # The 1992 export: every result of another design, scores 0.14-0.28; "closest" was given to a 0.28.
+    ranked = job(photos=lambda: ["s"], picture_score=design_score(lambda links: {"1a": 5, "2a": 7, "3a": 2}[
+        links[0].rsplit("/", 1)[1][:2]]))
+    ranked.compare_with_photo([])
+    ranked.finish([{"number": 2, "reasons": ["closest_to_photo", "looks_like_photo"]},
+                   {"number": 1, "reasons": ["differs_from_photo"]}])
+    assert ranked.reasons == {2: [], 1: ["differs_from_photo"]}
 
-    red = picture_check.photo_signatures([base64.b64encode(jpeg((220, 60, 80), 20)).decode()])
-    same = picture_check.signature(jpeg((220, 60, 80), 20))
-    other = picture_check.signature(jpeg((40, 90, 220), 37))
-    assert picture_check.similarity(red, same) > 0.9 > picture_check.similarity(red, other)
+
+def note_picture(seed, tilt=0.0, background=None):
+    """A synthetic 'printed design' (seeded shapes and lines), optionally photographed at an angle on a table."""
+    import numpy as np
+    from PIL import ImageDraw
+
+    rng = np.random.default_rng(seed)
+    image = Image.new("RGB", (480, 240), (230, 200, 200))
+    draw = ImageDraw.Draw(image)
+    for _ in range(140):
+        x, y = rng.integers(0, 480), rng.integers(0, 240)
+        size = int(rng.integers(4, 30))
+        colour = tuple(int(c) for c in rng.integers(0, 200, 3))
+        if rng.random() < 0.5:
+            draw.rectangle((x, y, x + size, y + size // 2), outline=colour, width=2)
+        else:
+            draw.line((x, y, x + size, y + int(rng.integers(-20, 20))), fill=colour, width=2)
+    if tilt:
+        import cv2
+
+        canvas = np.full((420, 720, 3), background or (110, 72, 40), np.uint8)
+        source = np.float32([[0, 0], [480, 0], [480, 240], [0, 240]])
+        target = np.float32([[120 + 60 * tilt, 90], [600, 80 + 40 * tilt], [610, 330], [110, 320 - 30 * tilt]])
+        warped = cv2.warpPerspective(np.array(image), cv2.getPerspectiveTransform(source, target), (720, 420))
+        mask = warped.sum(axis=2) > 0
+        canvas[mask] = warped[mask]
+        image = Image.fromarray(canvas)
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=75)
+    return out.getvalue()
+
+
+def test_the_same_design_matches_in_a_photo_at_an_angle_and_another_design_does_not():
+    [photo] = picture_check.photo_designs([base64.b64encode(note_picture(1, tilt=1.0)).decode()])
+    same = picture_check.design(note_picture(1))
+    other = picture_check.design(note_picture(2))
+    same_points, other_points = picture_check.matched_points(photo, same), picture_check.matched_points(photo, other)
+    assert same_points >= picture_check.SAME_DESIGN and other_points < picture_check.OTHER_DESIGN, (same_points,
+                                                                                                   other_points)
 
 
 # --- The step in a search -------------------------------------------------------------------------------------------

@@ -202,4 +202,4 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture(autouse=True)
 def no_retry_wait(monkeypatch):
     """Commons retries a busy search after a pause: none in tests."""
-    monkeypatch.setattr("app.agent.pictures.RETRY_AFTER", 0)
+    monkeypatch.setattr("app.agent.pictures.RETRY_AFTER", (0, 0))
