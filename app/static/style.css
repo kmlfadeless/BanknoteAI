@@ -221,7 +221,16 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
                transition: border-color .15s, background .15s; }
 .result-card:hover { border-color: var(--gold); }
 .result-card.is-mine { border-color: var(--green-mid); background: var(--green-soft); }
-.result-about { flex: 1; min-width: 0; }
+/* The text goes under the pictures when there is no room beside them (a phone), never into a narrow column. */
+.result-about { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+/* The catalog record on Numista: a button, not a small grey link (easy to miss, hard to tap). */
+.numista-button { display: inline-flex; align-items: center; gap: .35rem; margin: .45rem 0 .15rem;
+                  padding: .35rem .9rem; min-height: 2.4rem; border: 1px solid var(--gold);
+                  border-radius: 999px; background: var(--gold-pale); color: var(--green); font-weight: 600;
+                  font-size: .92rem; line-height: 1.2; text-decoration: none; position: relative; }
+.numista-button:hover { background: var(--gold-light); color: var(--green); }
+.numista-button:focus-visible { outline: 2px solid var(--green-mid); outline-offset: 2px; }
+@media (pointer: coarse) { .numista-button { min-height: 2.75rem; padding: .45rem 1.1rem; } }
 .result-card > .item-more, .result-card > .card-actions { flex: 0 0 100%; margin: 0; }
 .button.small { padding: .3rem .8rem; font-size: .86rem; }
 .result-status { color: var(--muted, #666); }
