@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 PREFERENCE = "store_photos"  # models.Preferences key: "1" saves, anything else does not
+THUMB_SIDE = 320  # the "My photos" grid shows this small version, made from the saved photo when asked
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,19 @@ class StoredPhoto:
     user_id: str
     jpeg: bytes
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+def thumbnail(jpeg: bytes, side: int = THUMB_SIDE) -> bytes:
+    """A small JPEG of a saved photo (at most `side` px on its longest side), made in memory, never stored."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(jpeg)) as image:
+        image.thumbnail((side, side))
+        out = io.BytesIO()
+        image.convert("RGB").save(out, "JPEG", quality=80)
+    return out.getvalue()
 
 
 def new_id() -> str:
@@ -43,12 +57,17 @@ class InMemoryPhotoStore:
             photo = self._photos.get(photo_id)
         return photo.jpeg if photo and photo.user_id == user_id and photo.chat_id == chat_id else None
 
-    def of_user(self, user_id: str) -> list[dict]:
-        """The customer's photos, newest first, without their bytes."""
+    def of_user(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[dict]:
+        """The customer's photos, newest first (ties by id), without their bytes; offset/limit: one page."""
         with self._lock:
             photos = [p for p in self._photos.values() if p.user_id == user_id]
-        photos.sort(key=lambda p: p.created_at, reverse=True)
+        photos.sort(key=lambda p: (-p.created_at.timestamp(), p.id))
+        photos = photos[offset:None if limit is None else offset + limit]
         return [{"id": p.id, "chat_id": p.chat_id, "created_at": p.created_at} for p in photos]
+
+    def count_of_user(self, user_id: str) -> int:
+        with self._lock:
+            return sum(1 for p in self._photos.values() if p.user_id == user_id)
 
     def ids_of_chat(self, chat_id: str) -> set[str]:
         with self._lock:
@@ -83,10 +102,15 @@ class PostgresPhotoStore:
                                (photo_id, chat_id, user_id)).fetchone()
         return bytes(row["jpeg"]) if row else None
 
-    def of_user(self, user_id: str) -> list[dict]:
+    def of_user(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[dict]:
         with self._pool.connection() as conn:
             return conn.execute("SELECT id, chat_id, created_at FROM chat_photos WHERE user_id = %s "
-                                "ORDER BY created_at DESC, id", (user_id,)).fetchall()
+                                "ORDER BY created_at DESC, id OFFSET %s LIMIT %s", (user_id, offset, limit)).fetchall()
+
+    def count_of_user(self, user_id: str) -> int:
+        with self._pool.connection() as conn:
+            return conn.execute("SELECT count(*) AS n FROM chat_photos WHERE user_id = %s",
+                                (user_id,)).fetchone()["n"]
 
     def ids_of_chat(self, chat_id: str) -> set[str]:
         with self._pool.connection() as conn:

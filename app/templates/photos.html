@@ -1,20 +1,24 @@
 {% extends "base.html" %}
+{% from "_pager.html" import pager %}
 {% block title %}My photos · {{ app_name }}{% endblock %}
 {% block content %}
 <h1>My photos</h1>
 <p class="updated">The photos you uploaded for a search while <a href="{{ url_for('chat.search_settings') }}">Save my
 photos</a> was on. Only you see them. Removing a photo keeps what was read from it in its chat.</p>
 <p id="photos-empty" {% if photos %}hidden{% endif %}>No saved photos.</p>
-<ul class="my-photos">
+{{ pager('chat.my_photos', page, pages) }}
+<ul class="my-photos" data-page="{{ page }}" data-pages="{{ pages }}">
 {% for photo in photos %}
     <li data-photo="{{ photo.id }}">
-        <a href="{{ photo.url }}" target="_blank"><img src="{{ photo.url }}" alt="Your photo" loading="lazy"></a>
+        <a href="{{ photo.url }}" target="_blank"><img src="{{ photo.thumb_url }}" alt="Your photo" loading="lazy"
+           width="320" height="213"></a>
         <button type="button" class="remove-x" data-remove aria-label="Remove this photo" title="Remove this photo">×</button>
         <p><a href="{{ url_for('chat.show_chat', chat_id=photo.chat_id) }}">{{ photo.chat_title }}</a><br>
         <span class="source">{{ photo.created_at | local_time }}</span></p>
     </li>
 {% endfor %}
 </ul>
+{{ pager('chat.my_photos', page, pages) }}
 <dialog id="remove-dialog" aria-labelledby="remove-title">
     <form method="dialog">
         <h2 id="remove-title" style="margin-top:0">Remove this photo?</h2>

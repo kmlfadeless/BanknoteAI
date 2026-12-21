@@ -1,17 +1,25 @@
 {
  "chat_title": "Demo Republic dollars",
  "found_count": 1,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
    "picker": {
-    "footer": "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
+    "footer": "It is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is different), and I'll help you search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
     "intro": "I found one possible banknote. Open **More details** to compare it with yours:",
     "items": [
      {
       "ai": false,
+      "buyable": true,
       "checkable": false,
       "country": "Demo Republic",
+      "history_available": true,
       "ids": "",
       "images": [],
       "note": "",
@@ -24,17 +32,21 @@
       "years": "2010"
      }
     ],
-    "mine_buttons": true,
-    "mine_label": "This is mine",
+    "mine_buttons": false,
+    "mine_label": "Confirm match",
     "more_search": true,
-    "revision": 2
+    "not_mine_button": true,
+    "not_mine_label": "Not this one",
+    "revision": 2,
+    "saving": false
    },
    "role": "assistant",
-   "text": "I found one possible banknote. Open **More details** to compare it with yours:\n1. **50 Demo Dollars (Demo Republic)**, 2010\n   Source: Numista · N#D3\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
+   "text": "I found one possible banknote. Open **More details** to compare it with yours:\n1. **50 Demo Dollars (Demo Republic)**, 2010\n   Source: Numista · N#D3\n\nIt is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is different), and I'll help you search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
   }
  ],
  "mine": [],
  "more_search": true,
+ "not_mine": [],
  "phase": "results",
  "photo_offered": false,
  "usage": {
@@ -61,5 +73,9 @@
   }
  },
  "user_photos": null,
- "user_text": null
+ "user_text": null,
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }

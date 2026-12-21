@@ -1,15 +1,22 @@
 {
  "chat_title": "Banknote, not described yet",
  "found_count": 0,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
    "role": "assistant",
-   "text": "A banknote. Is it modern (still issued) or historical? Choose below, or choose Unknown."
+   "text": "A banknote. Is it modern (issued in the last 25 years) or historical? Choose below, or choose Unknown."
   }
  ],
  "mine": [],
  "more_search": false,
+ "not_mine": [],
  "phase": "choose_era",
  "photo_offered": false,
  "usage": {
@@ -36,5 +43,9 @@
   }
  },
  "user_photos": null,
- "user_text": null
+ "user_text": null,
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }
