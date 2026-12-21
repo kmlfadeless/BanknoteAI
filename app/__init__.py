@@ -46,6 +46,7 @@ def create_app(config_class: type = Config) -> Flask:
                                                       "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET",
                                                       "LLM_USER_DAILY_LIMIT")},
             model_choices=app.config["LLM_MODEL_CHOICES"],
+            counter_secret=app.config["SECRET_KEY"],
         )
 
     from app.services.models import parse_choices

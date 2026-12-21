@@ -11,6 +11,7 @@ is active.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -83,14 +84,22 @@ class ShortTermMemory:
             return {"chats": len(self._chats), "items": sum(len(s) for _, s in self._chats.values()),
                     "ttl_seconds": self._ttl}
 
-    def start_janitor(self, interval: float = PURGE_INTERVAL) -> threading.Event:
+    def start_janitor(self, interval: float = PURGE_INTERVAL, also: tuple[Callable[[], object], ...] = ()
+                      ) -> threading.Event:
         """One daemon thread that expires data on schedule (reads by the page's polling do not keep it alive:
-        only catalog actions touch it). Returns the event that stops it."""
+        only catalog actions touch it), and runs the other cleanups in `also` (the service's: photos kept for the
+        picture check, expired app sign-ins, earlier days' usage counters); one failing cleanup does not stop the
+        others or the thread. Returns the event that stops it."""
         stop = threading.Event()
 
         def run() -> None:
             while not stop.wait(interval):
                 self.purge()
+                for cleanup in also:
+                    try:
+                        cleanup()
+                    except Exception:  # e.g. the database is briefly unreachable: the next round tries again
+                        logging.getLogger(__name__).exception("scheduled cleanup failed")
 
         threading.Thread(target=run, name="short-term-memory-janitor", daemon=True).start()
         return stop

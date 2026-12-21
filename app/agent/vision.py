@@ -142,7 +142,8 @@ class SameNote(BaseModel):
 
 class RecentPhotos:
     """The customer's reduced photos of a chat, in the server's memory only, for the picture check after the search
-    (`PhotoCheck`); gone after MAX_AGE seconds, when the chat is deleted, or when the server restarts."""
+    (`PhotoCheck`); gone after MAX_AGE seconds (`purge`, run by the service's janitor every few minutes, also when
+    nobody uses the chat again), when the chat is deleted, or when the server restarts."""
 
     MAX_AGE = 3600
     MAX_CHATS = 200
@@ -157,6 +158,7 @@ class RecentPhotos:
 
     def keep(self, chat_id: str, photos: list[str]) -> None:
         with self._lock:
+            self._expire()
             self._photos.pop(chat_id, None)
             self._photos[chat_id] = (self._clock(), list(photos))
             while len(self._photos) > self.MAX_CHATS:
@@ -173,6 +175,17 @@ class RecentPhotos:
     def forget(self, chat_id: str) -> None:
         with self._lock:
             self._photos.pop(chat_id, None)
+
+    def purge(self) -> int:
+        """Drops every expired chat's photos now; returns how many chats still have photos."""
+        with self._lock:
+            self._expire()
+            return len(self._photos)
+
+    def _expire(self) -> None:
+        now = self._clock()
+        for chat_id in [c for c, (kept, _) in self._photos.items() if now - kept >= self.MAX_AGE]:
+            del self._photos[chat_id]
 
 
 class VisionAnalyzer:

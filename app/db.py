@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS api_quota (
 );
 CREATE TABLE IF NOT EXISTS api_quota_user (
     provider    text NOT NULL,
-    user_id     text NOT NULL,
-    day         text NOT NULL,                   -- "2026-12-18"
+    user_id     text NOT NULL,                   -- "p:" + keyed pseudonym of the account (quota.counter_key)
+    day         text NOT NULL,                   -- "2026-12-18": earlier days are purged (quota.purge_user_counters)
     used        integer NOT NULL DEFAULT 0,
     PRIMARY KEY (provider, user_id, day)
 );
