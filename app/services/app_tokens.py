@@ -111,6 +111,12 @@ class InMemoryAppTokens:
         with self._lock:
             self._tokens = {k: v for k, v in self._tokens.items() if v[0]["id"] != user_id}
 
+    def purge_expired(self) -> None:
+        """Expired sign-ins and the name and email kept with them (the service's janitor, every few minutes)."""
+        with self._lock:
+            now = self._now()
+            self._tokens = {k: v for k, v in self._tokens.items() if v[1] > now}
+
 
 class PostgresAppTokens:
     """Table app_tokens (app/db.py): the token's hash, the account, and when it expires."""
@@ -148,3 +154,8 @@ class PostgresAppTokens:
     def revoke_user(self, user_id: str) -> None:
         with self._pool.connection() as conn:
             conn.execute("DELETE FROM app_tokens WHERE user_id = %s", (user_id,))
+
+    def purge_expired(self) -> None:
+        """Expired sign-ins and the name and email kept with them (the service's janitor, every few minutes)."""
+        with self._pool.connection() as conn:
+            conn.execute("DELETE FROM app_tokens WHERE expires_at <= %s", (self._now(),))

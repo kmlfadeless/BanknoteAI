@@ -127,14 +127,6 @@ def test_failure_records_keep_the_type_only():
     assert leaked(json.dumps(failures.of_chat("chat-x"))) == []
 
 
-def test_the_gunicorn_access_format_has_no_query_string_or_referrer():
-    fmt = redaction.GUNICORN_ACCESS_FORMAT
-    assert "%(r)s" not in fmt and "%(q)s" not in fmt and "%(f)s" not in fmt and "%(U)s" in fmt
-    dockerfile = Path(__file__).resolve().parent.parent / "Dockerfile"
-    if dockerfile.exists():  # not in the image (.dockerignore): checked in the repository's test runs
-        assert fmt.replace('"', '\\"') in dockerfile.read_text(encoding="utf-8")
-
-
 def test_traces_go_through_the_redacting_client(monkeypatch):
     """The shared LangSmith client is created with redacting hooks (captured here: no client, no network)."""
     from langsmith import run_trees

@@ -16,11 +16,19 @@ The period is the calendar month in UTC (an assumption: check the provider's res
 `InMemoryQuota` is for local runs and tests (per process). `PostgresQuota` is for deployments: one row per
 (provider, period), updated with a single conditional UPDATE, so concurrent threads, processes and restarts
 share one count. If the store cannot be reached, real traffic is refused (fail closed).
+
+Per-customer daily counters (catalog lookups, AI model calls) are kept under a keyed pseudonym of the account
+(`counter_key`: HMAC-SHA256 with the app's secret key), never the Google account id, and only for the current UTC
+day: `purge()` (the service's janitor, every few minutes) deletes earlier days. They are not deleted with the
+account, so removing an account and signing in again does not reset today's limits; by the next UTC day they are gone.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -70,6 +78,31 @@ def day_of(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m-%d")
 
 
+PSEUDONYM_PREFIX = "p:"
+
+
+def counter_key(secret: str | bytes, user_id: str) -> str:
+    """The pseudonym a customer's daily counters are stored under: stable for an account (also after it is removed
+    and created again), not reversible without the app's secret key."""
+    key = secret.encode("utf-8") if isinstance(secret, str) else secret
+    return PSEUDONYM_PREFIX + hmac.new(key, user_id.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def purge_user_counters(pool, provider: str, today: str, key: Callable[[str], str]) -> None:
+    """Deletes the daily counters of earlier days, and stores counters of today written under a raw account id (by
+    versions before the pseudonyms) under the pseudonym instead, adding them up, so no limit is reset."""
+    with pool.connection() as conn, conn.transaction():
+        conn.execute("DELETE FROM api_quota_user WHERE provider = %s AND day < %s", (provider, today))
+        legacy = conn.execute("SELECT user_id, day, used FROM api_quota_user WHERE provider = %s "
+                              "AND user_id NOT LIKE 'p:%%'", (provider,)).fetchall()
+        for row in legacy:
+            conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES (%s, %s, %s, %s) "
+                         "ON CONFLICT (provider, user_id, day) DO UPDATE SET used = api_quota_user.used + "
+                         "EXCLUDED.used", (provider, key(row["user_id"]), row["day"], row["used"]))
+            conn.execute("DELETE FROM api_quota_user WHERE provider = %s AND user_id = %s AND day = %s",
+                         (provider, row["user_id"], row["day"]))
+
+
 class Quota(Protocol):
     def reserve(self, user_id: str | None, family: str) -> None:
         """Count one attempt, or raise QuotaRefused. Called before the request is sent."""
@@ -77,11 +110,15 @@ class Quota(Protocol):
     def status(self) -> dict:
         """Counts for the developer view: period, used by the app, usable, remaining."""
 
+    def purge(self) -> None:
+        """Deletes the per-customer counters of earlier days."""
+
 
 class InMemoryQuota:
-    def __init__(self, policy: QuotaPolicy | None = None, now=lambda: datetime.now(UTC)) -> None:
+    def __init__(self, policy: QuotaPolicy | None = None, now=lambda: datetime.now(UTC), secret: str = "") -> None:
         self.policy = policy or QuotaPolicy()
         self._now = now
+        self._secret = secret
         self._lock = threading.Lock()
         self._used: dict[str, int] = {}
         self._users: dict[tuple[str, str], int] = {}
@@ -90,6 +127,7 @@ class InMemoryQuota:
     def reserve(self, user_id: str | None, family: str) -> None:
         now = self._now()
         period, day = period_of(now), day_of(now)
+        user_id = counter_key(self._secret, user_id) if user_id else None
         with self._lock:
             if self._used.get(period, 0) + 1 > self.policy.usable(period):
                 raise QuotaRefused("monthly", "The catalog's monthly allowance for this app is used up.")
@@ -107,18 +145,29 @@ class InMemoryQuota:
         return {"period": period, "used_by_app": used, "usable": usable, "remaining": max(0, usable - used),
                 "by_family": dict(self.by_family), "store": "memory"}
 
+    def purge(self) -> None:
+        today = day_of(self._now())
+        with self._lock:
+            self._users = {k: v for k, v in self._users.items() if k[1] >= today}
+
 
 class PostgresQuota:
     """Aggregate counters only (tables api_quota, api_quota_user: app/db.py)."""
 
-    def __init__(self, pool, policy: QuotaPolicy | None = None, now=lambda: datetime.now(UTC)) -> None:
+    def __init__(self, pool, policy: QuotaPolicy | None = None, now=lambda: datetime.now(UTC),
+                 secret: str = "") -> None:
         self._pool = pool
         self.policy = policy or QuotaPolicy()
         self._now = now
+        self._secret = secret
+
+    def purge(self) -> None:
+        purge_user_counters(self._pool, PROVIDER, day_of(self._now()), lambda u: counter_key(self._secret, u))
 
     def reserve(self, user_id: str | None, family: str) -> None:
         now = self._now()
         period, day = period_of(now), day_of(now)
+        user_id = counter_key(self._secret, user_id) if user_id else None
         usable = self.policy.usable(period)
         try:
             with self._pool.connection() as conn, conn.transaction():
@@ -171,35 +220,46 @@ MODEL_LIMIT_MESSAGE = "You have reached today's limit of AI answers. Please come
 
 
 class InMemoryModelAllowance:
-    def __init__(self, daily_limit: int = 150, now=lambda: datetime.now(UTC)) -> None:
+    def __init__(self, daily_limit: int = 150, now=lambda: datetime.now(UTC), secret: str = "") -> None:
         self.daily_limit = daily_limit
         self._now = now
+        self._secret = secret
         self._lock = threading.Lock()
         self._used: dict[tuple[str, str], int] = {}
 
     def check(self, user_id: str) -> None:
         with self._lock:
-            if self._used.get((user_id, day_of(self._now())), 0) >= self.daily_limit:
+            if self._used.get((counter_key(self._secret, user_id), day_of(self._now())), 0) >= self.daily_limit:
                 raise QuotaRefused("model_daily", MODEL_LIMIT_MESSAGE)
 
     def add(self, user_id: str, calls: int) -> None:
         if calls > 0:
-            key = (user_id, day_of(self._now()))
+            key = (counter_key(self._secret, user_id), day_of(self._now()))
             with self._lock:
                 self._used[key] = self._used.get(key, 0) + calls
 
+    def purge(self) -> None:
+        today = day_of(self._now())
+        with self._lock:
+            self._used = {k: v for k, v in self._used.items() if k[1] >= today}
+
 
 class PostgresModelAllowance:
-    def __init__(self, pool, daily_limit: int = 150, now=lambda: datetime.now(UTC)) -> None:
+    def __init__(self, pool, daily_limit: int = 150, now=lambda: datetime.now(UTC), secret: str = "") -> None:
         self._pool = pool
         self.daily_limit = daily_limit
         self._now = now
+        self._secret = secret
+
+    def purge(self) -> None:
+        purge_user_counters(self._pool, MODEL_PROVIDER, day_of(self._now()), lambda u: counter_key(self._secret, u))
 
     def check(self, user_id: str) -> None:
         try:
             with self._pool.connection() as conn:
                 row = conn.execute("SELECT used FROM api_quota_user WHERE provider = %s AND user_id = %s AND day = %s",
-                                   (MODEL_PROVIDER, user_id, day_of(self._now()))).fetchone()
+                                   (MODEL_PROVIDER, counter_key(self._secret, user_id),
+                                    day_of(self._now()))).fetchone()
         except Exception as error:  # the count cannot be trusted: no model calls (fail closed)
             raise QuotaRefused("store_unavailable", "The assistant is paused: its usage counter is not available.") \
                 from error
@@ -211,4 +271,4 @@ class PostgresModelAllowance:
             with self._pool.connection() as conn:
                 conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES (%s, %s, %s, %s) "
                              "ON CONFLICT (provider, user_id, day) DO UPDATE SET used = api_quota_user.used + %s",
-                             (MODEL_PROVIDER, user_id, day_of(self._now()), calls, calls))
+                             (MODEL_PROVIDER, counter_key(self._secret, user_id), day_of(self._now()), calls, calls))
