@@ -646,13 +646,19 @@ Every item of the list, in the browser (`render.result_items`, built when shown,
   watermark, demonetization, comments, and **Show printing figures** (one request on the click). Once the
   short-term memory has expired, opening it fetches the details again; if the catalog has nothing, our LLM's
   description
-- **Confirm match** (green, not in a currency overview): Found keeps only that item, and a "Yours" badge marks it
-- **Not this one** (next to **Confirm match** when a list has one item: it is saved as the answer;
+- **Confirm match** (green, for a list of several, not in a currency overview): Found keeps only that item, and a
+  "Yours" badge marks it
+- **Not this one** (instead of **Confirm match** when a list has one item: it is saved to Found without a
+  confirmation, and History and Where to buy work at once;
   `POST /api/chat/<id>/not-mine`, no LLM): the item leaves Found and later searches of the chat, a "Not
   yours" badge marks it, and the reply says what to tell for a new search (and offers **One more search** while a
   plan is left). Saying "not this one" about the only result, with nothing new, does the same
-- **History** and **Where to buy** (quieter buttons, for results with our own identification): the customer's
-  request to the goals agent (`POST /api/chat/<id>/history`, `/offers`: a chat turn)
+- **History** and **Where to buy** (quieter buttons in the same row, for results with our own identification): the
+  customer's request to the goals agent (`POST /api/chat/<id>/history`, `/offers`: a chat turn). With an
+  introduction shown the button says **Full history**, and it goes once the full story is in the chat; **Where to
+  buy** goes while offers are shown (it stays after a failed search, to try again). The pages decide this from the
+  saved chat, so a reload asks nothing again. Offers: a table (seller, listing, price or "see listing", link), on a
+  phone one small card per offer
 
 Older chats may still show item cards (`render.card_view`): drawn as they were, without buttons.
 

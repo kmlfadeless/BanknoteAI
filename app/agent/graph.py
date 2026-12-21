@@ -822,11 +822,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         user_id = runtime.context.user_id
         selected = set(state.get("selected_item_ids", []))
         return goal_agent.GoalJob(
-            kind=state["item_kind"], items=goal_agent.items_of(shown(state), state["item_kind"], selected,
-                                                               render.status_label),
+            kind=state["item_kind"], items=goal_agent.items_of(
+                shown(state), state["item_kind"], selected, render.status_label,
+                lambda ref: deps.memory.get(runtime.context.chat_id, ref.catalog_key) if ref.catalog_key else None),
             country=deps.country_of(user_id) if deps.country_of else offers.DEFAULT,
             wants=state.get("wants") or {}, event=event, user_id=user_id,
             history_writer=getattr(deps.brain, "history", None), offer_search=deps.offer_search,
+            offer_judge=getattr(deps.brain, "judge_offers", None),
             allowance=deps.shop_allowance, history=json.loads(json.dumps(state.get("history") or {})),
             shop=json.loads(json.dumps(state.get("shop") or {})), searched=list(state.get("shop_searched") or []))
 
@@ -866,7 +868,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                               services={"facts": qa_facts(state, runtime)})
         turn = budget.current()
         if turn is not None:  # its own bounded share of the message's budget, once per message
-            turn.grant("model_calls", goal_agent.MAX_ROUNDS, "customer_goals_model_calls")
+            turn.grant("model_calls", goal_agent.MAX_ROUNDS + goal_agent.MAX_SHOP_REQUESTS,
+                       "customer_goals_model_calls")
             turn.grant("tool_calls", goal_agent.MAX_ROUNDS * 2, "customer_goals_tool_calls")
         result = goal_agent.run(deps.search_model, deps.registry, context, job)
         update = goal_update(state, job)

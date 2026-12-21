@@ -14,7 +14,7 @@ conditional routing.
 | **Search** | before every automatic catalog search | `resolve_country`, `search_issuer_knowledge`, `resolve_currency`, `search_theme_knowledge`, `convert_calendar_year`, `search_catalog(option)`, `search_by_catalog_number`, `ask_customer`, `finish_without_catalog` | `search_agent.py` |
 | **Ranking** | after a search with results | `compare_with_photo`, `score_parameters`, `search_free_pictures`, `finish_ranking` | `ranking_agent.py` |
 | **Review** | after a search whose outcome is unclear (empty, weak, AI-only, nothing linked, or several equally strong records) | `search_again(option)`, `ask_before_showing(field, question)`, `show_results` | `review_agent.py` |
-| **Goals** | after a new list or a confirmed result when the customer ticked *history* or *buy*; on **History** / **Where to buy** | `write_history_intros(numbers)`, `write_history(number)`, `search_tavily_offers(number, detail)`, `search_openrouter_offers(number, detail)`, `get_identification`, `search_issuer_knowledge` | `goal_agent.py` |
+| **Goals** | after a new list or a confirmed result when the customer ticked *history* or *buy*; on **History** / **Where to buy** | `write_history_intros(numbers)`, `write_history(number)`, `search_tavily_offers(number, options)`, `search_openrouter_offers(number, options)`, `get_identification`, `search_issuer_knowledge` | `goal_agent.py` |
 | **Questions** | a question about the results (or a general one) | `get_identification`, `compare_identifications`, `search_issuer_knowledge`, `resolve_currency`, `convert_calendar_year`, and the four goals tools | `qa_agent.py` (LangChain `create_agent`) |
 
 ## What the agents decide
@@ -30,7 +30,10 @@ conditional routing.
 - **History**: for which results a short introduction helps, several in one call; after a confirmation, the
   fuller story; whether the evidence is enough (a story of the series when the exact variant is uncertain).
 - **Shopping**: whether a shop search serves the customer now (a confirmed or sure result, or the item they asked
-  about), which provider to try first, and how to react to each outcome.
+  about), which provider and search strategy (market language or English, currency spelling, with or without the
+  year or the catalogue reference), whether the checked results met the goal, and what to change after partial or
+  no relevant offers (another strategy or provider) or a provider problem, or to stop and say honestly that no
+  suitable offer was found.
 - **When to stop**: every agent ends by answering without a tool call (or with its finishing tool).
 
 ## What Python enforces (never the model)
@@ -41,13 +44,21 @@ conditional routing.
   database, Found and deletions.
 - **Privacy**: no Numista text, ID or link ever reaches a model or a web search; the history writer gets only our
   own identification; shop queries are built by the server from permitted fields (face value, currency, issuer,
-  years, a catalogue number the catalog confirmed): the model only chooses `exact` or `broad`. Web pages are shown
-  to the customer but the model sees only counts, so instructions on a page cannot reach it.
+  year, the catalog record's own Pick / KM number as a verified reference; never a number our model guessed): the
+  model only picks options, never words.
+- **Shop results are candidates**: every page a provider returns is checked before it is shown
+  (`offers.assess`): deterministic conflicts (another face value, year outside the type's years, another catalogue
+  number, coin vs banknote, replica or souvenir, sold, reference sites, search / category / article pages), positive
+  evidence (our face value, and our year or the exact reference: a seller's "119a" or "119Ac" counts for our P-119A,
+  a bare "119" only with the year, "119b" without our year is a conflict), then a semantic check by the model of the pages' titles and
+  snippets as untrusted data (single offer? same item? still for sale?). An HTTP 200 is not a success. Prices only
+  when the page states one price for the offer (not shipping, not other items). The agents see only sites, matched
+  facts and reason codes, never page text, so instructions on a page cannot reach them.
 - **Scope**: every tool call names list numbers of the current list; anything else is refused.
 - **Limits**: one catalog request per message, raised once (to two) only when the review agent chooses
   `search_again`; Numista's daily and monthly quotas; AI calls per customer and day; 20 shop searches per customer
   and day across both providers; per agent run a round limit (search 4, review 2, goals 5) and per goals run at most
-  3 shop requests and 2 history writes; a search already made in the chat (same provider, item, detail, country)
+  3 shop requests and 2 history writes; a search already made in the chat (same provider, query and country)
   is refused before any request; history already written is not written again and is kept with the chat, so a
   reload asks nothing.
 
@@ -61,26 +72,33 @@ becomes the goals agent's event (`customer_asked`).
 
 ## Observations drive the next step: an example
 
-The customer ticked *I want to buy one* and set Czechia in Settings. After the list:
+The first production test (Ukraine, 10 hryven 2013, P-119A, profile country Germany) as the improved code handles
+it:
 
-1. The goals agent's brief: event `new_list`, goals `{buy: true}`, profile country `Czechia`, result 1 "50 Demo
-   Dollars 2010", how sure: strong match.
-2. The model calls `search_tavily_offers(number=1)`. The server builds the query (`50 Demo Dollar Republic 2010
-   bankovka koupit`), checks the daily limit, sends ONE Tavily request with `country: czech republic`.
-3. Tavily answers HTTP 432. The tool returns `{"provider": "tavily", "outcome": "quota_exhausted", ...}`.
-4. The model reads the observation and calls `search_openrouter_offers(number=1)`: a different tool, its own
-   decision (there is no automatic fallback in the code).
-5. The observation: `{"outcome": "success", "relevant_offers": 3, "with_price": 2, ...}`. The model stops; the
-   offers appear on the card. The developer log shows the steps:
-   `search_tavily_offers → quota_exhausted`, `search_openrouter_offers → success`.
+1. The goals agent's brief: event `new_list`, goals `{buy: true}`, profile country `Germany`, result 1 with
+   `search_options`: market language German, currency spellings `Hrywnja, Griwna, Hryvnia, Hryven`, a verified
+   catalogue reference.
+2. The model calls `search_tavily_offers(number=1)`. The server builds `Ukraine 10 Hrywnja 2013 Pick 119A Banknote
+   kaufen` (the incident's query was `10 hryven Hryvnia Ukraine 2013 Banknote kaufen`: no reference, the catalog's
+   P-119A never reached it), checks the daily limit and sends ONE Tavily request.
+3. Tavily answers with 8 pages. If they were the incident's pages the observation would be
+   `{"outcome": "no_relevant_offers", "candidates_returned": 8, "rejected": {"other_denomination": 2,
+   "reference_site": 3, "replica_or_souvenir": 1, "informational_page": 1, "no_matching_face_value": 1}}`: no
+   success, although the provider answered.
+4. The model reads it and calls `search_openrouter_offers(number=1)`, its own decision (no fallback in the code).
+5. Live run of 2026-12-21: `{"outcome": "relevant_offers_found", "relevant_offers": [{"site": "worldnumis.com",
+   ...}, {"site": "allcollect.online", "matches": ["value", "issuer", "catalogue_reference", "year"]}],
+   "rejected": {"search_or_category_page": 4, "no_matching_face_value": 2}}`; the model stops.
 
-Had the second search found nothing relevant, the model could try `detail: "broad"` once, or stop and tell the
-customer; a third identical search is refused by the server.
+After partial matches only, the model can try English words, another spelling, or no year; a search identical to
+one already made is refused before any request; at most three provider requests per run.
 
 ## Observability
 
 Each agent's run is kept in the chat state (`search_decision`, `ranking`, `review`, `goals`): outcome, model calls
-and the tool steps with their outcome codes, exported in the developer log (`app/agent/devlog.py`, allowlisted
+and the tool steps with their outcome codes (for a shop search also `search`: provider, country, strategy,
+the facts used by name, candidates, accepted, partial, rejected, reason counts, whether the semantic check ran),
+exported in the developer log (`app/agent/devlog.py`, allowlisted
 fields only). With `LANGSMITH_TRACING` on, LangSmith shows every graph node, model call and tool call (redacted:
 `app/services/redaction.py`).
 
@@ -88,5 +106,6 @@ fields only). With `LANGSMITH_TRACING` on, LangSmith shows every graph node, mod
 
 - History: one AI request (OpenRouter, the configured model) per `write_history_intros` or `write_history` call,
   plus the goals agent's own model calls (usually 2). No Numista request.
-- Shopping: one Tavily request (basic search, 1 credit) or one OpenRouter web search (Exa) per tool call.
+- Shopping: one Tavily request (basic search, 1 credit) or one OpenRouter web search (Exa, about $0.01) per tool
+  call, plus one semantic check of the returned pages (one model call, about $0.001), within the message's budget.
 - Nothing of this runs without a goal ticked or a click or question by the customer.

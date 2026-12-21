@@ -149,79 +149,52 @@
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
         (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
-        `<br><span class="source">${render(source)}${museumLinks(item.museum)}</span>` + numistaButton(item.url);
+        `<div class="source-line"><span class="source">${render(source)}${museumLinks(item.museum)}</span>` +
+        `${numistaButton(item.url)}</div>`;
       if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
+      // One row of actions (it wraps on a narrow screen): the answer first (green Confirm match, or Not this one
+      // for the only result, which is saved as the answer without a confirmation), then the requests to the
+      // assistant (History, Where to buy: quieter), then Check in catalog for an AI suggestion.
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+      const add = (label, className, onClick, goal) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `button small ${className}`;
+        button.textContent = label;
+        if (goal) button.dataset.goal = goal;
+        button.addEventListener("click", onClick);
+        actions.appendChild(button);
+        buttons.push(button);
+      };
       if (active && picker.mine_buttons) {
-        const actions = document.createElement("div");
-        actions.className = "card-actions";
-        const mine = document.createElement("button");
-        mine.type = "button";
-        mine.className = "button confirm small";
-        mine.textContent = picker.mine_label || "Confirm match";
-        mine.addEventListener("click", () =>
+        add(picker.mine_label || "Confirm match", "confirm", () =>
           post(script.dataset.mineUrl, { number: item.number, revision: picker.revision },
             saving ? `Save number ${item.number} to Found` : `Number ${item.number} is my ${kind}`, buttons,
             () => markMine(div, [item.number], saving)));
-        actions.appendChild(mine);
-        buttons.push(mine);
-        about.appendChild(actions);
       }
-      // The only result: saved as the answer; next to Confirm match, the customer can say it is not theirs.
       if (active && picker.not_mine_button && script.dataset.notMineUrl) {
-        let actions = about.querySelector(".card-actions");
-        if (!actions) {
-          actions = document.createElement("div");
-          actions.className = "card-actions";
-          about.appendChild(actions);
-        }
-        const notMine = document.createElement("button");
-        notMine.type = "button";
-        notMine.className = "button secondary small";
-        notMine.textContent = picker.not_mine_label || "Not this one";
-        notMine.addEventListener("click", () =>
+        add(picker.not_mine_label || "Not this one", "secondary", () =>
           post(script.dataset.notMineUrl, { number: item.number, revision: picker.revision },
             `This is not my ${kind}`, buttons, () => markNotMine(div, [item.number])));
-        actions.appendChild(notMine);
-        buttons.push(notMine);
       }
-      // History and Where to buy: the customer's request goes to the goals agent (a chat turn); quieter buttons.
-      if (active && !saving && (item.history_available || item.buyable)) {
-        const goals = document.createElement("div");
-        goals.className = "card-actions goal-actions";
-        [["history", "History", item.history_available, script.dataset.historyUrl,
-          `Tell me the history of number ${item.number}`],
-         ["buy", "Where to buy", item.buyable, script.dataset.offersUrl, `Where can I buy number ${item.number}?`]]
-          .filter(([, , shown, url]) => shown && url)
-          .forEach(([goal, label, , url, said]) => {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "button link-button small";
-            button.dataset.goal = goal;
-            button.textContent = label;
-            button.addEventListener("click", () =>
-              post(url, { number: item.number, revision: picker.revision }, said, buttons));
-            goals.appendChild(button);
-            buttons.push(button);
-          });
-        if (goals.children.length) about.appendChild(goals);
+      if (active && !saving && item.history_available && script.dataset.historyUrl) {
+        add("History", "link-button", (event) =>
+          post(script.dataset.historyUrl, { number: item.number, revision: picker.revision },
+            event.currentTarget.textContent === "Full history" ? `Tell me the full history of number ${item.number}`
+              : `Tell me the history of number ${item.number}`, buttons), "history");
+      }
+      if (active && !saving && item.buyable && script.dataset.offersUrl) {
+        add("Where to buy", "link-button", () =>
+          post(script.dataset.offersUrl, { number: item.number, revision: picker.revision },
+            `Where can I buy number ${item.number}?`, buttons), "buy");
       }
       if (active && item.checkable && script.dataset.verifyUrl) { // one targeted catalog lookup, only on this click
-        let actions = about.querySelector(".card-actions");
-        if (!actions) {
-          actions = document.createElement("div");
-          actions.className = "card-actions";
-          about.appendChild(actions);
-        }
-        const check = document.createElement("button");
-        check.type = "button";
-        check.className = "button small";
-        check.textContent = "Check in catalog";
-        check.addEventListener("click", () =>
+        add("Check in catalog", "", () =>
           post(script.dataset.verifyUrl, { number: item.number, revision: picker.revision },
             `Check number ${item.number} in the catalog`, buttons));
-        actions.appendChild(check);
-        buttons.push(check);
       }
+      if (actions.children.length) about.appendChild(actions);
       // "More details" and the buttons go under the pictures and the text, across the whole card.
       article.append(pictures, about, ...about.querySelectorAll(":scope > .item-more, :scope > .card-actions"));
       items.appendChild(article);
@@ -466,8 +439,8 @@
     if (!div || !goals) return;
     div.querySelectorAll(".result-card").forEach((card) => {
       const number = card.dataset.number;
-      const history = (goals.history || {})[number];
-      if (history?.intro && !card.querySelector(".history-intro")) {
+      const history = (goals.history || {})[number] || {};
+      if (history.intro && !card.querySelector(".history-intro")) {
         const box = document.createElement("div");
         box.className = "history-intro";
         box.innerHTML = `<h4>History</h4><p>${render(history.intro)}</p>`;
@@ -475,10 +448,21 @@
       }
       const shop = (goals.offers || {})[number];
       if (shop) showOffers(card, shop);
+      // The buttons follow what is already shown (from the saved chat: a reload asks nothing again). An
+      // introduction is shown: "Full history"; the full story is in the chat: no button that would write it
+      // again. Offers are shown: no Where to buy; a failed search or none found: it stays, to try again.
+      const historyButton = card.querySelector('[data-goal="history"]');
+      if (historyButton) {
+        historyButton.textContent = history.intro ? "Full history" : "History";
+        historyButton.hidden = Boolean(history.detail);
+      }
+      const buyButton = card.querySelector('[data-goal="buy"]');
+      if (buyButton) buyButton.hidden = Boolean(shop?.offers?.length);
     });
   }
 
-  // Shop offers: links as found by a web search (untrusted pages, opened in a new tab), prices as written.
+  // Shop offers: links as found by a web search (untrusted pages, opened in a new tab), prices as the page wrote
+  // them. A table (seller, listing, price, link); on a narrow screen each row becomes a small card (CSS).
   function showOffers(card, shop) {
     card.querySelector(".offers")?.remove();
     const box = document.createElement("div");
@@ -489,24 +473,33 @@
     if (!(shop.offers || []).length) {
       const none = document.createElement("p");
       none.textContent = shop.outcome === "no_relevant_results"
-        ? `I found no shop pages for it in ${shop.country}.`
+        ? `I found no suitable offer for it in ${shop.country}. You can try again with Where to buy.`
         : "The shop search did not work this time. You can try again later.";
       box.appendChild(none);
     } else {
-      const ul = document.createElement("ul");
+      const table = document.createElement("table");
+      table.className = "offer-table";
+      table.innerHTML = "<thead><tr><th scope=\"col\">Seller</th><th scope=\"col\">Listing</th>" +
+        "<th scope=\"col\">Price</th><th scope=\"col\"><span class=\"visually-hidden\">Link</span></th></tr></thead>";
+      const body = document.createElement("tbody");
       shop.offers.forEach((offer) => {
-        const li = document.createElement("li");
-        li.innerHTML = `<a href="${escape(offer.url)}" target="_blank" rel="noopener noreferrer nofollow">` +
-          `${escape(offer.title)}</a> <span class="offer-site">${escape(offer.site)}</span>` +
-          (offer.price ? ` <span class="offer-price">${escape(offer.price)}</span>` : "") +
-          (offer.completed ? ' <span class="offer-ended">completed auction</span>' : "");
-        ul.appendChild(li);
+        const row = document.createElement("tr");
+        const link = `<a class="offer-open" href="${escape(offer.url)}" target="_blank" ` +
+          `rel="noopener noreferrer nofollow">Open listing <span aria-hidden="true">↗</span></a>`;
+        row.innerHTML = `<td class="offer-site" data-label="Seller">${escape(offer.site)}</td>` +
+          `<td class="offer-title" data-label="Listing">${escape(offer.title)}` +
+          (offer.completed ? ' <span class="offer-ended">completed auction</span>' : "") + "</td>" +
+          `<td class="offer-price" data-label="Price">${offer.price ? escape(offer.price)
+            : '<span class="offer-no-price">see listing</span>'}</td>` +
+          `<td class="offer-link">${link}</td>`;
+        body.appendChild(row);
       });
+      table.appendChild(body);
       const note = document.createElement("p");
       note.className = "source";
       note.textContent = "Found by a web search. Prices and availability may change: check the exact issue, its " +
         "condition and the shipping costs on the shop's site. These shops are not checked by us.";
-      box.append(ul, note);
+      box.append(table, note);
     }
     card.appendChild(box);
   }
@@ -623,11 +616,11 @@
         about.textContent = card.about;
         article.appendChild(about);
       }
-      const source = document.createElement("p");
-      source.className = "source";
-      source.innerHTML = render(`Source: Numista · ${card.numista_id}`) + museumLinks(card.museum);
-      article.appendChild(source);
-      if (card.url) article.insertAdjacentHTML("beforeend", numistaButton(card.url));
+      const line = document.createElement("div");
+      line.className = "source-line";
+      line.innerHTML = `<span class="source">${render(`Source: Numista · ${card.numista_id}`)}` +
+        `${museumLinks(card.museum)}</span>${numistaButton(card.url)}`;
+      article.appendChild(line);
       div.appendChild(article);
     });
     const footer = document.createElement("p");

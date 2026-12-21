@@ -2,6 +2,8 @@
 model chooses tools and reacts to their observations, the server enforces scope, privacy, country and limits."""
 import json
 
+import requests
+
 from langchain_core.messages import AIMessage, ToolMessage
 
 from app.services import offers
@@ -88,7 +90,7 @@ def test_buy_goal_tavily_used_up_the_agent_chooses_openrouter_in_the_profile_cou
         seen = observations(messages)
         if not seen:
             return call("search_tavily_offers", number=1)
-        if seen[-1]["outcome"] in ("quota_exhausted", "provider_unavailable", "temporary_failure"):
+        if seen[-1]["outcome"] in ("provider_quota_exhausted", "provider_unavailable", "temporary_failure"):
             if seen[-1]["provider"] == "tavily":
                 return call("search_openrouter_offers", number=1)
         return AIMessage("")
@@ -104,7 +106,8 @@ def test_buy_goal_tavily_used_up_the_agent_chooses_openrouter_in_the_profile_cou
     assert shop["provider"] == "openrouter" and shop["country"] == "Czechia" and shop["offers"][0]["price"] == "450 Kč"
     goal_messages = model.seen[-1]  # what the goals agent saw: outcomes and counts, never page text
     assert "Bankovka" not in " ".join(str(m.content) for m in goal_messages[2:])
-    assert [s.get("result") for s in chat.state()["goals"]["steps"]] == ["quota_exhausted", "success"]
+    assert [s.get("result") for s in chat.state()["goals"]["steps"]] == ["provider_quota_exhausted",
+                                                                       "relevant_offers_found"]
 
 
 def test_where_to_buy_without_the_goal_is_the_customers_request_and_is_never_repeated(chat):
@@ -137,7 +140,7 @@ def test_the_daily_shop_limit_holds_across_both_providers(chat):
     setup(chat, {"buy": True}, stubborn, Response(200, {"results": []}), daily=1)
     chat.say(intent="describe", criteria_update=FIFTY)
     assert len(provider_calls(chat)) == 1
-    assert [s.get("result") for s in chat.state()["goals"]["steps"]] == ["no_relevant_results", "daily_limit_reached"]
+    assert [s.get("result") for s in chat.state()["goals"]["steps"]] == ["no_relevant_offers", "daily_limit_reached"]
 
 
 def test_history_button_without_the_goal_and_more_details_stay_manual(chat):
@@ -160,7 +163,7 @@ def test_the_agent_cannot_reach_outside_the_list_or_repeat_without_limit(chat):
         seen = observations(messages)
         if not seen:
             return call("write_history", number=7)  # not listed
-        return call("search_tavily_offers", number=1, detail="exact")  # again and again
+        return call("search_tavily_offers", number=1, language="local")  # again and again
 
     setup(chat, {"buy": True}, wild, Response(200, {"results": []}), Response(200, {"results": []}))
     chat.say(intent="describe", criteria_update=FIFTY)
@@ -193,3 +196,139 @@ def test_the_goals_step_has_its_own_bounded_share_of_the_message_budget(chat):
     setup(chat, {"history": True}, historian)
     chat.say(intent="describe", criteria_update=FIFTY)
     assert chat.state()["goals"]["outcome"] == "finished"  # not cut off by the search and ranking steps' calls
+
+
+# --- Shopping is judged by the offers found, not by the provider's answer --------------------------------------------
+# What Tavily returned in the first production test, for the demo item: a category page, a central bank's page, an
+# article, another face value and a souvenir. Every page answered HTTP 200; none of them is an offer.
+IRRELEVANT = Response(200, {"results": [
+    {"title": "Demo Republic, Paper Money World - PicClick", "url": "https://picclick.com/Paper-Money/Demo",
+     "content": "50 Demo Dollar 2010 $19.99"},
+    {"title": "Banknote denomination of 50 demo dollars", "url": "https://bank.gov.dr/en/50_2010", "content": ""},
+    {"title": "Understanding the Demo Dollar", "url": "https://www.cgaa.org/article/demo-dollar", "content": "50"},
+    {"title": "100 Demo Dollars 2024 UNC Pick 9 | Aukro", "url": "https://aukro.de/100-demo-dollars-2024",
+     "content": "50 Demo Dollar"},
+    {"title": "Souvenir banknote 50 Demo Dollars 2018", "url": "https://www.monetnik.ru/demo-souvenir", ""
+     "content": ""}]})
+GENUINE = Response(200, {"choices": [{"message": {"content": "ignored", "annotations": [
+    {"type": "url_citation", "url_citation": {"url": "https://www.notaphila.de/demo-50-p3", "content": "149,00 €",
+                                              "title": "Demo Republic 50 Dollars 2010 P. 3 UNC"}}]}}]})
+
+
+def unsure_50(chat):
+    """Our identification without a Pick number, as in the incident (the catalog record has one: P-D3)."""
+    chat.brain.identifications = [OUR_50.model_copy(update={"pick": None})]
+
+
+def test_irrelevant_tavily_pages_are_no_success_and_the_agent_tries_another_provider(chat):
+    judged = []
+
+    def buyer(messages):
+        seen = observations(messages)
+        if not seen:
+            return call("search_tavily_offers", number=1)
+        if seen[-1]["outcome"] in ("no_relevant_offers", "partial_matches_only") and seen[-1]["provider"] == "tavily":
+            return call("search_openrouter_offers", number=1)
+        return AIMessage("")
+
+    agents, model = setup(chat, {"buy": True}, buyer, IRRELEVANT, GENUINE)
+    unsure_50(chat)
+    chat.brain.judge_offers = lambda facts, pages: judged.append((facts, pages)) or {
+        p["id"]: {"page": "single_offer", "same_item": "yes", "status": "for_sale"} for p in pages}
+    reply = chat.say(intent="describe", criteria_update=FIFTY)
+    options = agents.briefs[0]["results"][0]["search_options"]
+    assert options == {"market_language": "German", "currency_spellings": ["Demo Dollar"],
+                       "catalogue_reference_verified": True, "year_known": True}
+    (_, tavily), _ = provider_calls(chat)
+    assert tavily["query"] == "Demo Republic 50 Dollar 2010 Pick 3 Banknote kaufen"  # the record's verified Pick
+    first = observations(model.seen[-1])[0]
+    assert first["outcome"] == "no_relevant_offers" and first["candidates_returned"] == 5
+    assert first["rejected"] == {"no_matching_face_value": 1, "reference_site": 1, "informational_page": 1,
+                                 "other_denomination": 1,
+                                 "replica_or_souvenir": 1}
+    shop = reply["goals"]["offers"]["1"]
+    assert shop["provider"] == "openrouter" and shop["outcome"] == "success"
+    assert [(o["site"], o["price"]) for o in shop["offers"]] == [("notaphila.de", "149,00 €")]
+    assert judged and "3" not in json.dumps(judged[0][0])  # the semantic check gets our own facts only
+    steps = chat.state()["goals"]["steps"]
+    assert [(s["tool"], s["result"]) for s in steps] == [("search_tavily_offers", "no_relevant_offers"),
+                                                         ("search_openrouter_offers", "relevant_offers_found")]
+    assert steps[0]["search"] == {
+        "provider": "tavily", "country": "DE", "strategy": {"language": "local", "currency_spelling": "usual",
+                                                            "year": True, "catalogue_reference": True},
+        "parameters": ["issuer", "face_value", "currency", "year", "catalogue_reference"],
+        "outcome": "no_relevant_offers", "candidates": 5, "accepted": 0, "partial": 0, "rejected": 5,
+        "reasons": first["rejected"], "semantic_check": "not_needed"}
+
+
+def test_when_no_suitable_offer_exists_the_customer_is_told_honestly(chat):
+    def buyer(messages):
+        seen = observations(messages)
+        if not seen:
+            return call("search_openrouter_offers", number=1)
+        if len(seen) == 1:  # another strategy: English words, without the year
+            return call("search_tavily_offers", number=1, language="english", include_year=False)
+        return AIMessage("I found no shop offering this exact note in Germany.")
+
+    setup(chat, {"buy": True}, buyer, Response(200, {"choices": [{"message": {"annotations": []}}]}), IRRELEVANT)
+    unsure_50(chat)
+    reply = chat.say(intent="describe", criteria_update=FIFTY)
+    (_, _), (_, tavily) = provider_calls(chat)
+    assert tavily["query"] == "Demo Republic 50 Dollar P-3 banknote for sale"
+    assert reply["goals"]["offers"]["1"]["offers"] == []
+    assert reply["goals"]["offers"]["1"]["outcome"] == "no_relevant_results"
+    assert "I found no shop offering this exact note in Germany." in texts(reply)
+
+
+def test_the_agent_picks_options_never_words_and_cannot_repeat_a_search(chat):
+    def buyer(messages):
+        seen = observations(messages)
+        if not seen:
+            return call("search_tavily_offers", number=1, currency_spelling="cheap fake notes")
+        if len(seen) == 1:
+            return call("search_tavily_offers", number=1, currency_spelling="Demo Dollar")
+        if len(seen) == 2:
+            return call("search_tavily_offers", number=1, currency_spelling="demo dollar")  # the same search again
+        return AIMessage("")
+
+    setup(chat, {"buy": True}, buyer, Response(200, {"results": []}))
+    unsure_50(chat)
+    chat.say(intent="describe", criteria_update=FIFTY)
+    assert len(provider_calls(chat)) == 1 and "fake" not in provider_calls(chat)[0][1]["query"]
+    assert [(s["outcome"], s.get("result")) for s in chat.state()["goals"]["steps"]] == [
+        ("refused", None), ("ok", "no_relevant_offers"), ("ok", "already_searched")]
+
+
+def test_every_provider_request_counts_failures_and_other_providers_included_three_per_run(chat):
+    def persistent(messages):
+        seen = observations(messages)
+        plan = [("search_tavily_offers", {}), ("search_openrouter_offers", {}),
+                ("search_tavily_offers", {"language": "english"}), ("search_openrouter_offers", {"language": "english"})]
+        return call(plan[len(seen)][0], number=1, **plan[len(seen)][1]) if len(seen) < 4 else AIMessage("")
+
+    setup(chat, {"buy": True}, persistent, Response(503), requests.Timeout("slow"), Response(200, {"results": []}))
+    unsure_50(chat)
+    chat.say(intent="describe", criteria_update=FIFTY)
+    assert len(provider_calls(chat)) == 3  # the failed ones count too; the fourth is refused before any request
+    assert sum(chat.graph_deps.shop_allowance._used.values()) == 3  # the daily counter too
+    assert [s.get("result") or s["outcome"] for s in chat.state()["goals"]["steps"]] == [
+        "temporary_failure", "temporary_failure", "no_relevant_offers", "refused"]
+
+
+def test_the_only_result_gets_its_introduction_and_the_full_history_without_a_confirmation(chat):
+    def historian(messages):
+        brief, seen = json.loads(messages[1].content), observations(messages)
+        if seen:
+            return AIMessage("")
+        if brief["event"].get("goal") == "history":
+            return call("write_history", number=brief["event"]["number"])
+        return call("write_history_intros", numbers=[r["number"] for r in brief["results"]])
+
+    agents, _ = setup(chat, {"history": True}, historian)
+    reply = chat.say(intent="describe", criteria_update=FIFTY)
+    picker = reply["messages"][-1]["picker"]
+    assert len(picker["items"]) == 1 and not picker["mine_buttons"] and picker["not_mine_button"]
+    assert agents.briefs[0]["results"][0]["only_result"] and reply["goals"]["history"]["1"]["intro"]
+    reply = chat.service.item_history("user-1", chat.id, 1)  # "Full history", no Confirm match first
+    assert reply["messages"][-1]["history"]["number"] == 1 and reply["goals"]["history"]["1"]["detail"]
+    assert chat.state().get("selected_item_ids", []) == []

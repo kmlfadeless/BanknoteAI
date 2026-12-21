@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 # "vision" (photos): only a chosen model listed with the "vision" capability; otherwise the default model.
 ROLE_NEEDS = {"analysis": {"structured"}, "identification": {"structured"}, "search": {"tools"},
               "qa": {"tools"}, "overview": {"structured"}, "clarification": set(), "vision": {"structured", "vision"},
-              "history": {"structured"}}
+              "history": {"structured"}, "offers": {"structured"}}
 
 _selected: contextvars.ContextVar[str | None] = contextvars.ContextVar("banknoteai_model", default=None)
 

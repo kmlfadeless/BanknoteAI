@@ -112,11 +112,11 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
     if intro is None:
         intro = (replies.RESULTS_INTRO_ONE if len(refs) == 1 else replies.RESULTS_INTRO).format(count=len(refs),
                                                                                                   kind=kind)
-    # One result of an identification: saved as the answer; "Confirm match" and "Not this one" under it.
+    # One result of an identification: saved as the answer without a confirmation; only "Not this one" under it.
     not_mine = mine_buttons and mine_label is None and len(refs) == 1
     footer = footer or (replies.RESULTS_FOOTER_ONE if not_mine else replies.RESULTS_FOOTER)
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
-    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons,
+    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons and not not_mine,
                     not_mine_button=not_mine, revision=revision,
                     more_search=more_search, mine_label=mine_label or replies.MINE_LABEL,
                     **({"model_intro": model_intro} if model_intro else {}))

@@ -9,14 +9,17 @@ story") reach the question-answering agent, which is offered the same tools.
 
 What the MODEL decides (tool calls, observations, next step): whether a goal is worth pursuing for which results
 (how sure the identification is, what the customer asked), whether to write short introductions for several results
-or a fuller story of one, which shop provider to try, whether to try another provider or a broader query after an
-observation (quota exhausted, nothing relevant, a temporary failure), and when to stop.
+or a fuller story of one, which shop provider and search strategy (market language or English, currency spelling,
+with or without the year or the catalogue reference) to try, whether the checked candidates of a search met the
+goal or another strategy or provider is worth a try (partial matches, nothing relevant, quota exhausted, a temporary
+failure), and when to stop.
 
 What the SERVER enforces (GoalJob): the result numbers in scope; only our own identification facts go to the history
-writer and the shop search (never Numista data); the shop query is built from permitted fields (the model only picks
-`exact` or `broad`); the profile country; the customer's daily shop limit (both providers together); at most
+writer and the shop search (never Numista text; the catalog record's own Pick / KM number and years only for the shop search);
+the shop query is built from permitted fields (the model picks options, never words); every page a search returns
+is checked (app/services/offers.assess) before it is shown; the profile country; the customer's daily shop limit (both providers together); at most
 MAX_SHOP_REQUESTS provider requests and MAX_HISTORY_CALLS writer calls per run; no repeat of a search already made in
-this chat (same provider, item, detail and country); nothing regenerated that exists. Model rounds: MAX_ROUNDS.
+this chat (same provider, query and country); nothing regenerated that exists. Model rounds: MAX_ROUNDS.
 """
 
 from __future__ import annotations
@@ -37,9 +40,13 @@ from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_too
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 5
-MAX_SHOP_REQUESTS = 3
+MAX_SHOP_REQUESTS = 3  # provider requests per run (each may add one semantic check of its results)
 MAX_HISTORY_CALLS = 2
 NOTE_CHARS = 300
+LANGUAGE_NAMES = {"de": "German", "cs": "Czech", "da": "Danish", "es": "Spanish", "fi": "Finnish", "fr": "French",
+                  "hu": "Hungarian", "it": "Italian", "nl": "Dutch", "no": "Norwegian", "pl": "Polish",
+                  "pt": "Portuguese", "ro": "Romanian", "sv": "Swedish", "sk": "Slovak", "uk": "Ukrainian",
+                  "en": "English"}
 
 
 @dataclass
@@ -65,12 +72,14 @@ class GoalJob:
     history_writer: Callable[[str, list[dict], bool], dict[int, str]] | None
     offer_search: offers.OfferSearch | None
     allowance: object | None  # the customer's daily shop searches (check / add), both providers
+    offer_judge: offers.Judge | None = None  # the semantic check of the pages a search returned (one model call)
     history: dict = field(default_factory=dict)  # ref id -> {"intro": str, "detail": str}
     shop: dict = field(default_factory=dict)  # ref id -> {"provider", "country", "outcome", "offers": [...]}
-    searched: list = field(default_factory=list)  # [provider, ref id, detail, country] made in this chat
+    searched: list = field(default_factory=list)  # offers.query_key of the searches made in this chat
     shop_requests: int = 0
     history_calls: int = 0
     written: list = field(default_factory=list)  # (ref id, "intro" | "detail") written in this run
+    diagnostics: list = field(default_factory=list)  # per shop search: strategy, counts, reason codes (dev log)
 
     # --- what the model is told ----------------------------------------------------------------------------------
     def brief(self) -> str:
@@ -83,12 +92,23 @@ class GoalJob:
             "results": [{
                 "number": item.number, "our_name": item.facts.name if item.facts else None,
                 "how_sure": item.status, "confirmed_by_customer": item.confirmed,
+                "only_result": len(self.items) == 1,
                 "has_our_identification": item.facts is not None,
                 "history_intro_written": bool(self.history.get(item.ref_id, {}).get("intro")),
                 "history_detail_written": bool(self.history.get(item.ref_id, {}).get("detail")),
                 "shop_search": self._shop_state(item),
+                "search_options": self._options(item),
             } for item in self.items.values()],
         }, ensure_ascii=False)
+
+    def _options(self, item: GoalItem) -> dict | None:
+        if item.facts is None or not item.facts.usable:
+            return None
+        country = offers.COUNTRIES[self.country]
+        return {"market_language": LANGUAGE_NAMES.get(country.lang, "English"),
+                "currency_spellings": item.facts.spellings(country),
+                "catalogue_reference_verified": item.facts.reference() is not None,
+                "year_known": item.facts.year_range() is not None}
 
     def _shop_state(self, item: GoalItem) -> str:
         done = self.shop.get(item.ref_id)
@@ -150,14 +170,23 @@ class GoalJob:
             log.warning("history writer failed: %s", type(error).__name__)
             return None
 
-    def search_shops(self, provider: str, number: int, detail: str) -> dict:
+    def search_shops(self, provider: str, number: int, strategy: dict) -> dict:
         item = self._item(number)
-        detail = detail if detail in ("exact", "broad") else "exact"
-        country = offers.COUNTRIES[self.country].name
-        base = {"provider": provider, "number": number, "detail": detail, "country": country}
+        country = offers.COUNTRIES[self.country]
+        language = strategy.get("language") if strategy.get("language") in offers.LANGUAGES else "local"
+        spelling = str(strategy.get("currency_spelling") or "")
+        base = {"provider": provider, "number": number, "country": country.name}
         if item.facts is None or not item.facts.usable:
             return base | {"outcome": "insufficient_identification"}
-        key = [provider, item.ref_id, detail, self.country]
+        if spelling and spelling.casefold() not in {s.casefold() for s in item.facts.spellings(country)}:
+            raise ToolRefused(f"search_{provider}_offers", "currency_spelling must be one of the search_options")
+        with_year = bool(strategy.get("include_year", True)) and item.facts.year_range() is not None
+        with_reference = bool(strategy.get("include_catalogue_reference", True)) and item.facts.reference() is not None
+        query = item.facts.query(country, language, spelling, with_year, with_reference)
+        used = {"language": language, "currency_spelling": spelling or "usual", "year": with_year,
+                "catalogue_reference": with_reference}
+        base["strategy"] = used
+        key = offers.query_key(provider, query, self.country)
         if key in self.searched:
             return base | {"outcome": "already_searched"}
         if self.offer_search is None:
@@ -170,20 +199,38 @@ class GoalJob:
             except QuotaRefused:
                 return base | {"outcome": "daily_limit_reached"}
         before = self.offer_search.requests
-        run = self.offer_search.tavily if provider == "tavily" else self.offer_search.openrouter
-        attempt = run(item.facts, self.country, detail)
+        attempt = self.offer_search.search(provider, item.facts, self.country, query, self._judge())
         made = self.offer_search.requests - before
         if made:
             self.shop_requests += made
             if self.allowance is not None:
                 self.allowance.add(self.user_id, made)
-        if attempt.outcome in ("success", "no_relevant_results"):
+        if attempt.outcome in ("relevant_offers_found", "partial_matches_only", "no_relevant_offers"):
             self.searched.append(key)
+        self.diagnostics.append({"provider": provider, "country": self.country, "strategy": used,
+                                 "parameters": [n for n, v in (("issuer", item.facts.issuer),
+                                                               ("face_value", item.facts.value),
+                                                               ("currency", True), ("year", with_year),
+                                                               ("catalogue_reference", with_reference)) if v],
+                                 "outcome": attempt.outcome, **attempt.diagnostics()})
         kept = self.shop.get(item.ref_id)
-        if attempt.outcome == "success" or not (kept and kept.get("offers")):
-            self.shop[item.ref_id] = {"provider": provider, "country": country, "outcome": attempt.outcome,
+        if attempt.outcome == "relevant_offers_found" or not (kept and kept.get("offers")):
+            self.shop[item.ref_id] = {"provider": provider, "country": country.name,
+                                      "outcome": offers.SHOWN_OUTCOME.get(attempt.outcome, attempt.outcome),
                                       "offers": [o.to_dict() for o in attempt.offers]}
         return base | attempt.observation()
+
+    def _judge(self) -> offers.Judge | None:
+        """The semantic check, within this message's model-call budget (refused: the deterministic checks decide)."""
+        if self.offer_judge is None:
+            return None
+
+        def judge(facts: dict, candidates: list[dict]) -> dict[int, dict]:
+            turn = budget.current()
+            if turn is not None:
+                turn.charge("model_calls")
+            return self.offer_judge(facts, candidates)
+        return judge
 
 
 @dataclass
@@ -249,6 +296,8 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> Go
                 step["result"] = observation["outcome"][:40]
             if isinstance(observation, dict) and observation.get("provider"):
                 step["provider"] = observation["provider"]
+            if status == "ok" and job.diagnostics and call["name"] in providers:
+                step["search"] = job.diagnostics.pop()
             result.steps.append(step)
             messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
                                         tool_call_id=call["id"], name=call["name"],
@@ -258,26 +307,34 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> Go
 
 
 # --- From the chat's results to the agent's items (our own data only) ---------------------------------------------
-def facts_of(ref, kind: str) -> tuple[offers.ShopFacts | None, dict]:
-    """The permitted facts of a result: our model's identification (never the catalog record's text). A Pick / KM
-    number goes to the shop search only when the catalog record confirmed it."""
+def facts_of(ref, kind: str, record=None) -> tuple[offers.ShopFacts | None, dict]:
+    """The permitted facts of a result: our model's identification (never the catalog record's text). For the shop
+    search only, two facts of the catalog record in short-term memory (`record`, never persisted or sent to the
+    history writer): its own Pick / KM number (a verified, standard catalogue reference; a lookup summary has no
+    verified numbers) and the type's years. Our model's own number counts only when the record confirmed it."""
     one = ref.identification
     if one is None:
         return None, {}
     number = (one.pick if kind == "banknote" else one.km) if "catalogue number" in ref.checked else None
+    type_years = ""
+    if record is not None and getattr(record, "record", "full") == "full":
+        ids = record.catalog_ids
+        number = (ids.pick if kind == "banknote" else ids.krause) or number
+        type_years = record.years or ""
     shop = offers.ShopFacts(kind=kind, name=one.title, issuer=one.country or "",
                             denomination=str(one.denomination or ""), currency=one.currency or "",
-                            years=one.years() or "", number=number or "")
+                            years=one.years() or "", number=number or "", type_years=type_years)
     history = {k: v for k, v in {"name": one.title, "issuer": one.country, "value": one.denomination,
                                  "currency": one.currency, "years": one.years(), "front": one.obverse,
                                  "back": one.reverse, "summary": one.description}.items() if v}
     return shop, history
 
 
-def items_of(refs: dict, kind: str, selected_ids: set[str], status: Callable) -> dict[int, GoalItem]:
+def items_of(refs: dict, kind: str, selected_ids: set[str], status: Callable,
+             record_of: Callable | None = None) -> dict[int, GoalItem]:
     found = {}
     for number, ref in refs.items():
-        shop, history = facts_of(ref, kind)
+        shop, history = facts_of(ref, kind, record_of(ref) if record_of else None)
         found[number] = GoalItem(number=number, ref_id=ref.id, status=status(ref), facts=shop,
                                  history_facts=history, confirmed=ref.id in selected_ids)
     return found
