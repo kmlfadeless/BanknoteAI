@@ -111,9 +111,12 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
     if intro is None:
         intro = (replies.RESULTS_INTRO_ONE if len(refs) == 1 else replies.RESULTS_INTRO).format(count=len(refs),
                                                                                                   kind=kind)
-    footer = footer or replies.RESULTS_FOOTER
+    # One result of an identification is the answer, not a choice: "This is not mine" instead of "This is mine".
+    not_mine = mine_buttons and mine_label is None and len(refs) == 1
+    footer = footer or (replies.RESULTS_FOOTER_ONE if not_mine else replies.RESULTS_FOOTER)
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
-    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons, revision=revision,
+    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons and not not_mine,
+                    not_mine_button=not_mine, revision=revision,
                     more_search=more_search, mine_label=mine_label or "This is mine",
                     **({"model_intro": model_intro} if model_intro else {}))
 
@@ -225,6 +228,7 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
     return {"intro": view["intro"], "footer": view["footer"] + _expired_note(view, memory, chat_id), "items": items,
             "mine_buttons": bool(view.get("mine_buttons")), "revision": view.get("revision", 0),
             "mine_label": view.get("mine_label") or "This is mine",
+            "not_mine_button": bool(view.get("not_mine_button")), "not_mine_label": replies.NOT_MINE_LABEL,
             "more_search": bool(view.get("more_search"))}
 
 

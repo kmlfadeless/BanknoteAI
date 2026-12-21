@@ -108,6 +108,11 @@
   ],
   [
    "POST",
+   "/api/chat/<chat_id>/not-mine",
+   "not_mine"
+  ],
+  [
+   "POST",
    "/api/chat/<chat_id>/period",
    "choose_period"
   ],

@@ -35,6 +35,7 @@ class SearchState(TypedDict, total=False):
     photo_readings: list[dict] | None  # PhotoReading per photo (our model's words; input of that run only)
     photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
+    not_mine_number: int | None  # "This is not mine" under the only item of a list (input of that run only)
     verify_number: int | None  # the "Check in catalog" button under an AI suggestion (input of that run only)
     last_verify: dict  # the last such check: plan, reused or not, requests, outcome code (developer log)
     overview: bool  # the current list is a currency overview (all values, not limited to MAX_RESULTS_SHOWN)

@@ -66,6 +66,27 @@ RESULTS_FOOTER = (
     "again."
 )
 
+# One result: it is the answer, nothing to choose; the customer can only say it is not theirs.
+NOT_MINE_LABEL = "This is not mine"
+
+RESULTS_FOOTER_ONE = (
+    "It is saved in your **Found** list. Not yours? Press **This is not mine** (or tell me what is different), and "
+    "I'll help you search again."
+)
+
+NOT_MINE = (
+    "Noted: it is not yours, so I have removed it from your **Found** list and won't suggest it again in this chat. "
+    "To search again, tell me what is different or what I may have missed, for example:\n"
+    "- the country or the issuing bank, as written on it;\n"
+    "- the value and the year;\n"
+    "- the colours, and what is shown on the front and on the back;\n"
+    "- a catalogue number (Pick or KM), if you know it."
+)
+
+NOT_MINE_MORE = (
+    "Or press **One more search** under the list: I'll try another country or catalogue number I considered."
+)
+
 MINE_SAVED = (
     "Noted: {names}. Your **Found** list now keeps just that. Ask me anything about it, or tell me if it is not "
     "right after all."
@@ -297,7 +318,7 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
             lines.append("Several of them fit equally well, so I can't tell yet which one is yours.")
         if outcome == "weak":
             lines.append(RESULTS_WEAK)
-        lines.append(RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
+        lines.append(RESULTS_FOOTER_ONE if len(refs) == 1 else RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
     suggested = [r for r in refs if r.ai_only]
     if suggested:
         numbers = ", ".join(str(r.number) for r in suggested)

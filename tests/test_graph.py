@@ -719,3 +719,45 @@ def test_a_reject_whose_always_answered_fields_are_empty_still_asks_for_more(cha
     reply = chat.say("no, that's not it", intent="reject",
                      criteria_update={"place": "", "denomination": "", "sides": []})
     assert texts(reply)[0].startswith("clarification") and chat.brain.last_reason == prompts.REASON_REJECTED
+
+
+# --- One result: the answer, "This is not mine" instead of "This is mine" -------------------------------------------
+def test_one_result_offers_this_is_not_mine_instead_of_a_choice(chat):
+    chat.start()
+    reply = chat.say(intent="describe", criteria_update=DETAILED)  # one result: 20 Demo Dollars
+    picker = reply["messages"][-1]["picker"]
+    assert len(picker["items"]) == 1 and not picker["mine_buttons"] and picker["not_mine_button"]
+    assert picker["not_mine_label"] == "This is not mine" and "This is mine" not in picker["footer"]
+    assert replies.RESULTS_FOOTER_ONE in picker["footer"] and "whole list" not in texts(reply)[0]
+
+
+def test_a_list_of_several_still_offers_this_is_mine(chat):
+    chat.start()
+    picker = chat.say(intent="describe", criteria_update=LIST)["messages"][-1]["picker"]
+    assert picker["mine_buttons"] and not picker["not_mine_button"]
+
+
+def test_this_is_not_mine_leaves_found_and_says_how_to_search_again_without_an_llm(chat):
+    chat.start()
+    chat.say(intent="describe", criteria_update=DETAILED)
+    assert numistas(chat.store.list_for_user("user-1")[0].items) == ["N#D2"]
+    calls = len(chat.brain.seen)
+    reply = chat.service.not_mine("user-1", chat.id, 1)  # no analysis queued: an LLM call would fail
+    assert len(chat.brain.seen) == calls and chat.state()["phase"] == "results"
+    assert texts(reply)[-1].startswith(replies.NOT_MINE) and "the value and the year" in texts(reply)[-1]
+    assert chat.chats.messages[chat.id][-2] == ("user", "This is not my banknote")
+    assert chat.store.list_for_user("user-1") == []  # not in Found any more
+    assert chat.state()["rejected_item_ids"] == ["demo-bn-20"]  # and left out of later searches
+    assert reply["not_mine"] == [1] and chat.service.view(chat.id)["not_mine"] == [1]
+    reply = chat.say("it was purple", intent="describe", criteria_update={"sides": [{"colors": ["purple"]}]})
+    assert "20 Demo Dollars" not in texts(reply)[0]
+
+
+def test_this_is_not_mine_only_for_an_item_of_the_open_list(chat):
+    chat.start()
+    with pytest.raises(ChatStateError):
+        chat.service.not_mine("user-1", chat.id, 1)  # no list yet
+    chat.say(intent="describe", criteria_update=DETAILED)
+    for bad in (0, 2, "1", True, None):
+        with pytest.raises(ChatStateError):
+            chat.service.not_mine("user-1", chat.id, bad)

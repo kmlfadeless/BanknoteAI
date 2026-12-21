@@ -221,6 +221,8 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
                transition: border-color .15s, background .15s; }
 .result-card:hover { border-color: var(--gold); }
 .result-card.is-mine { border-color: var(--green-mid); background: var(--green-soft); }
+.result-card.is-not-mine { opacity: .7; }
+.result-card .not-mine-badge { background: var(--muted); }
 /* The text goes under the pictures when there is no room beside them (a phone), never into a narrow column. */
 .result-about { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
 /* The catalog record on Numista: a button, not a small grey link (easy to miss, hard to tap). */

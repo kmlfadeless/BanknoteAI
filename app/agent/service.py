@@ -188,7 +188,7 @@ class ChatService:
         messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
-                "found_count": self.found_count(chat_id), "mine": _mine(state),
+                "found_count": self.found_count(chat_id), "mine": _mine(state), "not_mine": _not_mine(state),
                 "photo_offered": bool(state.get("photo_offered"))}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
@@ -285,6 +285,19 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Number {number} is my {kind}")],
                                             "mine_number": number},
                          lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
+
+    def not_mine(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """"This is not mine" under the only item of a list: it leaves Found, and the reply says how to search
+        again. Program logic: no LLM call."""
+        number = _number(number)
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        if self._listed(state, number) is None:
+            raise ChatStateError("That item is not in the list any more.")
+        kind = state.get("item_kind") or "item"
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"This is not my {kind}")],
+                                            "not_mine_number": number},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.")
 
     def model_of(self, user_id: str | None) -> str | None:
         """The customer's allowed model choice (None: the defaults)."""
@@ -617,6 +630,7 @@ class ChatService:
         new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
+                "not_mine": _not_mine(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
                 "user_text": str(payload["messages"][0].content) if prepare is not None else None,
@@ -750,6 +764,14 @@ def _mine(state: dict) -> list[int]:
     """The numbers in the latest list the customer marked as theirs (the "Yours" badge)."""
     marked = set(state.get("selected_item_ids") or [])
     return [n for n, ref in shown(state).items() if ref.id in marked] if state.get("phase") in AFTER_RESULTS else []
+
+
+def _not_mine(state: dict) -> list[int]:
+    """The numbers in the latest list the customer said are not theirs (the "Not yours" badge)."""
+    rejected = set(state.get("rejected_item_ids") or [])
+    # an item shown again after a correction (reconsidered) is not marked
+    return [n for n, ref in shown(state).items() if ref.id in rejected and not ref.reconsidered] \
+        if state.get("phase") in AFTER_RESULTS else []
 
 
 def _number(number: object) -> int:
