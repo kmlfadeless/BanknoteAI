@@ -56,7 +56,7 @@ class SearchObjective(BaseModel):
     """Saved in the graph state (our own data only)."""
 
     mode: SearchMode = SearchMode.IDENTIFICATION
-    mode_source: str = "default"  # default | customer | local_rule | policy
+    mode_source: str = "default"  # default | customer (changed by a message) | legacy (a chat saved before objectives)
     statuses: dict[str, ConstraintStatus] = Field(default_factory=dict)  # only explicit ones
     themes: list[ThemeTerm] = Field(default_factory=list)
     asked: list[str] = Field(default_factory=list)  # fields of the LAST question, still open

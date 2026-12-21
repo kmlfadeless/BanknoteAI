@@ -12,7 +12,7 @@ The sources, in priority order: Wikimedia Commons, then the museum source when i
   confirm (no picture to compare with, or not downloadable; or, for a strong match, a comparison that failed) are
   compared with the customer's photos by our vision model, one call (`Dependencies.photo_check`): those that show
   the photographed item are shown as checked.
-One switch (`find_pictures`, off in local-only mode) turns them all off.
+One switch (the `find_pictures` capability flag) turns them all off.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
     from records whose picture fitted the item and was not rejected.
     Used by the graph node, or after the list is published (`ChatService.enrich_pictures`)."""
     refs = [ResultRef(**r) for r in state.get("results", [])]
-    if "find_pictures" not in enabled:  # switched off (or local-only mode): no external request at all
+    if "find_pictures" not in enabled:  # switched off: no external request at all
         return {"picture_search": {"skipped": "switched off"}}
     shown = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
     plan = state.get("overview_plan") if state.get("overview") else None

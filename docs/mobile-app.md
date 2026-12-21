@@ -56,18 +56,61 @@ dropped, never stored or logged. Google needs an **Android** OAuth client in the
 app's package name `dev.lozhkin.banknoteai` and the SHA-1 fingerprint of the key that signs the APK; that client has
 no secret, and the app does not use its ID.
 
+## The API the app uses
+
 The app's screens read what the website's pages show, as JSON (`app/chat.py`). The buttons use the same `/api/`
-calls as the website's pages.
+calls as the website's pages. Every call below needs `Authorization: Bearer <token>`.
+
+### Lists (paged; older clients get everything)
 
 | Call | What it returns |
 |---|---|
-| `GET /api/chats` | the chat list, last active first |
-| `POST /api/chats/new` | `{"id"}` of a new chat |
-| `GET /api/chat/<id>` | the chat page's view (messages, phase, …), its title, and whether "By photo" is offered |
-| `GET /api/found` | the Found list |
-| `GET /api/photos` | the saved photos ("My photos") |
-| `GET /api/settings` | the AI model choices, "Save my photos", whether photos are offered, and the `timezone` |
-| `POST /api/settings/timezone` | `{"timezone": "Asia/Tokyo"}` saves the timezone of the times shown (an IANA name) |
+| `GET /api/chats?limit=10&before=<cursor>` | `{"chats": [...], "next": cursor or null}`: the next `limit` chats (1 to 50), last active first. Pass the response's `next` as `before` for the following page; `null` means no more. |
+| `GET /api/chats` (no `limit`) | `{"chats": [...], "next": null}`: all chats, as app versions without paging expect |
+| `GET /api/found?page=N` | `{"entries", "page", "pages", "per_page": 20, "total"}`: page N (from 1) of Found, 20 items a page; each entry carries only that page's items and `total_items` (all its items). A page past the end returns the last page (`page` says which). |
+| `GET /api/found` (no `page`) | everything, in the same shape |
+| `GET /api/photos?page=N` | `{"photos", "page", "pages", "per_page": 20, "total"}`: the saved photos ("My photos"), newest first; each photo has `url` and `thumb_url` |
+| `GET /api/photos` (no `page`) | every saved photo, in the same shape |
+| `GET /api/chat/<id>/photos/<photo_id>` | the saved JPEG (owner only); `?size=thumb`: at most 320 px on its longest side, made on request and not stored |
+
+Compatibility: new fields are only added; a client that ignores `next`, `page`, `pages`, `per_page`, `total`,
+`total_items` or `thumb_url` keeps working, and a call without `limit` or `page` answers as before. Paging reads
+the database only: it never makes a Numista, OpenRouter, Tavily or Wikimedia Commons request. The website uses the
+same paging: the chat sidebar shows 10 chats and loads 10 more when scrolled near the end (with a **Load more**
+button as a fallback); `/found?page=N` and `/photos?page=N` have Previous / Next and page numbers.
+
+### A chat
+
+| Call | Body (JSON unless noted) | What it does |
+|---|---|---|
+| `POST /api/chats/new` | | `{"id"}` of a new chat |
+| `GET /api/chat/<id>` | | the chat page's view (messages, phase, goals, …), its title, whether "By photo" is offered and whether photos are saved |
+| `POST /api/chat/<id>/kind` | `{"kind", "wants": {"history", "buy"}}` | Banknote or Coin, with the start choices |
+| `POST /api/chat/<id>/method` | `{"method"}` | By photo / By description |
+| `POST /api/chat/<id>/period` | `{"period"}` | Modern / Historical / Unknown |
+| `POST /api/chat/<id>/messages` | `{"text"}` | a message |
+| `POST /api/chat/<id>/photo` | multipart, field `photos`, one or two files | a search by photo |
+| `POST /api/chat/<id>/mine`, `/not-mine`, `/verify`, `/details`, `/figures`, `/history`, `/offers` | `{"number", "revision"}` | Confirm match, Not this one, Check in catalog, More details, Show printing figures, History, Where to buy |
+| `POST /api/chat/<id>/more` | `{"revision"}` (optional) | One more search |
+| `POST /api/chat/<id>/show-held` | `{}` | show the kept results while a question is open |
+| `POST /api/chat/<id>/pictures` | `{"revision"}` | the free pictures of the shown list (once per list) |
+| `GET /api/chat/<id>/progress` | | what the running answer is doing |
+| `GET /api/chat/<id>/usage` | | the chat's usage totals |
+| `POST /api/chat/<id>/delete` | `{"keep_found"}` | deletes the chat (optionally keeping its Found items) |
+
+### Found, photos, settings, account
+
+| Call | Body | What it does |
+|---|---|---|
+| `POST /api/found/remove` | `{"chat_id", "numista_id", "item_id"}` | removes an item (or a whole entry) from Found |
+| `POST /api/photos/<photo_id>/remove` | `{}` | deletes a saved photo; `{"left"}` |
+| `GET /api/settings` | | the AI model choices, "Save my photos", whether photos are offered, `has_photos`, the `timezone`, the profile `country` and the `countries` to choose from |
+| `POST /api/settings/model` | `{"model"}` | an allowed model id |
+| `POST /api/settings/photos` | `{"store"}` | "Save my photos" on or off |
+| `POST /api/settings/timezone` | `{"timezone": "Asia/Tokyo"}` | the timezone of the times shown (an IANA name) |
+| `POST /api/settings/country` | `{"country": "CZ"}` | the profile country where shop offers are searched |
+| `POST /api/account/clear` | `{"confirm": "clear"}` | Clear all data in the account |
+| `POST /api/account/remove` | `{"confirm": "remove"}` | Remove my account |
 
 Times in the JSON are UTC (ISO 8601). The website and the app show them in the customer's timezone: Europe/Berlin
 unless they chose another in Settings (`app/services/timezones.py`; the same setting for both).

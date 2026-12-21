@@ -1,17 +1,25 @@
 {
  "chat_title": "Demo Republic dollars",
  "found_count": 1,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
    "picker": {
-    "footer": "Number 1 is our AI's suggestion, **not verified** in the catalog (no catalog number or link yet). Press **Check in catalog** on one to look it up there (one catalog request).\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
-    "intro": "The catalog did not confirm a match, but our AI suggests 1 possible banknote (not verified). Open **More details** to read about them:",
+    "footer": "Number 1 is our AI's suggestion, **not verified** in the catalog (no catalog number or link yet). Press **Check in catalog** to look it up there (one catalog request).\n\nIt is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is different), and I'll help you search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
+    "intro": "The catalog did not confirm a match, but our AI suggests 1 possible banknote (not verified). Open **More details** to read about it:",
     "items": [
      {
       "ai": true,
+      "buyable": true,
       "checkable": true,
       "country": "Demo Republic",
+      "history_available": true,
       "ids": "",
       "images": [],
       "note": "",
@@ -24,17 +32,21 @@
       "years": "1990"
      }
     ],
-    "mine_buttons": true,
-    "mine_label": "This is mine",
+    "mine_buttons": false,
+    "mine_label": "Confirm match",
     "more_search": true,
-    "revision": 1
+    "not_mine_button": true,
+    "not_mine_label": "Not this one",
+    "revision": 1,
+    "saving": false
    },
    "role": "assistant",
-   "text": "The catalog did not confirm a match, but our AI suggests 1 possible banknote (not verified). Open **More details** to read about them:\n1. **50 Demo Dollars 2010 (our AI)**, 1990 · Source: our AI's suggestion, not verified in the catalog\n\nNumber 1 is our AI's suggestion, **not verified** in the catalog (no catalog number or link yet). Press **Check in catalog** on one to look it up there (one catalog request).\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
+   "text": "The catalog did not confirm a match, but our AI suggests 1 possible banknote (not verified). Open **More details** to read about it:\n1. **50 Demo Dollars 2010 (our AI)**, 1990 · Source: our AI's suggestion, not verified in the catalog\n\nNumber 1 is our AI's suggestion, **not verified** in the catalog (no catalog number or link yet). Press **Check in catalog** to look it up there (one catalog request).\n\nIt is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is different), and I'll help you search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
   }
  ],
  "mine": [],
  "more_search": true,
+ "not_mine": [],
  "phase": "results",
  "photo_offered": false,
  "usage": {
@@ -61,5 +73,9 @@
   }
  },
  "user_photos": null,
- "user_text": null
+ "user_text": null,
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }

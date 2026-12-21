@@ -30,7 +30,9 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
 
-# One worker with threads: chats are kept in memory for now, so every request must reach the same process.
+# One worker with threads: the short-term memory (Numista data, by its terms never in the database), the Android
+# app's one-time sign-in codes and nonces, and the progress of running turns live in process memory, so every
+# request must reach the same process.
 # No access log: nginx already logs every request (without query strings or referrers, rotated, 8 days at most), so
 # a second copy with IP addresses and chat paths is not kept here. Errors still go to the (redacted) error log.
 # See docs/nginx-logging.md.

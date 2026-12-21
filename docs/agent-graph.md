@@ -6,86 +6,154 @@ The chat that helps a customer find a banknote or a coin. Code: `app/agent/`.
 API (made-up "Demo Republic" items when `NUMISTA_API_KEY` is not set), PostgreSQL, and search by photo (the vision
 model reads one or two photos, [images.md](images.md)). The app works in **English only**.
 
-## The dialogue in one picture
+## The graph in four pictures
 
-One graph run = one customer action: creating the chat, clicking a button, or sending a message. Each chat's
-state is saved in PostgreSQL (LangGraph checkpointer, thread id = chat id), and its `phase` says where the
-dialogue is. Rounded boxes are graph nodes; diamonds are conditional edges (plain functions over the state, no
-LLM). Three nodes contain a model that chooses its own tools: `search_catalog` / `search_more` (the search agent),
-`rank_results` (the ranking agent) and `answer_question` (the QA agent); see [tools.md](tools.md).
+One graph run = one customer action: creating the chat, clicking a button, uploading photos or sending a message.
+Each chat's state is saved in PostgreSQL (LangGraph checkpointer, thread id = chat id), and its `phase` says where
+the dialogue is. Rectangles are graph nodes; diamonds are conditional edges, plain `route_*` functions over the state
+(no LLM). Nodes marked **agent** contain a model that chooses its own tools: `search_catalog` / `search_more` (search
+agent), `review_search` (review agent), `rank_results` (ranking agent), `pursue_goals` (goals agent) and
+`answer_question` (question agent); see [agents.md](agents.md) and [tools.md](tools.md). Nodes marked **LLM** make one
+structured model call. Every other node is program logic. The graph has 47 nodes: 26 steps and 21 reply nodes, each
+of which ends the run (`END`). The diagrams follow `build_graph` in `app/agent/graph.py`; LangGraph draws the same
+nodes and edges with `graph.get_graph().draw_mermaid()`, without the conditions.
+
+### 1. Where a run starts (`route_start`)
 
 ```mermaid
 flowchart TD
-    START([run]) --> first{route_start<br/><i>what came in? program logic, no LLM</i>}
-    first -->|button Confirm match| mine
-    first -->|button Not this one<br/>under the only result| notmine[not_mine<br/><i>out of Found and later searches;<br/>how to search again</i>]
-|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
-    first -->|button Banknote / Coin| setkind[set_item_kind<br/><i>buttons Modern / Historical / Unknown</i>]
-    first -->|button Modern / Historical / Unknown| setera[set_era] --> askdesc[ask_description]
-    first -->|button By photo / By description| setmethod[set_method<br/><i>the upload step or the description</i>]
-    first -->|photos read by the vision model<br/>before the run| photos[read_photos<br/><i>readings applied like the customer's words;<br/>each item a hypothesis</i>]
-    first -->|button Modern / Old / I don't know<br/>when asked later| setperiod[set_period]
-    first -->|button One more search| more[search_more<br/><i>exactly one more lookup</i>]
-    first -->|button Confirm match| mine
-    first -->|button Check in catalog| verify[verify_candidate<br/><i>one lookup for one AI suggestion</i>]
-    first -->|text, mostly non-Latin letters| notenglish[reply_not_english]
-    first -->|text| analyze[analyze_input<br/><i>LLM, structured output: intent, search mode,<br/>details, unknown / any / removed / excluded</i>]
-
-    analyze -->|not English| notenglish
-    analyze -->|defects mentioned| defect[defect_notice] --> route
-    analyze --> route{route_after_analysis<br/><i>phase and intent</i>}
-    route -->|off topic| offtopic[reply_off_topic]
-    route -->|describe / refine / correct / relax /<br/>change mode| merge[merge_criteria<br/><i>local place and period readers;<br/>dialogue.apply_turn and dialogue.decide</i>]
-    route -->|not the right one| reject[reject_results] -->|details| merge
-    reject -->|no details| askmore[ask_more_details]
-    route -->|select / question / compare / more<br/>that also state details| note[note_details<br/><i>details first, then the message's intent</i>]
-    note -->|more, with a material change| decision
-    note --> qa
-    route -->|show more results| considered[show_considered<br/><i>rest of the same page, no request</i>]
-    route -->|show more, page used up| more
-    route -->|this is mine / save| mine[mark_mine]
-    route -->|question / compare| qa[answer_question<br/><i>QA agent: create_agent + middleware + tools</i>]
-    route -->|new item| newchat[suggest_new_chat]
-    route -->|done| finish
-
-    merge & setperiod & photos --> decision{route_on_decision<br/><i>app/services/dialogue.py</i>}
-    decision -->|ask one field, never twice| clarify[ask_clarification]
-    decision -->|ask the period| askperiod[ask_period / ask_years]
-    decision -->|nothing new after a list| ack[acknowledge]
-    decision -->|nothing to search| insufficient[explain_insufficient<br/><i>sourced notes, no request</i>]
-    decision -->|currency overview| namecur[name_currency<br/><i>LLM names the currency</i>] --> browse[browse_currency<br/><i>one catalog page</i>]
-    browse -->|empty| noov[report_no_overview]
-    browse -->|catalog unavailable| searcherr
-    browse --> names
-    decision -->|search| identify[identify_item<br/><i>LLM hypotheses + sourced reference motifs</i>]
-    identify --> search[search_catalog<br/><i>search agent: search / ask / finish,<br/>at most one catalog request</i>]
-    search & more -->|ask| clarify
-    search & more -->|finished, no request| without[report_without_catalog]
-    search & more -->|catalog unavailable| searcherr[report_search_error]
-    search & more -->|nothing| none[report_no_results]
-    search & more --> compare[compare_results<br/><i>local ranking and presentation policy</i>]
-    compare -->|unclear: empty, weak, ambiguous,<br/>AI only, nothing linked| review[review_search<br/><i>review agent: one more search,<br/>one question, or show</i>]
-    review -->|search again| followup[search_follow_up<br/><i>one more request, allowed once per message</i>] --> compare
-    review -->|ask, results kept| clarify
-    review -->|show| unconfirmed & names
-    first -->|answer or Show the results now| held[rerank_held<br/><i>kept results, no new request</i>] --> compare
-    compare -->|nothing linked| unconfirmed[report_unconfirmed]
-    compare -->|identification, too many| clarify
-    compare -->|nothing / no request| none & without
-    compare --> names[name_items] --> rank[rank_results<br/><i>ranking agent: photo similarity,<br/>fit, free pictures; server checks the order</i>]
-    rank -->|pictures now| pics[find_pictures]
-    rank -->|pictures later, lazy| list & overview
-    pics --> list[present_results]
-    list & mine -->|a goal ticked: history, buy| goals[pursue_goals<br/><i>goals agent: history, shop offers</i>]
-    first -->|button History / Where to buy| goals
-    pics --> overview[present_overview]
-
-    askkind & setkind & setmethod & askdesc & askperiod & notenglish & offtopic & askmore & clarify & ack & insufficient & without & searcherr & none & noov & unconfirmed & considered & list & overview & mine & verify & qa & newchat & finish --> END([reply])
+    START([run]) --> start{"route_start: what came in?"}
+    start -->|new chat, no message| askkind[ask_item_kind] --> E1([END])
+    start -->|Banknote or Coin button| setkind[set_item_kind] --> E1
+    start -->|Modern, Historical or Unknown at the start| setera[set_era] --> askdesc[ask_description] --> E1
+    start -->|By photo or By description| setmethod[set_method] --> E1
+    start -->|photos already read by the vision model| photos["read_photos: see picture 3"]
+    start -->|period buttons when asked later| setperiod["set_period: see picture 3"]
+    start -->|Confirm match| mine["mark_mine: see picture 4"]
+    start -->|Not this one under the only result| notmine[not_mine] --> E1
+    start -->|History or Where to buy| goals["pursue_goals, agent: see picture 4"]
+    start -->|Check in catalog under an AI suggestion| verify["verify_candidate: one targeted lookup"] --> E1
+    start -->|skip button of an open question| held["rerank_held: see picture 3"]
+    start -->|One more search| more["search_more, agent: see picture 3"]
+    start -->|text, mostly non-Latin letters| notenglish[reply_not_english] --> E1
+    start -->|text| analyze["analyze_input, LLM: see picture 2"]
 ```
 
-The diagram LangGraph draws from the code (`graph.get_graph().draw_mermaid()`) has the same nodes and edges; this
-one adds the conditions and groups a few of them (`name_currency` can also end the run, and `read_photos` ends it
-when nothing on the photos could be read).
+All of these except `analyze_input` and the agents run without a model call. `verify_candidate`, `not_mine` and
+every other reply node end the run.
+
+### 2. Reading a message (`route_after_analysis`, `route_after_note`, `route_intent`)
+
+```mermaid
+flowchart TD
+    analyze["analyze_input, LLM: InputAnalysis"] --> ra{route_after_analysis}
+    ra -->|not English| notenglish[reply_not_english]
+    ra -->|defects mentioned| defect[defect_notice] --> ra2{"route_after_analysis again"}
+    ra -->|off topic| offtopic[reply_off_topic]
+    ra -->|"before a list: a general question"| qa["answer_question, agent"]
+    ra -->|"before a list: a question that states details"| note[note_details]
+    ra -->|"before a list: a description or an answer"| merge
+    ra -->|"after a list: select, question, compare or more that also state details"| note
+    ra -->|after a list: the intent| intent{route_intent}
+    ra2 --> intent
+    note --> rn{route_after_note}
+    rn -->|more results with a material change| decision["route_on_decision: picture 3"]
+    rn -->|otherwise| intent
+    intent -->|"more results, page not used up"| considered["show_considered: rest of the page, no request"]
+    intent -->|"more results, a plan left"| more["search_more, agent: picture 3"]
+    intent -->|"more results, nothing left"| merge
+    intent -->|"describe, refine, correct, relax, change mode"| merge[merge_criteria] --> decision
+    intent -->|not the right one| reject[reject_results] --> rr{route_after_reject}
+    rr -->|the only result, nothing new| notmine[not_mine]
+    rr -->|details given| merge
+    rr -->|no details| askmore["ask_more_details, LLM"]
+    intent -->|this one is mine| mine[mark_mine]
+    intent -->|question or compare| qa
+    intent -->|another item| newchat[suggest_new_chat]
+    intent -->|done| finish[finish]
+```
+
+Before a list (phases `describe`, `choose_period`, `choose_era`) a description goes to `merge_criteria`; a general
+question goes to `answer_question`, through `note_details` first when it also states details. After `defect_notice`
+the same routing continues (without the first two branches). The reply nodes (`reply_not_english`, `reply_off_topic`,
+`show_considered`, `not_mine`, `ask_more_details`, `suggest_new_chat`, `finish`, `answer_question`) end the run.
+
+### 3. Deciding, searching and reviewing
+
+```mermaid
+flowchart TD
+    merge[merge_criteria] --> decision{route_on_decision}
+    setperiod[set_period] --> rp{route_after_period}
+    rp -->|Old without years| askyears[ask_years]
+    rp --> decision
+    photos[read_photos] --> rph{route_after_photos}
+    rph -->|other side of the held item| held[rerank_held]
+    rph -->|hypotheses from the photos| identify
+    rph -->|nothing readable| E([END])
+    rph -->|otherwise| decision
+    decision -->|"held results, answer about the same item"| held
+    decision -->|"held results, typed answer about another item"| identify
+    decision -->|ask one field| clarify[ask_clarification]
+    decision -->|ask the period| askperiod["ask_period or ask_years"]
+    decision -->|currency overview| namecur["name_currency, LLM: picture 4"]
+    decision -->|nothing new after a list| ack[acknowledge]
+    decision -->|nothing to search| insufficient[explain_insufficient]
+    decision -->|search| identify["identify_item, LLM: hypotheses"]
+    identify --> search["search_catalog, agent: at most one request"]
+    more["search_more, agent: One more search"] --> rs
+    search --> rs{route_after_search}
+    followup["search_follow_up: the review's one more request"] --> rs
+    rs -->|catalog unavailable| searcherr[report_search_error]
+    rs -->|the search agent asks| clarify
+    rs -->|records or hypotheses| compare["compare_results: local ranking and presentation"]
+    rs -->|finished without a request| without[report_without_catalog]
+    rs -->|nothing| none[report_no_results]
+    held --> compare
+    compare --> rc{"route_after_compare: unclear?"}
+    rc -->|"empty, unconfirmed, AI only, weak or ambiguous; once per message"| review["review_search, agent"]
+    rc -->|clear| rv
+    review --> rv{route_after_review}
+    rv -->|search_again| followup
+    rv -->|ask_before_showing, results held| clarify
+    rv -->|nothing presented, records exist| unconfirmed[report_unconfirmed]
+    rv -->|nothing at all| none
+    rv -->|nothing, search agent finished| without
+    rv -->|"identification with more than 8, rounds left"| clarify
+    rv -->|show| names["name_items: picture 4"]
+```
+
+`set_period` and `note_details` (when a "more results" message changed something) use the same decision as
+`merge_criteria`. `route_after_review` is also the branch taken when no review is needed. `search_follow_up` sets
+`follow_up_done`, so the review agent never runs twice in one message.
+
+### 4. Overviews, the list and the goals
+
+```mermaid
+flowchart TD
+    namecur["name_currency, LLM: the currency, country, years"] -->|plan| browse["browse_currency: one catalog page"]
+    namecur -->|no place known| E([END])
+    browse -->|catalog unavailable| searcherr[report_search_error]
+    browse -->|nothing of the currency| noov[report_no_overview]
+    browse -->|examples| names
+    names["name_items: our own names, LLM only if one is unnamed"] --> rank["rank_results, agent: needs two catalog results"]
+    rank -->|"pictures later: the page asks after the reply"| route{route_after_pictures}
+    rank -->|"pictures now: lazy pictures off"| pics[find_pictures] --> route
+    route -->|overview| overview[present_overview]
+    route -->|search| list[present_results]
+    list --> rg{"goals ticked?"}
+    mine[mark_mine] --> rg
+    overview --> rgo{"goals ticked and an example with our identification?"}
+    rg -->|yes| goals["pursue_goals, agent"]
+    rgo -->|yes| goals
+    rg -->|no| E
+    rgo -->|no| E
+    goals --> E
+```
+
+The deployed app loads pictures lazily (`Dependencies.lazy_pictures`): `rank_results` goes straight to the
+presentation, and the page asks for the pictures after the reply (`ChatService.enrich_pictures`, its own budget, no
+catalog or model request except the optional photo check). `find_pictures` runs inside the graph only when lazy
+pictures are off (tests, scripts).
 
 ## Search objective and dialogue policy
 
@@ -204,15 +272,20 @@ At most one catalog lookup per turn. Outcomes:
   such page, and "One more search" are unaffected.
 - **A lookup that finds nothing does not discard our hypotheses**: with hypotheses the graph still goes to
   `compare_results`, which shows them as AI suggestions (below).
+- **Title words for a text search**: `search_catalog` (and the review agent's `search_again`) may add
+  `title_words` to the text search option only: up to 5 words, each from our hypotheses or the customer's
+  description (`lookup.evidence_words`), never catalog text; refused otherwise before any request. They replace the
+  face value and currency in the catalog's title search (still one request) and are part of the request's key.
 
-An equivalent request already made in the chat (same plan, and for a text search the same words) is not sent again.
+An equivalent request already made in the chat (same plan, same title words, and for a text search the same
+criteria) is not sent again.
 Its page is ranked again from short-term memory while it is there. A successful empty answer is a result too: an
 empty page is remembered for the whole chat (`search_flow.page_update`, `cached_page`), so neither the search,
 the "Check in catalog" button nor a repeated currency overview (keyed by its countries and years) asks again. A
 record the catalog answered does not exist is marked in short-term memory (`ShortTermMemory.mark_absent`): More
 details and the preload do not ask for it again. Failures (no answer) are never remembered and may be retried.
-`search_decision` records who decided (`model`
-or `deterministic`), the outcome, the code and whether a fallback rule was used.
+`search_decision` records who decided (`model` or `deterministic`), the outcome, the code and whether a fallback
+rule was used.
 
 ### AI suggestions and catalog matches: one result list (`search_flow.ai_suggestions`, `verify_candidate`)
 
@@ -253,40 +326,25 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 
 ### The review step after an unclear search (`app/agent/review_agent.py`, `search_flow.review`)
 
-When a search ends empty, weak, ambiguous, with AI suggestions only, or with nothing linked to our hypotheses, the
-review agent (one LLM step, at most two rounds) decides what happens next, with tools checked by the server:
-
-- `search_again(option)`: one more catalog request from the options the search step did not try. The turn budget
-  is raised once (`TurnBudget.grant`, reason `review_search_again`), so a message makes **at most two** catalog
-  requests. Refused when the results are equal records (another page cannot tell them apart). The new hits come
-  first, then the first search's, and the outcome is not reviewed again.
-- `ask_before_showing(field, question)`: one question first (other side, years, value, country, colours, an
-  inscription, a catalogue number; never a serial number, which catalogues do not list). Not a field asked before,
-  not the other side when both are known. The results are **kept** (`held_hits`, with the hypotheses they were
-  linked to); the answer ranks them again without a new request, and **Show the results now** shows them at once.
-  The answer, a photo of the other side or typed words, is merged into those hypotheses by one rule
-  (`app/agent/evidence.py`): compatible facts are added (years inside a range narrow it); a photo reading never
-  replaces an established fact; a field the customer is unsure of (or approximate years) is not applied; the
-  customer's certain statement, an explicit correction included, replaces our model's inference, as in the
-  criteria. Another face value or country, or typed years outside those the results were looked up for, starts a
-  new search instead. A photo of the other side is kept with the first for the photo comparison. The state's
-  `clarification` records what was added, replaced or left out as uncertain (field names only).
-- `show_results`: the list as it is. A failed or undecided review shows it too.
-
-It sees our own data only (D27): list numbers, our names, Pick/KM, our scores and labels, the customer's details.
-One more search asked by the customer (**One more search**) is not reviewed.
+When the message's automatic search ends `empty`, `unconfirmed` (records, none linked), `ai_only`, `weak` or
+`ambiguous` (several equally strong records for one hypothesis), the review agent (at most 2 rounds, once per message)
+chooses with tools the server checks: `search_again(option, title_words)` (one untried option; the turn budget is
+raised once, so a message makes at most two automatic catalog requests; not offered for `ambiguous`),
+`ask_before_showing(field, question)` (one question, the results kept in `held_hits` and ranked again with the answer
+or shown by the skip button, without a new request), or `show_results`. A failed or undecided review shows the
+list. It sees our own data only (D27): list numbers, our names, Pick / KM, our labels, the customer's details and
+goals. Never reviewed: **One more search**, the follow-up itself, a thematic search, a currency overview. How the
+answer is merged into the held hypotheses (`app/agent/evidence.py`) and the question rules:
+[agents.md](agents.md#clarification-questions-and-skipping-them),
+[agents.md](agents.md#merging-evidence-from-several-photos-and-answers-appagentevidencepy).
 
 ### The customer's goals: history and buying (`app/agent/goal_agent.py`, `app/services/offers.py`)
 
-Above Banknote / Coin the customer may tick **Tell me about its history** and **I want to buy one** (both off). The
-choice is kept in the chat (`wants`) and told to the review, goals and question agents. With a goal ticked, the
-**goals agent** (`pursue_goals`) runs after a new list and after **Confirm match**; **History** and **Where to buy**
-under a result run it for that request. It chooses its tools: short history introductions for several results in
-one AI request, the fuller story of a confirmed result, and shop searches with Tavily or OpenRouter's web search,
-reacting to each outcome (quota exhausted, nothing relevant, ...). Shop queries are built by the server from
-permitted facts in the customer's profile country; 20 shop searches per customer and day across both providers.
-History texts and offers are kept with the chat (a reload asks nothing). **More details** (Numista's technical
-data) opens only on the customer's click. Details: [agents.md](agents.md).
+Above Banknote / Coin the customer may tick **Tell me about its history** and **I want to buy one** (both off), kept
+as `wants`. With a goal ticked, `pursue_goals` runs after a new list (after an overview only when an example has our
+own identification) and after **Confirm match**; **History** and **Where to buy** under a result run it for that
+request (`goal_request`, from `route_start`). History texts and offers are kept with the chat (a reload asks
+nothing). The agent, its tools, the shop checks and limits: [agents.md](agents.md#the-customers-goals-history-and-shopping).
 
 ### Ranking and presentation (`app/domain/ranking.py`, `app/services/presentation.py`)
 
@@ -327,7 +385,8 @@ not checked.
 
 The presentation policy then sorts the page:
 - **Presented**: linked to a hypothesis, supported by a value, number, side or theme match, or the customer's own
-  text search when no unverified required theme is at stake. A thematic list is at most 8.
+  text search when no unverified required theme is at stake. A thematic list shows at most 5 (`THEMATIC_MAX`),
+  an identification at most 8 (more: one question first while rounds are left).
 - **Considered**: the rest, shown only on "show the others" (no new request).
 - **Several records sharing one hypothesis**: grouped. Each gets a neutral label ("Possible catalog entry for …")
   instead of the same precise title and description.
@@ -344,9 +403,10 @@ The presentation policy then sorts the page:
 | `choose_era` | click **Modern**, **Historical** or **Unknown** | `describe` |
 | `describe` | describe; or click **By photo** (`await_photos`); answer clarifying questions | `choose_period`, `results` |
 | `await_photos` | send one or two photos (`read_photos`), or go back to the description | `describe`, `results` |
-| `choose_period` | click **Modern (still issued)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
-| `results` | open **More details** on any item (one catalog request the first time, no graph run); click **Confirm match** (no LLM) or say "number 3 is mine": Found keeps only that; ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
+| `choose_period` | click **Modern (last 25 years)**, **Historical** or **Unknown**; or type the years | `describe`, then the search |
+| `results` | open **More details** on any item (one catalog request the first time, no graph run); click **Confirm match** (no LLM) or say "number 3 is mine": Found keeps only that; **Not this one** under the only result; **Check in catalog** under an AI suggestion; **One more search** while a plan is left; **History** / **Where to buy** (the goals agent); ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
 | `selected` | only in chats from before the list showed every item's details: treated like `results` | |
+| `choose_method` | only in chats saved while the start asked photo or description first: treated by `set_method` | `describe`, `await_photos` |
 
 A **different** item (another country, a coin instead of the banknote) gets "please start a new chat".
 
@@ -355,11 +415,11 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Rule | Where |
 |---|---|
 | Banknote or coin first, before any input | a new chat runs the graph once: `ask_item_kind` → buttons with pictures; the click goes to `POST /api/chat/<id>/kind` → `set_item_kind`. No LLM |
-| Photo or description | **By photo** after the period (`POST /api/chat/<id>/method` → `set_method`); the photos go to `POST /api/chat/<id>/photo`, are read by the vision model before the run, and `read_photos` applies the readings ([images.md](images.md)) |
+| Photo or description | **By photo** after the era buttons, before the first description (`POST /api/chat/<id>/method` → `set_method`); the photos go to `POST /api/chat/<id>/photo`, are read by the vision model before the run, and `read_photos` applies the readings ([images.md](images.md)) |
 | English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
 | Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |
-| The list is the answer | identification: `present_results` saves the list to Found as possible matches; thematic: nothing until **Save to Found**; `present_overview` saves the page and says when it is one page only; every item's details are folded under **More details** |
+| The list is the answer | identification: `present_results` saves the list to Found as possible matches; thematic: nothing until **Save to Found**; `present_overview` saves the page, visible in Found, and says when it is one page only; **Show the others** saves its items without showing them in Found until the customer chooses or saves them; every item's details are folded under **More details** |
 | "This one is mine" | the **Confirm match** button (`POST /api/chat/<id>/mine`, not shown in a currency overview: the customer asked about the whole collection) or the analyzer's `select` → `mark_mine`: Found keeps only the item(s) named, the list stays. Changing it later works the same way |
 | A question about an item | intent `question` → `answer_question` with the items named (number, name, year) or all of them; Found is unchanged. If unclear, the agent asks which number |
 | Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
@@ -367,7 +427,7 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 
 ### Numbers always mean the same item
 
-The result list is numbered once (1–8), and these numbers stay: "the third" means number 3 from the list, also in
+The result list is numbered once (at most 8 when identifying, 5 in a discovery list or an overview), and these numbers stay: "the third" means number 3 from the list, also in
 "number 3 is mine" and in questions. The analyzer sees the
 items on screen with their numbers.
 
@@ -405,7 +465,7 @@ Countries are resolved by local code: the analyzer gives the place in the custom
 `bought_in` and `not_place`), and the tool `find_country` turns it into country codes; the customer's own words are
 read by the finder too when the analyzer names no place.
 
-- **Coverage:** about 280 entries.
+- **Coverage:** 284 entries with 991 aliases (`app/knowledge/data/countries.json`).
   - existing countries
   - countries that no longer exist: Soviet Union, Yugoslavia, Czechoslovakia, East Germany, Russian Empire, ...
   - states that are not or only partly recognised but issue money that is really used: Transnistria, Somaliland,
@@ -421,8 +481,10 @@ read by the finder too when the analyzer names no place.
   - "a Soviet note" without years does not search its 15 successor states
 - **Regions:** "somewhere in Europe", "Balkan", "Baltic", "Latin America", ... The search runs without a country
   filter, and the results are filtered by region locally.
-- **LLM fallback:** only when the finder recognises nothing in the message is the LLM's reading of the place
-  (`criteria_update.place`) looked up. If that fails too, the words are kept as the customer said them.
+- **Order:** the analyzer's `place` is resolved first; only when the reading names no place, no purchase place and
+  no exclusion are the customer's own words scanned. A misspelt country ("Ukrane") is corrected by a close match of
+  one word (`countries.fuzzy_country`, similarity 0.85 or more, one country only). A place the finder does not know
+  (a fantasy name) is kept as the customer said it (`place_text`).
 
 Numista's issuer list (about 12 000 issuers, including cities and notgeld) is matched to these entries by local
 code:
@@ -479,9 +541,9 @@ prompt shows it, below); local code validates the years and turns an era into ye
 | "around 1900" | 1895-1905 |
 | "the 70s", "the sixties", "mid-80s", "early 1960s" | the decade, or its part |
 | "late 19th century", "early twentieth century" | that part of the century |
-| "before 1950" / "after 1990" | 1900-1949 / 1991 until today |
-| "the newest one, still issued", "current", "modern" | era current: series still issued (searched as the last 25 years); LLM candidates whose issue ended more than 25 years ago are left out, even if still legal tender (a 1935 dollar). "Old" leaves out candidates first issued in the last 30 years |
-| "old" | era old: more than 30 years ago |
+| "before 1950" / "after 1990" | the years the analyzer gives; an end year alone is searched as the 50 years before it (`BEFORE_SPAN`) |
+| "the newest one, still issued", "current", "modern" | era current: searched as the last 25 years (`CURRENT_SPAN`); our model's candidates whose issue ended more than 25 years ago are left out, even if still legal tender (a 1935 dollar) |
+| "old", **Historical** | era old: searched up to this year minus 26 (`OLD_AGE`, where "Modern" starts); candidates first issued after that year plus 5 years of tolerance are left out |
 | "I don't know the year" | era unknown: no period |
 
 In "1000 rubles 1961" the 1000 is a face value, not a year (the analyzer's prompt says so). The period is not a mandatory question: `ask_period` (buttons **Modern (still in use)**, **Old** and **I don't
@@ -501,8 +563,10 @@ The overview gets that list with the currency (no extra call); a search asks for
 Numista's pictures may be shown only while the chat's short-term memory has the item; they are never saved. Pictures
 that can be saved (Found) come from Wikimedia Commons (free licences), with their author and licence shown.
 
-- `find_pictures` runs **after** the Numista lookup and the names, only for a list that is shown (not before a
-  "more details, please" question).
+- Pictures are searched only for a list that is shown, after the lookup and the names. In the deployed app this
+  happens after the reply: the page asks for them (`ChatService.enrich_pictures`, `pictures_revision`: once per
+  list); the graph node `find_pictures` runs inside the run only when lazy pictures are off (tests). The same step
+  asks the Smithsonian Open Access museum source when `SMITHSONIAN_API_KEY` is set (`app/services/enrichment.py`).
 - Queries come from OUR data only: the items' names from our LLM ("karbovanets 1995", "Ukraine banknote 1995"), the
   overview's currency names, or the customer's words. At most 3 queries, one at a time, and only what is left of the
   message's 6 picture queries after the ranking step's own searches (Commons answers parallel
@@ -523,7 +587,13 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
   ("Mozilla/5.0"). If it is refused anyway, the check says "not checked", pauses for 10 minutes, and the file-name
   match alone decides. Alike: (shape bits <= 11 and colour <= 0.09) or (bits <= 20 and colour <= 0.05), calibrated
   on real karbovanets pictures (no other value passed; 22 of 34 same-item pairs did); or the same printed design by
-  feature matching (25 or more matched points, OpenCV ORB, as in the ranking step's photo comparison).
+  feature matching (25 or more matched points, `COMMONS_SAME_DESIGN`, OpenCV ORB at the pictures' own size: this
+  pairing was not part of the photo-comparison measurements, whose 60 / 15 thresholds apply only to the customer's
+  photo, see [tools.md](tools.md#photo-comparison-measurements-21-dec-2026)).
+- In a search by photo, fitting Commons pictures the catalog's picture could not confirm (none, or not
+  downloadable) are compared with the customer's photos by our vision model: one call (`SameNote`), at most 6
+  pictures of 640 px, never catalog data (`picture_check.PhotoCheck`); those that show the photographed item are
+  shown as checked.
 - At most the front and the back. Shown: Commons pictures first; otherwise Numista's while the memory has them.
   Found: Commons or the "no image" icon.
 - Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error` (often, 20 Dec 2026): tried twice
@@ -533,86 +603,92 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
 
 ## A currency in general (`app/agent/overview.py`)
 
-"What banknotes did the karbovanets have?" is the analyzer's intent `overview` (asking for one item, "the highest
-one", stays `describe`). No period question:
+"What banknotes did the karbovanets have?" is the search mode `currency_overview` (asking for one item, "the highest
+one", stays an identification). No period question:
 
 1. `name_currency`: our LLM names the currency (`Brain.overview`): country, name as catalog titles write it
-   (singular and plural), years of issue, and its notes (our own names); the customer's own years win;
-2. `browse_currency`: **one** Numista request: the country's items of those years (one page of up to 50); program
-   logic keeps the items whose title names the currency and sorts them by face value; the examples shown first are
-   the ones showing a preferred theme ("preferably Berlin"), then examples spread over the face values;
-3. `name_items`, `find_pictures`, `present_overview`: names, Commons pictures, the list;
-4. the whole list is shown (not limited to 8), with the tick boxes; it is saved but not in Found: only the items
-   the customer chooses go there. A full page (50) says that there are more and asks for the years.
+   (singular and plural), years of issue, and its notes (our own names); the customer's own years and place win
+   (an uncertain single year is searched with 5 years either side). Without any place the customer is asked for one;
+2. `browse_currency`: **one** Numista request: the country's items of those years (one page of up to 50), or the
+   equivalent page from short-term memory when the same overview was asked before in the chat; program logic keeps
+   the items whose title names the currency (or the whole page of the customer's country when none does and they
+   named no currency), narrows to a face value the customer named, and sorts by face value;
+3. **5 examples** are shown (`BROAD_EXAMPLES`): first those showing a preferred theme ("preferably Berlin"), then
+   examples spread over the face values; the rest of the page is under "Show the others" (no new request);
+4. `name_items`, `rank_results` (skipped for an overview), `present_overview`: our own names and the list; the
+   pictures follow after the reply. The list is saved to Found as the chat's outcome, without **Confirm match**
+   buttons (the customer asked about the whole currency). A full or partial page says that it is one catalog page,
+   not the whole collection.
 
-Real runs: the karbovanets: 1 request, 20 banknotes, all named by our LLM, 14 with Commons pictures; the euro:
-1 request, 13 banknotes. The LLM call with the notes takes about 20 s (about 3 s without them).
-
-## Lookup: the LLM decides, Numista confirms (`app/agent/lookup.py`)
+## Lookup: our model proposes, the catalog confirms (`app/agent/lookup.py`)
 
 `identify_item` asks the LLM which items the description most likely is (`Identification`: title, country, face
-value, years, Pick / KM number, description, both sides), most likely first, at most 5. Only the customer's
-description goes to the LLM. Then `search_catalog` looks them up with as few Numista requests as possible. Numista
-takes one issuer per request and has no way to fetch several items at once:
+value and unit, years, Pick / KM number, description, both sides), most likely first. Only our own data goes to the
+LLM: the customer's criteria, the objective and the customer's recent typed words. Then the search step plans
+**single-request lookups** (`lookup.plan_searches`, no request yet), best first:
 
-1. Candidates far from the customer's period (more than 5 years) are left out, with no request.
-2. **By country and years:** ONE request per country for all its candidates (a page of 50), matched locally.
-   Usually the only request.
-3. **By number:** one request per Pick / KM number, only for a candidate the page did not confirm with its years,
-   and only if the page was full (more items than one page) or the candidate ranks above everything found so far.
-4. **By description:** only if nothing was found, a search with the customer's details.
+1. the customer's own catalogue number, with a country;
+2. one page of a country's items in the right years for ALL hypotheses of that country (a page of up to 50,
+   narrowed to the face value the customer named when the hypotheses share it: Ukraine alone has more than 50
+   banknotes), matched locally; usually the most informative request;
+3. the photo reader's own country, where the photo showed a more specific issuer (never the first request);
+4. a catalogue number our model suggested (one request each; never first while a page of the customer's country
+   covers the same hypotheses: `stronger_page`);
+5. a text search of catalog titles with the customer's face value and currency, or the agent's `title_words`
+   (not in a thematic search).
 
-Lookups return summaries (title, country, years). The full details (1 request) are fetched only when the customer
-opens an item's **More details** (`POST /api/chat/<id>/details` → `ChatService.details`, no graph run, no LLM). The
-yearly printing figures are one more request, made only when the customer clicks "Show printing figures" there
+Hypotheses far from the customer's period (more than 5 years, `PERIOD_TOLERANCE`) or from a ruled-out country are
+left out with no request; at most 5 are planned (`MAX_CANDIDATES`). **One** plan runs per message (chosen by the
+search agent or a fast path); the review agent may run one more, and **One more search** runs the next one on the
+customer's click. There is no automatic per-candidate lookup, second country or pagination.
+
+Lookups return summaries (title, country, years). The one confident match about to be shown is fetched in full
+(one details request) and ranked again. Other full details (1 request) are fetched only when the customer opens an
+item's **More details** (`POST /api/chat/<id>/details` → `ChatService.details`, no graph run, no LLM). The yearly
+printing figures are one more request, made only when the customer clicks "Show printing figures" there
 (`ChatService.printing_figures`). Both stay in the short-term memory with the item.
 
-`compare_results` (`app/agent/compare.py`, plain code) **confirms** each item against its candidate:
+`compare_results` (plain code: `app/agent/compare.py` links, `app/domain/ranking.py` ranks) **links** each record to
+the hypothesis it agrees with:
 
 | Evidence | Points |
 |---|---|
-| same Pick / KM number | 3 |
+| same Pick / KM number (only on a full record, exactly equal) | 3 |
 | same country (related country) | 2 (1) |
-| same face value | 1.5 |
+| same face value, amount and unit (same amount, a unit unknown) | 1.5 (1) |
 | same currency | 0.5 |
 | years overlap | 1 |
-| words in common in the side descriptions | up to 2 |
+| words in common in the side descriptions (full records only) | up to 2 |
 
-- A different face value rules an item out: a number that points to something else (the LLM was wrong) is not shown.
-- An agreement of 3 or more confirms the item. The candidate's title and description then name it in the Found list.
-- Order: the LLM's most likely candidate first, then the stronger agreement and the closer match with the
-  customer's description.
-
-Real runs (Gemini and Numista):
-
-| Customer | Numista requests | Result |
-|---|---|---|
-| "A Soviet 1 ruble banknote from 1961" | 1 (was 11 with the description search) | P-222, a list of one |
-| "A Soviet 3 rubles banknote, green", **Old**, "around 1960 I think" | 3 | P-223 (1961) and P-219 (1947) |
-| "the current 20 euro note, still in use" | 2 | Europa series first, then the 2002 series |
-| "Canadian 5 cents silver coin with Queen Victoria, late 19th century" | 2 | KM#2, a list of one |
+- A different face value or an incompatible unit rules the link out (a number that points to something else: the
+  LLM was wrong).
+- An agreement of 3 or more (`AGREEMENT_THRESHOLD`) links the record to the hypothesis. Unlinked records are still
+  ranked; the presentation policy decides what is shown (above).
 
 ## State (`app/agent/state.py`)
 
-Saved after every step (PostgreSQL), so it holds no Numista data.
+Saved after every step (PostgreSQL), so it holds no Numista data. The main fields (the file lists all of them):
 
 | Field | Content |
 |---|---|
 | `messages` | the conversation, in our own words |
-| `phase` | `choose_kind`, `choose_method`, `describe`, `results`, `selected` |
-| `item_kind`, `method` | set by the buttons |
+| `phase` | `choose_kind`, `choose_era`, `describe`, `await_photos`, `choose_period`, `results` (and `choose_method`, `selected` in older chats) |
+| `item_kind`, `method`, `wants` | set by the buttons and the start-of-chat tick boxes (history, buy) |
 | `criteria` | `SearchCriteria`: everything the customer described, over all messages (countries / related / regions / place text, face value, currency, years or era, approximate?, material, each side separately, other details) |
-| `period_asked`, `period_choice` | the period question was asked (once per chat); a click on its buttons |
-| `clarification_rounds` | clarifying questions asked so far |
-| `identifications` | the LLM's own identification from the last search |
-| `catalog_hits` | the last lookup: item id, how it was found, which candidate (their data: short-term memory) |
-| `last_search` | how the last lookup ran: places, era, every query with its hit count, requests used |
-| `results` | `ResultRef` per result, in the order shown (N#, link, number, score, side mismatch, linked identification) |
-| `selected_item_ids` / `rejected_item_ids` | items marked "mine" / "not it" items (left out of later searches) |
-| `pending_question` | a question kept while asking "which one do you mean?" |
-| `analysis`, `search_failed` | this turn only |
+| `objective`, `dialogue` | the search mode and each field's status, the questions asked; this turn's changes and decision |
+| `clarification_rounds`, `period_asked` | clarifying questions asked so far; the period question was asked |
+| `identifications`, `photo_hypotheses` | our model's hypotheses; those read from the photos (used once by `identify_item`) |
+| `search_plans`, `plans_done`, `searched_keys`, `searched_pages` | the planned single-request lookups, which ran, every request made in the chat and the ids each page returned |
+| `catalog_hits`, `considered` | the last lookup's records and those ranked but not shown (ids only; data: short-term memory) |
+| `search_decision`, `agent_question`, `review`, `review_next`, `follow_up_done` | the search and review agents' decisions (who decided, outcome, code) |
+| `held_hits`, `held_identifications`, `clarification` | results kept while the review agent's question is open, and what the answer added or replaced |
+| `results`, `result_revision`, `published_revision` | `ResultRef` per result, in the order shown; the list revision card actions must name |
+| `ranking`, `goals`, `history`, `shop`, `shop_searched` | the ranking and goals agents' reports; history texts and kept shop offers |
+| `selected_item_ids` / `rejected_item_ids`, `rejected_under` | items marked "mine" / "not it" (left out of later searches, with the facts they were rejected under) |
+| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it |
+| `analysis`, `search_failed`, `search_error` | this turn only |
 
-User and chat id come as run context (`ChatContext`), not as state.
+User and chat id (and the enabled tools) come as run context (`ChatContext`), not as state.
 
 ## Database (PostgreSQL, `app/db.py`)
 
@@ -629,7 +705,10 @@ Which results are **visible** (shown in the Found list; the chat itself shows al
 - invisible: earlier (broader) lists, the items not chosen, and items the customer rejected ("not this one"),
   and items removed on the Found page (the chat keeps them).
 
-Chats (`/chat` opens the latest one, with the list of all chats beside it):
+Chats (`/chat` opens the latest one, with the list of chats beside it):
+- The chat list loads 10 chats at a time (`GET /api/chats?limit=…&before=…`, a cursor), and Found and My photos
+  are paginated on the server, 20 per page. A photo is sent with the composer's Send button ("Send photo" /
+  "Send 2 photos"). None of this makes a catalog, model or web request.
 - **New chat** reopens a chat that has not started yet (nothing chosen), so empty chats do not pile up.
 - **Delete chat** deletes its messages, its graph state (checkpoints), its results and its catalog data in the
   short-term memory. If it has items in Found, the customer chooses whether to keep them. Kept items leave a stub
@@ -672,15 +751,11 @@ Older chats may still show item cards (`render.card_view`): drawn as they were, 
 A banknote type is identified by its **Pick number**, a coin type by its **KM number**, and both by the **Numista
 ID (N#)**. A serial number identifies one single note, not the type.
 
-## Tools (`app/tools/`)
+## Tools and agents
 
-The model-callable tools are LangChain `@tool` functions (`app/tools/builtin.py`), registered with server-side
-permissions and plugins; see [tools.md](tools.md). The graph calls its own tools directly (`app/tools/graph.py`:
-`find_country`, `find_pictures`). When a turn has several ways to search, a
-tool-calling search step (`app/agent/search_agent.py`) lets the model choose its tools, with at most one catalog
-lookup per turn. Catalog records never reach a model; after the search, the ranking step
-(`app/agent/ranking_agent.py`) orders the shown results with tools, seeing only each result's name, years and
-catalogue number plus our own scores.
+The tools each agent is offered, the registry and the plugin are in [tools.md](tools.md); what each agent decides
+and what code decides is in [agents.md](agents.md). The graph calls its own tools directly (`app/tools/graph.py`:
+`find_country`, `find_pictures`), never offered to a model.
 
 ## Question-answering agent and its middleware
 
@@ -698,17 +773,26 @@ the question is about, and a kept question.
 | `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool becomes an error message the model can handle; logs the time |
 | `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls and 6 tool calls per answer |
 
-## LLM calls per message
+## Model calls per message
 
-| Situation | Calls |
+| Situation | Model calls |
 |---|---|
-| buttons, text in another script, fixed replies | none |
-| any other message | 1 (analyzer) |
-| search | +1 (identification), +1 to 4 (search step, only when there are several ways to search), +1 (notes list) only if a shown item has no name, +1 to 4 (ranking step, two or more catalog results); Numista per turn: 1 automatic search, up to 2 metadata lists (issuers, object types; cached) and the details of one confidently matched item; More details and printing figures on their own buttons (1 request each) |
-| **More details** | none (the record is re-ranked by local code) |
-| clarifying question / "what else do you remember?" | +1 |
-| an identification or overview answer cut off at the output limit (2,000 tokens) | +1 shorter retry, never more |
-| question about the item(s) | +1 to 5 (agent) |
+| buttons (kind, era, method, period, Confirm match, Not this one, Check in catalog), text in another script, fixed replies | none (Confirm match may run the goals agent when a goal is ticked) |
+| **One more search**, the skip button of an open question | no message reader, no search agent (the next plan runs directly; held results are ranked again); the ranking agent may run as after any search |
+| any other message | 1 (message reader) |
+| a search | +1 identification (none when the photos gave hypotheses); +1 to 4 search agent (none on a fast path); +1 or 2 review agent (only after an unclear search); +1 to 4 ranking agent (two or more catalog results; usually 2, since the photo comparison and the parameter labels run in code first); +1 notes list only if a shown item has no name |
+| a currency overview | +1 (the currency and its notes) |
+| photos | +1 vision call per photo (at most 2), before the run |
+| goals (a goal ticked, or History / Where to buy) | +1 to 5 goals agent; +1 per history writer call (at most 2); +1 offer check per shop search that returned pages (at most 3) |
+| clarifying question written by the model ("too many", "not it") | +1 |
+| a structured answer cut off at the output limit (2,000 tokens) | +1 shorter retry, never more |
+| a question about the item(s) | +1 to 5 (question agent; its goal tools may add writer or offer-check calls) |
+| **More details**, **Show printing figures** | none (the record is re-ranked by local code; 1 catalog request each, the first time) |
+
+Catalog requests per message: 1 automatic search (+1 for the review agent's `search_again`), up to 2 metadata lists
+(issuers, object types; cached for an hour) and the details of one confidently matched item. All counts are bounded
+by the turn budget (8 model and 12 tool calls by default; the goals run adds 8 and 10 once): see
+[agents.md](agents.md#loop-termination-and-resource-bounds).
 
 ## Running it
 
@@ -723,22 +807,12 @@ the question is about, and a kept question.
 ## Developer log ("Load logs")
 
 For accounts listed in `DEVELOPER_EMAILS`, the chat page has a **Load logs** button: a JSON file of the chat
-(`app/agent/devlog.py`), built from its saved graph steps and results.
-- per turn, the customer's message or button, the replies, and every node that ran with what it changed. That is
-  allowlisted fields only:
-  - the analyzer's reading and the proposed mode;
-  - `dialogue`: the turn's changes and statuses, and the decision with its code;
-  - `objective` before and after;
-  - criteria, and our hypotheses with their source;
-  - `search_decision`: model or deterministic, outcome, fallback rule;
-  - the search step's tools offered and invoked, the retrieval used;
-  - each catalog query with its family and hit count, page coverage;
-  - presentation counts (presented / considered / shared hypotheses);
-  - result statuses (confidence, verification, theme status)
-- the results table (visibility and chosen flags, no account id), the chat's usage totals (calls, tokens, cost,
-  duration), sanitized failures, the thresholds in use, and the LangSmith thread id
-- our own data only, like the state: no Numista titles, descriptions or mintages (open the N# links); everything
-  passes the central redaction (see [operations.md](operations.md))
+(`app/agent/devlog.py`), built from its saved graph steps and results: per turn the customer's message or button,
+the replies and every node that ran with allowlisted fields (the analyzer's reading, the dialogue decision, the
+objective before and after, hypotheses with their source, every agent's report, each catalog query with its hit
+count, presentation counts, result statuses), the results table (no account id), usage totals, sanitized failures,
+the thresholds in use and the LangSmith thread. Our own data only: no Numista titles, descriptions or mintages; it
+passes the central redaction. What each agent report contains: [agents.md](agents.md#developer-log-and-langsmith).
 
 From the command line: `docker compose exec web python -m app.agent.devlog <chat id> > chat-log.json`.
 
@@ -754,7 +828,8 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 - Contradictions are checked against the customer's stated facts only (country, value, period, excluded designs).
   Material and category are a small positive signal when a record's title names them, never a reason to exclude.
 - The stable id follows the claim's wording: the model naming the same item differently gives a second card.
-- Commons pictures of a suggestion are matched by file name only.
+- Commons pictures of a suggestion are matched by file name only (with no catalog picture to compare); in a
+  search by photo they may be checked against the customer's photo.
 
 ## Decisions
 

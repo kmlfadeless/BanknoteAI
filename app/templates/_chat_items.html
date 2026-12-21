@@ -1,0 +1,10 @@
+{# The chat list's entries (chat.html, and each further page loaded as the list is scrolled: chat.chat_list_page). #}
+{% for chat in chats %}
+    <li data-delete-url="{{ url_for('chat.delete_chat', chat_id=chat.id) }}" data-found="{{ chat.found_count }}"
+        data-id="{{ chat.id }}" {% if chat.id == chat_id %}data-current{% endif %}>
+        <a href="{{ url_for('chat.show_chat', chat_id=chat.id) }}" title="{{ chat.title }}"
+           {% if chat.id == chat_id %}aria-current="page"{% endif %}>{{ chat.title }}
+        <time datetime="{{ chat.updated_at.isoformat() }}">{{ chat.updated_at | local_time }}</time></a>
+        <button type="button" class="chat-delete" aria-label="Delete chat: {{ chat.title }}" title="Delete chat">×</button>
+    </li>
+{% endfor %}

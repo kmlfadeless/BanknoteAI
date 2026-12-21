@@ -21,10 +21,12 @@ from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 
-ROLES = {  # graph node -> role
+ROLES = {  # graph node -> role (a call may name its own: metadata "usage_role", e.g. the offer check)
     "analyze_input": "analysis", "merge_criteria": "analysis", "ask_clarification": "clarification",
-    "identify_item": "identification", "search_catalog": "search", "search_more": "search",
-    "answer_question": "qa", "name_currency": "overview", "name_items": "naming", "read_photo": "vision",
+    "identify_item": "identification", "search_catalog": "search_agent", "search_more": "search_agent",
+    "search_follow_up": "search_agent", "review_search": "review_agent", "rank_results": "ranking_agent",
+    "pursue_goals": "goals_agent", "answer_question": "qa", "name_currency": "overview", "name_items": "naming",
+    "read_photo": "vision",
 }
 
 
@@ -62,6 +64,7 @@ class ModelCall:
     cost_usd: float | None = None
     cost_source: str = "unknown"  # provider | price_table | unknown
     error: bool = False
+    paid_by: str = "ai"  # ai (USD), or credits: a provider with its own allowance (Tavily), no USD
 
 
 @dataclass(eq=False)  # hashable by identity: LangChain puts callback handlers in sets when merging configs
@@ -78,8 +81,23 @@ class UsageRecorder(BaseCallbackHandler):
         metadata = metadata or {}
         node = metadata.get("langgraph_node", "")
         model = metadata.get("ls_model_name") or (serialized.get("kwargs") or {}).get("model_name") or "unknown"
+        role = metadata.get("usage_role") or ROLES.get(node, node or "other")
         with self._lock:
-            self._open[run_id] = (time.monotonic(), ROLES.get(node, node or "other"), str(model))
+            self._open[run_id] = (time.monotonic(), role, str(model))
+
+    def on_custom_event(self, name: str, data: Any, *, run_id: UUID, **kwargs: Any) -> None:
+        """A provider request made outside LangChain (app/services/offers.py _report_usage)."""
+        if name != "provider_usage" or not isinstance(data, dict):
+            return
+        cost = data.get("cost_usd")
+        credits = bool(data.get("credits"))
+        call = ModelCall(role=str(data.get("role") or "other"), model=str(data.get("model") or "unknown"),
+                         tokens_in=int(data.get("tokens_in") or 0), tokens_out=int(data.get("tokens_out") or 0),
+                         cost_usd=0.0 if credits else cost,
+                         cost_source="provider_credits" if credits else ("provider" if cost is not None else "unknown"),
+                         paid_by="credits" if credits else "ai")
+        with self._lock:
+            self.calls.append(call)
 
     def on_llm_end(self, response, *, run_id: UUID, **kwargs: Any) -> None:
         with self._lock:
@@ -110,20 +128,23 @@ class UsageRecorder(BaseCallbackHandler):
         by_role: dict[str, dict] = {}
         for c in self.calls:
             r = by_role.setdefault(c.role, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "ms": 0, "cost_usd": 0.0,
-                                            "errors": 0})
+                                            "errors": 0, "max_in": 0})
             r["calls"] += 1
+            r["max_in"] = max(r.get("max_in", 0), c.tokens_in)  # the largest single request
             r["tokens_in"] += c.tokens_in
             r["tokens_out"] += c.tokens_out
             r["ms"] += c.ms
             r["errors"] += int(c.error)
             r["cost_usd"] += c.cost_usd or 0.0
         known = [c for c in self.calls if c.cost_usd is not None]
-        sources = sorted({c.cost_source for c in known})
+        sources = sorted({c.cost_source for c in known if c.paid_by == "ai"})
+        models_ = [c for c in self.calls if c.paid_by == "ai" and c.role not in WEB_SEARCH_ROLES]
         used = (turn or {}).get("used", {})
         events = (turn or {}).get("events", [])
         return {
-            "models": sorted({c.model for c in self.calls}),
-            "model_calls": len(self.calls),
+            "models": sorted({c.model for c in models_}),
+            "model_calls": len(models_),
+            "web_searches": {r: n for r in WEB_SEARCH_ROLES if (n := sum(1 for c in self.calls if c.role == r))},
             "tokens_in": sum(c.tokens_in for c in self.calls),
             "tokens_out": sum(c.tokens_out for c in self.calls),
             "cost_usd": round(sum(c.cost_usd for c in known), 6) if known else None,
@@ -140,11 +161,30 @@ class UsageRecorder(BaseCallbackHandler):
         }
 
 
+WEB_SEARCH_ROLES = ("openrouter_web_search", "tavily_search")
+
+
 def add(total: dict, turn: dict) -> dict:
-    """Chat totals from message summaries (same honesty flags: one unknown cost makes the total incomplete)."""
+    """Chat totals from message summaries (same honesty flags: one unknown cost makes the total incomplete), with
+    the per-role figures summed (the developer log: which agent used what) and the web searches."""
     out = dict(total) if total else {"messages": 0, "model_calls": 0, "tokens_in": 0, "tokens_out": 0,
                                      "cost_usd": 0.0, "cost_complete": True, "catalog_requests": 0,
                                      "picture_queries": 0, "currency": "USD"}
+    roles = {k: dict(v) for k, v in (out.get("by_role") or {}).items()}
+    for role, figures in (turn.get("by_role") or {}).items():
+        mine = roles.setdefault(role, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "errors": 0,
+                                       "max_in": 0})
+        for key in ("calls", "tokens_in", "tokens_out", "errors"):
+            mine[key] += figures.get(key, 0) or 0
+        mine["cost_usd"] = round(mine["cost_usd"] + (figures.get("cost_usd") or 0.0), 6)
+        mine["max_in"] = max(mine["max_in"], figures.get("max_in", 0) or 0)
+    if roles:
+        out["by_role"] = roles
+    searches = dict(out.get("web_searches") or {})
+    for name, count in (turn.get("web_searches") or {}).items():
+        searches[name] = searches.get(name, 0) + count
+    if searches:
+        out["web_searches"] = searches
     out["messages"] += 0 if turn.get("after_reply") else 1  # work after a reply (the photo check) is no message
     for key in ("model_calls", "tokens_in", "tokens_out", "picture_queries"):
         out[key] += turn.get(key, 0) or 0

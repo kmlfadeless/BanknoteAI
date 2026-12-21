@@ -173,12 +173,34 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 /* --- Upload step (identification by photo) --------------------------------------------------------------------- */
 .photo-panel { margin: .5rem 0 1rem; padding: 1rem; background: var(--card); border: 1px solid var(--line);
                border-radius: 12px; box-shadow: var(--shadow); }
-.photo-drop { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: 1.4rem 1rem;
-              border: 2px dashed var(--line); border-radius: 10px; text-align: center; cursor: pointer;
+.photo-drop { display: flex; flex-direction: column; align-items: center; gap: .6rem; padding: 1rem;
+              border: 2px dashed var(--line); border-radius: 10px; text-align: center;
               color: var(--green); transition: border-color .15s, background .15s; }
-.photo-drop:hover, .photo-drop:focus-within, .photo-drop.is-over, body.photo-dragging .photo-drop {
-    border-color: var(--gold); background: var(--gold-pale); }
-.photo-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.photo-drop.is-over, body.photo-dragging .photo-drop { border-color: var(--gold); background: var(--gold-pale); }
+.photo-drop-title { margin: 0; display: flex; flex-direction: column; gap: .1rem; }
+.photo-drop-title span { color: var(--muted); font-size: .88rem; }
+/* The three ways to add a photo: equal tiles in a row (stacked on a narrow screen). */
+.photo-ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; width: 100%; }
+.photo-way { position: relative; display: flex; flex-direction: column; align-items: center; gap: .2rem;
+             padding: .75rem .5rem; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
+.photo-way .icon { width: 1.9rem; height: 1.9rem; fill: var(--green); }
+.photo-way strong { font-size: .98rem; }
+.photo-way span { color: var(--muted); font-size: .84rem; }
+label.photo-way { cursor: pointer; }
+label.photo-way:hover, label.photo-way:focus-within { border-color: var(--gold); background: var(--gold-pale); }
+label.photo-way:focus-within { outline: 2px solid var(--gold); outline-offset: 2px; }
+.photo-way input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+kbd { display: inline-block; min-width: 1.6em; padding: .05rem .4rem; font: 600 .82rem/1.4 var(--sans);
+      color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-bottom-width: 2px;
+      border-radius: 5px; text-align: center; }
+.touch-only { display: none; }
+@media (hover: none) and (pointer: coarse) { /* touch screens: no drag & drop or keyboard: choosing only */
+    .pointer-only { display: none !important; }
+    .touch-only { display: inline; }
+    .photo-ways { grid-template-columns: 1fr; }
+}
+@media (max-width: 36rem) { .photo-ways { grid-template-columns: 1fr; }
+    .photo-way { flex-direction: row; flex-wrap: wrap; justify-content: center; column-gap: .5rem; } }
 .photo-drop small, .photo-notice { color: var(--muted); font-size: .85rem; }
 .photo-previews { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: .75rem; }
 .photo-previews:empty { display: none; }
@@ -212,6 +234,32 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .composer textarea { flex: 1; font: inherit; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 10px;
                      background: var(--card); color: var(--ink); resize: vertical; min-height: 2.9rem; }
 .composer textarea:focus { outline: 2px solid var(--gold-light); border-color: var(--gold); }
+.composer button { white-space: nowrap; }
+/* The upload step on a narrow screen: the (disabled) text box gives its room to a full-width "Send photo". */
+@media (max-width: 36rem) {
+    .composer.photo-mode textarea { display: none; }
+    .composer.photo-mode button { flex: 1; min-height: 2.9rem; }
+}
+
+/* --- Page navigation (Found, My photos) and the chat list's loading ------------------------------------------- */
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .4rem; margin: 1rem 0; }
+.pager-numbers { display: flex; gap: .25rem; list-style: none; margin: 0; padding: 0; }
+.pager-numbers a, .pager-current, .pager-gap { display: inline-flex; align-items: center; justify-content: center;
+    min-width: 2.2rem; height: 2.2rem; padding: 0 .3rem; border-radius: 7px; font-size: .92rem; }
+.pager-numbers a { border: 1px solid var(--line); color: var(--green); text-decoration: none; background: var(--card); }
+.pager-numbers a:hover { background: var(--green-soft); }
+.pager-current { background: var(--green); color: #fff; font-weight: 600; }
+.pager-gap { min-width: 1rem; color: var(--muted); }
+.pager-status { color: var(--muted); font-size: .9rem; }
+@media (min-width: 36.01rem) { .pager-status { position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap; } } /* read by screen readers; the numbers show it */
+@media (max-width: 36rem) { .pager-numbers { display: none; } }
+.chats-loading { margin: .5rem .3rem 0; font-size: .82rem; color: var(--muted); }
+.chats-more { display: block; width: 100%; margin-top: .5rem; padding: .35rem; font: inherit; font-size: .85rem;
+              cursor: pointer; border: 1px solid var(--line); border-radius: 7px; background: transparent;
+              color: var(--green); }
+.chats-more:hover { background: var(--green-soft); }
+.chats-more[hidden] { display: none; }
 
 /* --- Result list (tick and Choose) ------------------------------------------------------------------------------ */
 .result-list { display: grid; gap: .5rem; margin: .6rem 0; }
@@ -433,5 +481,9 @@ details.settings-card summary { cursor: pointer; }
 .history-intro p { margin: 0; }
 .button.link-button { background: transparent; border: 1px solid var(--line, #ccc); color: inherit; }
 .offer-ended { font-size: .85rem; color: var(--muted, #666); font-style: italic; }
+.offer-market { display: inline-block; font-size: .8rem; color: var(--muted, #666); border: 1px solid var(--line, #ddd);
+  border-radius: 999px; padding: 0 .45rem; margin-left: .25rem; white-space: nowrap; }
+.msg-offers { max-width: 100%; }
+.msg-offers .offers { border-top: 0; margin-top: .4rem; padding-top: 0; }
 .card-actions { flex-wrap: wrap; } /* several actions on a narrow phone: they wrap, none is squeezed */
 .result-card > .offers, .result-card > .history-intro { flex: 0 0 100%; }

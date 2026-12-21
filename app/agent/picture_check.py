@@ -6,9 +6,11 @@ file name fitted, but the picture shows another note (or the catalog result is n
 
 Signature: the picture trimmed to the note (plain background cut off), then
 * a difference hash (9x8 greyscale: is each pixel brighter than its right neighbour), compared by Hamming distance;
-* a colour layout (8x4 RGB), compared by the mean difference.
+* a colour layout (8x4 RGB), compared by the mean difference;
+pictures the signatures miss (a photo at an angle, another scan) can still pass by feature matching (below).
 The front of the Commons picture is compared with both of Numista's pictures (front and back); a portrait picture is
-also compared turned a quarter both ways. If Numista's picture cannot be downloaded (or the host refuses), nothing is checked and checks pause for a while.
+also compared turned a quarter both ways. If Numista's pictures cannot be downloaded, nothing is checked (the Commons
+pictures are kept); if its host refuses (a challenge or a rate limit), checks also pause for REFUSED_PAUSE seconds.
 """
 
 from __future__ import annotations
@@ -29,12 +31,12 @@ log = logging.getLogger(__name__)
 MAX_BYTES = 4_000_000
 REFUSED_PAUSE = 600  # seconds without picture checks after the picture host refused us
 # Alike: (shape bits <= 11 and colour <= 0.09) or (shape bits <= 20 and colour <= 0.05). Calibrated on real pictures
-# (karbovanets 1991-1996, 18 Dec 2026): 34 Commons pictures vs Numista's of the same item and 68 vs another value of
+# (karbovanets 1991-1996): 34 Commons pictures vs Numista's of the same item and 68 vs another value of
 # the same series (same layout, other colours): no other value passed; 22 of the 34 same-item pairs did (the rest:
 # photos at an angle, or files of another issue).
 TIERS = ((11, 0.09), (20, 0.05))
-# A browser-like User-Agent: Numista's picture host challenges other clients (Cloudflare). The site owner's
-# decision (18 Dec 2026): pictures are only compared in memory, a few per shown item. Tested: the short "Mozilla/5.0"
+# A browser-like User-Agent: Numista's picture host challenges other clients (Cloudflare). The project owner's
+# decision: pictures are only compared in memory, a few per shown item. Tested: the short "Mozilla/5.0"
 # passes; a full Chrome string from Python is challenged (it does not match the connection), as is no User-Agent.
 USER_AGENT = "Mozilla/5.0"
 
@@ -92,9 +94,9 @@ def alike(ours: list[Signature], theirs: list[Signature]) -> bool:
 # MATCH_SIDE on its longer side, small ones enlarged: a 180 px catalog thumbnail compared at its own size has too few
 # keypoints, and its points are noise (docs/tools.md, "Photo comparison": the measurements behind these numbers).
 MATCH_SIDE = 800
-# Customer photo vs a catalog picture enlarged to MATCH_SIDE (21 Dec 2026; 38 simulated photos and 1 real one, 100
-# same-design and 1,344 other pairs): the same design scored 74 or more; other designs up to 56, all of those notes
-# of the same series (shared frames and patterns), which 25 points let through.
+# Customer photo vs a catalog picture enlarged to MATCH_SIDE (38 simulated photos and 1 real one, 100 same-design
+# and 1,344 other pairs): the same design scored 74 or more; other designs up to 56, all of those notes of the same
+# series (shared frames and patterns), which the earlier threshold of 25 points (COMMONS_SAME_DESIGN) let through.
 SAME_DESIGN = 60  # points from which the photo shows the catalog picture's design (not its exact issue or year)
 OTHER_DESIGN = 15  # below: another design
 FULL_SCORE = 120  # points that count as a score of 1
@@ -115,7 +117,7 @@ _AVAILABLE: bool | None = None
 
 def available() -> bool:
     """Whether the feature matching can run here (OpenCV and numpy installed). An image built before they were
-    required (an old local image with the code mounted, live 21 Dec 2026) has neither: the comparison is then
+    required (e.g. an old local image with the code mounted) has neither: the comparison is then
     unavailable, which is never the same as "the customer's photo is gone"."""
     global _AVAILABLE
     if _AVAILABLE is None:

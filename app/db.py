@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS chats (
 CREATE INDEX IF NOT EXISTS chats_by_user ON chats (user_id, created_at DESC);
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS title text;              -- the customer's first description, shortened
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS deleted_at timestamptz;  -- deleted, only kept for its items in Found
+-- The chat list, last active first, one page at a time (PostgresChatStore.chats_of).
+CREATE INDEX IF NOT EXISTS chats_by_activity ON chats (user_id, updated_at DESC, id DESC) WHERE deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS messages (
     id          bigserial PRIMARY KEY,
@@ -206,12 +208,15 @@ class PostgresChatStore:
                 cursor.executemany("INSERT INTO messages (chat_id, role, text) VALUES (%s, %s, %s)",
                                    [(chat_id, role, text) for role, text in messages])
 
-    def chats_of(self, user_id: str) -> list[dict]:
+    def chats_of(self, user_id: str, limit: int | None = None, before: tuple | None = None) -> list[dict]:
+        after_at, after_id = before if before is not None else (None, None)
         with self._pool.connection() as conn:
             return conn.execute(
                 """SELECT id, title, item_kind, phase, updated_at FROM chats
-                   WHERE user_id = %s AND deleted_at IS NULL ORDER BY updated_at DESC""",
-                (user_id,),
+                   WHERE user_id = %s AND deleted_at IS NULL
+                     AND (%s::timestamptz IS NULL OR (updated_at, id) < (%s::timestamptz, %s::text))
+                   ORDER BY updated_at DESC, id DESC LIMIT %s""",
+                (user_id, after_at, after_at, after_id, limit),
             ).fetchall()
 
     def unused(self, user_id: str) -> str | None:
@@ -330,15 +335,24 @@ class PostgresResultsStore:
                                 (chat_id,)).fetchall()
         return [StoredResult(**_result_fields(r)) for r in rows]
 
-    def list_for_user(self, user_id: str) -> list[FoundEntry]:
-        """The Found list: visible results, newest chat first."""
+    def list_for_user(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[FoundEntry]:
+        """The Found list: visible results, newest chat first (ties by chat id, then the item's place in its list,
+        so pages never overlap); offset/limit count items."""
         with self._pool.connection() as conn:
             rows = conn.execute(
                 """SELECT r.* FROM search_results r JOIN chats c ON c.id = r.chat_id
-                   WHERE r.user_id = %s AND r.visible ORDER BY c.created_at DESC, r.search_no, r.number""",
-                (user_id,),
+                   WHERE r.user_id = %s AND r.visible
+                   ORDER BY c.created_at DESC, r.chat_id DESC, r.search_no, r.number, r.item_id
+                   OFFSET %s LIMIT %s""",
+                (user_id, offset, limit),
             ).fetchall()
         return found_entries([StoredResult(**_result_fields(r)) for r in rows])
+
+    def found_counts(self, user_id: str) -> dict[str, int]:
+        with self._pool.connection() as conn:
+            rows = conn.execute("""SELECT chat_id, count(*) AS n FROM search_results WHERE user_id = %s AND visible
+                                   GROUP BY chat_id""", (user_id,)).fetchall()
+        return {r["chat_id"]: r["n"] for r in rows}
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
                           item_id: str | None = None) -> int:

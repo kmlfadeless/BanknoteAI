@@ -80,8 +80,9 @@ def saved_status(ref: ResultRef) -> str:
 
 class ResultsStore(Protocol):
     def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef], visible: bool = True) -> None:
-        """A new list shown in the chat: saved, and it becomes the chat's visible outcome. visible=False (a currency
-        overview): saved only; the outcome so far stays, and items become visible when the customer chooses them."""
+        """A new list shown in the chat: saved, and it becomes the chat's visible outcome (also a currency overview's
+        page: it shows in Found). visible=False ("Show the others", the results not shown at first): saved only; the
+        outcome so far stays, and items become visible when the customer chooses or saves them."""
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:
         """The customer chose these items of the latest list: only they stay visible."""
@@ -98,8 +99,12 @@ class ResultsStore(Protocol):
 
     def of_chat(self, chat_id: str) -> list[StoredResult]: ...
 
-    def list_for_user(self, user_id: str) -> list[FoundEntry]:
-        """The Found list: the visible results, one entry per chat, newest chat first."""
+    def list_for_user(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[FoundEntry]:
+        """The Found list: the visible results, one entry per chat, newest chat first, in a stable order. offset and
+        limit count items (a page of the list); an entry holds the items of that page only."""
+
+    def found_counts(self, user_id: str) -> dict[str, int]:
+        """How many items of each chat are in Found (chat id -> count)."""
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
                           item_id: str | None = None) -> int:
@@ -171,14 +176,22 @@ class InMemoryResultsStore:
         with self._lock:
             return [r.model_copy() for r in self.rows if r.chat_id == chat_id]
 
-    def list_for_user(self, user_id: str) -> list[FoundEntry]:
+    def list_for_user(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[FoundEntry]:
         with self._lock:
             first_seen: dict[str, datetime] = {}
             for r in self.rows:
                 first_seen.setdefault(r.chat_id, r.created_at)
             rows = [r for r in self.rows if r.user_id == user_id and r.visible]
-        rows.sort(key=lambda r: (first_seen[r.chat_id], -r.search_no, -r.number), reverse=True)
-        return found_entries(rows)
+        rows.sort(key=lambda r: (first_seen[r.chat_id], r.chat_id, -r.search_no, -r.number), reverse=True)
+        return found_entries(rows[offset:None if limit is None else offset + limit])
+
+    def found_counts(self, user_id: str) -> dict[str, int]:
+        with self._lock:
+            counts: dict[str, int] = {}
+            for r in self.rows:
+                if r.user_id == user_id and r.visible:
+                    counts[r.chat_id] = counts.get(r.chat_id, 0) + 1
+        return counts
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
                           item_id: str | None = None) -> int:

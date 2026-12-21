@@ -12,6 +12,8 @@ Two kinds of data, kept apart because of Numista's terms of use (docs/agent-grap
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import hashlib
 import math
 import re
@@ -26,7 +28,7 @@ from app.agent.periods import search_years
 from app.domain.denomination import face_value, unit_of
 
 # A field the model must always answer ("" or [] when the message does not state it): an optional field was left
-# out of short answers even when stated (live runs of 2026-12-18: "5 rubles" in a correction, 3 of 3 times).
+# out of short answers even when stated (e.g. "5 rubles" in a correction was dropped in repeated runs).
 # compact_schema (app/agent/llm.py) turns the mark into "required"; an empty value counts as not given.
 ALWAYS = {"x-always": True}
 
@@ -256,18 +258,20 @@ class SearchCriteria(BaseModel):
         score += 1 if self.material else 0
         return score
 
-    def missing(self) -> list[str]:
-        """The most useful details that are still unknown, most important first."""
+    def missing(self, settled: Collection[str] = ()) -> list[str]:
+        """The most useful details that are still unknown, most important first. settled: fields (objective FIELDS)
+        the customer said they do not know or that do not matter: never asked again. Place words that name no
+        country we know ("Spitsbergen", read from the item) are a known place, not a missing one."""
         missing = []
-        if not self.countries:
+        if not (self.countries or self.place_text) and "country" not in settled:
             missing.append("country" if not self.regions else "which country of the region")
-        if not self.denomination:
+        if not self.denomination and "denomination" not in settled:
             missing.append("denomination (face value)")
-        if not (self.year_from or self.year_to or self.era in ("current", "unknown")):
+        if not (self.year_from or self.year_to or self.era in ("current", "unknown")) and "period" not in settled:
             missing.append("year or approximate period")
-        if not any(s.features or s.inscriptions for s in self.sides):
+        if not any(s.features or s.inscriptions for s in self.sides) and "theme" not in settled:
             missing.append("what is shown on it (portrait, building, animal, ...)")
-        if not any(s.colors for s in self.sides):
+        if not any(s.colors for s in self.sides) and "colors" not in settled:
             missing.append("main colors")
         return missing
 
@@ -422,8 +426,8 @@ class Identifications(BaseModel):
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------
 # Where an open-licence picture comes from: its name on the page ("" = Wikimedia Commons, also in older rows).
-# "openverse" and "europeana": only pictures saved before those sources were removed (19 and 20 Dec 2026), so those
-# rows still load and keep their credit.
+# "openverse" and "europeana": only pictures saved while those sources were still used, so those rows still load
+# and keep their credit.
 PICTURE_SOURCES = {"": "Wikimedia Commons", "smithsonian": "Smithsonian Open Access", "europeana": "Europeana",
                    "openverse": "Openverse"}
 
@@ -453,7 +457,7 @@ class OpenSourceFact(BaseModel):
     """A museum record that shows the item (Smithsonian Open Access): its link and its open (CC0) facts. Saved with
     the result. Never Numista's data: only what that museum's record says."""
 
-    source: Literal["Smithsonian", "Europeana"]  # "Europeana": records saved before 20 Dec 2026 (still shown)
+    source: Literal["Smithsonian", "Europeana"]  # "Europeana": records saved while it was a source (still shown)
     url: str  # the record's public page
     licence: str = "CC0"  # of the metadata
     title: str = ""  # the record's own title
@@ -558,6 +562,7 @@ class FoundEntry(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     title: str | None = None  # the chat's name (the customer's first description)
     chat_deleted: bool = False  # the chat was deleted, its items kept here
+    total_items: int = 0  # all of the chat's items in Found (a page of the list may show only some of them)
 
 
 # --- Numista data (short-term memory only) ----------------------------------------------------------------------

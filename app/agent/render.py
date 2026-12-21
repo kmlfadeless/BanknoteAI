@@ -19,6 +19,9 @@ from app.agent.schemas import ItemDetails, ItemKind, ResultRef
 
 VIEW_KEY = "catalog_view"
 HISTORY_KEY = "history"  # a history message: {"number", "name", "text"} (our model's text, no catalog data)
+# Offers the customer asked for: {"number", "ref_id", "run"}. The offers themselves are the chat's kept shop search
+# (state "shop"), shown with the message (app/agent/goal_agent.offers_view): no second copy is stored.
+OFFERS_KEY = "offers"
 MODEL_TEXT_KEY = "model_text"  # a reply that names a catalog record: the same reply without its N# (for the model)
 
 

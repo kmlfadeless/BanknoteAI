@@ -1,8 +1,9 @@
 """Where items are looked up: the `Catalog` interface, the local matching of a description against an item, and a
 demo catalog for running without a Numista key (and for tests). The real catalog: app/agent/numista.py.
 
-The lookup order (app/agent/lookup.py): the items our LLM names, by catalogue number (`find_by_number`), then by
-country and years (`browse`); only if that finds nothing, a search by the customer's description (`search`).
+Which lookup runs is planned in app/agent/lookup.py (one request per turn): by catalogue number (`find_by_number`),
+by country and years (`browse`), or by the customer's description (`search`, the last resort); the others are
+kept for "one more search" (the customer's button, or the review step's one extra search).
 Full details (`get`) are fetched only for a card the customer opens: every request counts against Numista's quota.
 
 Catalog items are Numista data: they go to the chat's short-term memory (app/agent/memory.py), never into the
@@ -40,8 +41,9 @@ class Catalog(Protocol):
         value ("10"): only the items of that face value."""
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int,
-               trace: list[dict]) -> list[ItemDetails]:
-        """By the customer's description (the last resort): best matches first, with their local `match` score."""
+               trace: list[dict], words: str = "") -> list[ItemDetails]:
+        """By the customer's description (the last resort): best matches first, with their local `match` score.
+        words: title words an agent chose from our evidence (lookup.title_words), instead of value and currency."""
 
     def get(self, item_id: str) -> ItemDetails | None:
         """Full details, for a card."""
@@ -170,13 +172,17 @@ class DemoCatalog:
         return found
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,
-               trace: list[dict] | None = None) -> list[ItemDetails]:
+               trace: list[dict] | None = None, words: str = "") -> list[ItemDetails]:
         results = []
+        wanted = {w.casefold() for w in words.split()}
         for item in self._items.values():
-            if item.kind == kind and (match := match_item(item, criteria)).score > 0:
+            if wanted and not wanted <= {w.casefold() for w in re.findall(r"[^\W_]+", item.title)}:
+                continue  # like a title search: every word in the title
+            if item.kind == kind and ((match := match_item(item, criteria)).score > 0 or wanted):
                 results.append(item.model_copy(update={"match": match, "mintage": None}, deep=True))  # like Numista
         if trace is not None:
-            trace.append({"catalog": "demo", "description search": True, "hits": len(results)})
+            trace.append({"catalog": "demo", "description search": True, "hits": len(results),
+                          **({"words": words} if words else {})})
         return best_matches(results, limit)
 
     def _of(self, kind: ItemKind, codes: list[str], country_name: str, summary: bool = True) -> list[ItemDetails]:

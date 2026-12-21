@@ -9,9 +9,12 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 1. Banknote / Coin, then Modern / Historical / Unknown. Until the first description the page offers
    **By photo** / **By description** (`photo_offered` in the state).
 2. **By photo** (`POST /api/chat/<id>/method`, graph node `set_method`): phase `await_photos`. The page shows the
-   upload panel (choose files, or drop them anywhere on the page; previews with remove; "Describe instead"). The
-   text box takes no text, and the server refuses typed messages in this phase.
-3. **Search** (`POST /api/chat/<id>/photo`, multipart field `photos`, one or two files):
+   upload panel with three ways to add one or two photos: **Choose files**, **Drag & drop** (anywhere on the page)
+   and **Paste image** (Ctrl+V, or ⌘+V on Apple devices, shown as keycaps); a touch device shows only the ways that
+   work there. Previews can be removed; "Describe instead" leaves the photo step. The text box takes no text, and
+   the server refuses typed messages in this phase.
+3. **Send** (the composer's Send button, labelled "Send photo" or "Send 2 photos"; there is no separate Search
+   button; `POST /api/chat/<id>/photo`, multipart field `photos`, one or two files):
    `ChatService.submit_photos`:
    - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels; turned upright, shrunk to at
      most 1280 px and re-encoded as JPEG (EXIF, including location, removed).
@@ -51,12 +54,17 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 
 ## Privacy
 
+Saved photos: only with **Save my photos** on (Settings, off by default), the reduced JPEG (≤1280 px, no EXIF) is
+stored with the chat (`chat_photos`, `app/services/photos.py`), shown only to its owner and deleted with the chat,
+on **My photos** or with the account. **My photos** is paged (20 per page) and shows 320 px thumbnails made on
+request (`GET /api/chat/<id>/photos/<photo_id>?size=thumb`, never stored). Without that setting:
+
 The reduced photos also stay in the server's memory for at most an hour (`vision.RecentPhotos`, purged by the janitor
 every 5 minutes, also when the chat is not used again, and forgotten when the chat is deleted) for the picture check
 of step 5: never on disk.
 The bytes live only in memory during the request. They go to the LLM provider (OpenRouter) only: never to the
-catalog or the picture sources, never to the database, the checkpoints, the logs, the developer log or LangSmith
-(the vision call runs with tracing off). The page says: "Your photos are analyzed by our AI provider and are not
+catalog or the picture sources, never to the database (unless saved, above), the checkpoints, the logs, the
+developer log or LangSmith (the vision call runs with tracing off). The page says: "Your photos are analyzed by our AI provider and are not
 stored." What is kept is the typed reading (`photo_readings` in the developer log): our model's words.
 
 ## Pieces

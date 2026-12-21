@@ -3,7 +3,9 @@ what the tools may do and what the reasons may say.
 
 The model gets the customer's description (with what the photos showed, already applied to it: our own data) and,
 for each shown catalog result, its list number, name, years and Pick or KM number (the site owner's decision, D27:
-these may go to the model; nothing else of the catalog record does, not even the Numista N# or link). Tools:
+these may go to the model; nothing else of the catalog record does, not even the Numista N# or link). Tools
+(`compare_with_photo` and `score_parameters` are first run by the program for all results, and their labels are
+part of the model's brief; the model may call them again):
 - `compare_with_photo`: our local feature matching of the customer's photo with each result's catalog picture
   (app/agent/picture_check.py): a verdict per result, the same design, another design, inconclusive or not compared
   (the catalog picture is downloaded into memory and dropped). Matched points go to the model only with a
@@ -211,8 +213,8 @@ class RankJob:
         another design (few matched points) never stays before one of the photo's design that breaks no more facts;
         a result not compared is unknown and keeps its place; results of the photo's design keep the model's order
         among themselves (one design is printed in several years). Without a comparison only the facts guard
-        applies (live 21 Dec 2026: the model's order, built on the years the other side showed, was replaced by the
-        earlier local order because no photo comparison had run)."""
+        applies: the model's order (built, for example, on the years the other side showed) is never replaced by a
+        local order just because no photo comparison ran."""
         order = sorted(order, key=self._conflicts)
         if not self.photo_scores:
             return order
@@ -259,16 +261,17 @@ class RankJob:
             country = "conflict"
         else:
             country = "unknown"
-        denomination = c.denomination or (claim.denomination if claim else None)
+        # The customer's facts only: our model's hypothesis is linked to this very record, so comparing the record
+        # with it would confirm the hypothesis by itself (e.g. "face_value_fits" for notes of four different values
+        # when the customer gave none). The hypothesis only helps to read the record's unit.
         aliases = claim.unit_aliases if claim else ()
         theirs = unit_of_record(item.denomination, item.title)
-        value = compare_denominations(denomination, item.denomination or item.title, aliases,
-                                      our_unit=claim.unit if claim else None, their_unit=theirs)
-        unit = same_unit(unit_of(denomination) or (claim.unit if claim else None) or c.currency, theirs, aliases,
-                         record=True)
-        year_from = c.year_from or (claim.year_from if claim else None)
-        year_to = c.year_to or (claim.year_to if claim else None) or year_from
-        overlap = years_overlap(item.years, year_from, year_to)
+        value = compare_denominations(c.denomination, item.denomination or item.title, aliases,
+                                      our_unit=unit_of(c.denomination), their_unit=theirs) if c.denomination else None
+        unit = same_unit(unit_of(c.denomination) or c.currency, theirs, aliases, record=True) \
+            if (c.denomination or c.currency) else None
+        overlap = years_overlap(item.years, c.year_from, c.year_to or c.year_from) \
+            if (c.year_from or c.year_to) else None
         described = [s for side in c.sides for s in (*side.features, *side.inscriptions)]
         colours = {w for side in c.sides for colour in side.colors for w in words(colour)}
         catalog_words = words(f"{item.obverse} {item.reverse} {item.short_description}") \
@@ -277,12 +280,14 @@ class RankJob:
         wanted = words(" ".join(described))
         if wanted and catalog_words:
             design = round(len(wanted & catalog_words) / len(wanted), 2)
+        # What the customer described (an inscription, a motif) cannot be checked in a catalog summary: say so.
+        details = None if not wanted else "checked" if catalog_words else "not_checkable_in_summary"
         colour = round(len(colours & catalog_words) / len(colours), 2) if colours and catalog_words else None
         return {"country": country,
                 "face_value": value or "unknown",
                 "currency": {True: "same", False: "different", None: "unknown"}[unit],
                 "years": {True: "fit", False: "outside", None: "unknown"}[overlap],
-                "design_words_found": design, "colours_found": colour,
+                "design_words_found": design, "described_details": details, "colours_found": colour,
                 "catalog_check_score": item.match.score, "catalog_evidence": item.match.evidence[:8]}
 
     def _supported(self, number: int, reason: str) -> bool:
@@ -362,8 +367,20 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     if "finish_ranking" not in rank_run.tools_offered:
         rank_run.outcome = "skipped"
         return rank_run
+    # Our own local checks are run by the program for all results before the first model round (the model would
+    # otherwise spend a round on each); the brief carries their labels and the model decides with them.
+    checks = {}
+    for name in ("compare_with_photo", "score_parameters"):
+        if name in rank_run.tools_offered:
+            try:
+                checks[name] = registry.call(name, {"numbers": []}, context).get("results")
+                rank_run.steps.append({"tool": name, "numbers": [], "outcome": "ok", "by": "program"})
+            except ToolRefused as error:
+                rank_run.steps.append({"tool": name, "numbers": [], "outcome": "refused", "reason": error.code,
+                                       "by": "program"})
     bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.RANKING_AGENT), HumanMessage(brief(job, "compare_with_photo" in offered))]
+    messages = [SystemMessage(prompts.RANKING_AGENT),
+                HumanMessage(brief(job, "compare_with_photo" in offered, checks))]
     turn = budget.current()
     with tracing_context(enabled=False):
         for _ in range(max_rounds):
@@ -411,7 +428,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     return rank_run
 
 
-def brief(job: RankJob, photo: bool) -> str:
+def brief(job: RankJob, photo: bool, checks: dict | None = None) -> str:
     """What the model ranks: the customer's description (ours; photo readings are already applied to it), and per
     result its list number, name, years and Pick or KM number (allowed for the model; nothing else of the record,
     no N#)."""
@@ -428,4 +445,5 @@ def brief(job: RankJob, photo: bool) -> str:
                         **({"catalogue_number": number} if number else {})})
     return json.dumps({"item": job.kind, "customer_said": said,
                        "customer_photo_available": photo, "results_in_current_order": results,
+                       **({"local_checks": checks} if checks else {}),
                        "reasons_you_may_give": list(REASONS)}, ensure_ascii=False, default=str)

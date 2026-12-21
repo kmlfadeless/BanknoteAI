@@ -25,7 +25,8 @@ Candidate assessment (`assess`), in two layers:
    type (a coin for a banknote); replicas and souvenirs; sold or ended listings. A candidate needs POSITIVE evidence
    (our face value in its title, and our year or our catalogue reference) to be a relevant offer at all.
 2. Semantic (`judge`, optional: one model call on the remaining candidates' titles and snippets, as untrusted data):
-   is it a single offer (not a category page or an article), is it the same item, is it still on sale.
+   is it a single offer (not a category page or an article), is it the same item, is it still on sale, can a
+   customer in the profile country buy it (seller market).
 Only candidates that pass both are shown. One relevant offer is better than six weak ones; zero is an honest answer.
 
 Prices: only for a relevant offer, only when its title and snippet state exactly ONE price (several prices: a list,
@@ -46,20 +47,25 @@ Providers:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import threading
+from datetime import date
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from urllib.parse import parse_qs, urlparse
 
 import requests
+from langchain_core.callbacks import dispatch_custom_event
 
 log = logging.getLogger(__name__)
 
 PREFERENCE = "country"  # models.Preferences key: the customer's profile country
 DEFAULT = "DE"
-DAILY_LIMIT = 20  # shop searches (provider requests) per customer and UTC day, across both providers
+# Shop searches (provider requests) per customer and UTC day, across both providers: the default when
+# OFFERS_USER_DAILY_LIMIT is not set (config.py).
+DAILY_LIMIT = 100
 OUTCOMES = ("relevant_offers_found", "partial_matches_only", "no_relevant_offers", "provider_unavailable",
             "provider_quota_exhausted", "temporary_failure", "insufficient_identification", "already_searched",
             "daily_limit_reached")
@@ -107,6 +113,16 @@ COUNTRIES: dict[str, Country] = {
     "UA": Country("Ukraine", "ukraine", ".ua", "купити", "банкнота", "монета", "uk"),
     "US": Country("United States", "united states", ".com"),
 }
+# Can a customer in the profile country buy it? The semantic check reads it from each page (OFFER_CHECK `market`):
+# local (seller in the country), ships_here (a seller elsewhere that states it ships there), unknown (the page does
+# not say: shown, labelled). A page stating that the seller does not sell or ship there is left out.
+MARKETS = ("local", "ships_here", "unknown")
+# How well a shown offer fits the item. exact_issue: we know the face value (0 counts) and the listing states our
+# year or our verified catalogue number;
+# same_type: the face value, issuer and currency fit and the semantic check found it the same design or type, but
+# the year or variant cannot be confirmed (no year of ours, or the listing does not state it): shown, labelled.
+FITS = ("exact_issue", "same_type")
+_MARKET_OF = {"seller_in_country": "local", "ships_to_country": "ships_here"}
 
 # Currency names as collectors' shops write them, by market language (common currencies; others use our
 # identification's own words). `aliases`: how our identification may write it. `code`: the ISO code shops use too.
@@ -150,8 +166,10 @@ _LIST_PATH = re.compile(r"/(search|suche|s|b|c|cat|category|categories|kategorie
 _LIST_PARAMS = ("q", "query", "search", "searchstr", "_nkw", "keyword", "keywords", "s", "suche")
 _ARTICLE_PATH = re.compile(r"/([^/]*blog[^/]*|news|article|articles|wiki|guide|guides|magazin|ratgeber|exchange|"
                            r"lexikon)(/|$)", re.I)
-REPLICA = re.compile(r"\b(replica|reproduction|copy|copies|fantasy|souvenir|prop|kopie|nachbildung|nachdruck|"
-                     r"faksimile|facsimile|reprodukce|kopia|fake)\b|сувенир|копия", re.I)
+# Copies of another item. A souvenir, commemorative, fantasy or token issue is a kind of item of its own (a Zero
+# Euro Souvenir note is genuine): the semantic check decides whether it is the customer's item, never this pattern.
+REPLICA = re.compile(r"\b(replica|reproduction|copy|copies|prop|kopie|nachbildung|nachdruck|"
+                     r"faksimile|facsimile|reprodukce|kopia|fake)\b|копия", re.I)
 COMPLETED = re.compile(r"\b(sold out|this item (has been|was) sold|auction (has )?ended|listing (has )?ended|"
                        r"no longer available|ausverkauft|nicht mehr verfügbar|auktion beendet|angebot beendet|"
                        r"zuschlag|prodáno|vendu|venduto|vendido|sprzedane)\b|продано", re.I)
@@ -237,7 +255,52 @@ class ShopFacts:
     currency: str = ""  # "Hryvnia"
     years: str = ""  # our identification's year(s): "2013", "1961-1965"
     number: str = ""  # a VERIFIED Pick / KM number ("P#119A")
-    type_years: str = ""  # the item type's years: another date of the same type is a partial match
+    type_years: str = ""  # the catalog entry's years (short-term memory; local checks only, never sent anywhere)
+    design: tuple[str, ...] = ()  # our identification's front / back ("Portrait of Ivan Mazepa"): our own words
+
+    def name_words(self) -> list[str]:
+        """Distinctive names in our own identification's name ("Arktikugol" in "Spitsbergen Arktikugol token 1993"):
+        capitalised words that are not its issuer, face value, currency, year or the kind of item. A place or an
+        organisation the item names, as our model wrote it; never catalog text."""
+        known = {w.casefold() for w in re.findall(r"[^\W\d_]+", f"{self.issuer} {self.denomination} "
+                                                                    f"{self.currency} {self.unit}")}
+        money = self.currency_pattern()
+        stems = {k[:5] for k in known if len(k) >= 4}  # "Dollars" for "Dollar", "Hryven" for "hryven"
+        out: list[str] = []
+        for word in re.findall(r"[^\W\d_]{4,}", self.name or ""):
+            if not word[0].isupper() or word.casefold() in known or word.casefold()[:5] in stems or word in out \
+                    or (money and re.fullmatch(money + r"\w*", word, re.I)) \
+                    or _NOTE_WORDS.search(word) or _COIN_WORDS.search(word):
+                continue
+            out.append(word)
+        return out[:3]
+
+    def features(self) -> list[str]:
+        """The identifying features the agent may put into a query (a name the item carries, a portrait, a motif, an
+        inscription): our own identification's distinctive names and few words per side, never the catalog's text
+        or the customer's messages."""
+        out: list[str] = []
+        for word in self.name_words():
+            if not any(word.casefold() in _norm(side) for side in self.design):
+                out.append(word)
+        for side in self.design:
+            for part in re.split(r"[;,/]| and ", side or ""):
+                part = " ".join(part.split()).strip(" .")
+                if 3 <= len(part) <= 60 and _norm(part) not in {_norm(p) for p in out}:
+                    out.append(part)
+        return out[:6]
+
+    def feature_words(self, wanted: str) -> str:
+        """The agent's feature, if all its words come from one of features() (it may shorten one: "Ivan Mazepa" from
+        "Portrait of Ivan Mazepa"); "" otherwise."""
+        words = " ".join(str(wanted or "").split())
+        folded = {w.casefold() for w in words.split()}
+        if not words or len(words) > 40 or len(folded) > 5:
+            return ""
+        for feature in self.features():
+            if folded <= {w.casefold().strip(".,") for w in feature.split()}:
+                return words
+        return ""
 
     @property
     def value(self) -> str:
@@ -254,7 +317,21 @@ class ShopFacts:
 
     @property
     def usable(self) -> bool:
-        return bool(self.value and (self.issuer or self.currency or self.unit))
+        """Enough of our own identification for a meaningful shop search: a face value with its issuer or currency,
+        or, without a face value (a token, an AI-only suggestion), the issuer with distinctive evidence: its years
+        and what is shown, or two features. Nothing is invented for what is missing."""
+        if self.value:
+            return bool(self.issuer or self.currency or self.unit)
+        features = self.features()
+        return bool(self.issuer) and (bool(self.years) and bool(features) or len(features) >= 2)
+
+    def missing(self) -> str:
+        """What a shop search would need, in the customer's words (empty when usable)."""
+        if self.usable:
+            return ""
+        if not self.issuer:
+            return "the country or issuer"
+        return "its face value, or its year and what is shown on it"
 
     def known_currency(self) -> dict:
         words = {_norm(self.currency), _norm(self.unit)}
@@ -274,14 +351,52 @@ class ShopFacts:
     def reference(self) -> tuple[str, str] | None:
         return _ref_key(self.number) if self.number else None
 
+    def entry_range(self) -> tuple[int, int] | None:
+        """The catalog entry's own years: tells apart two entries that share our identification (local only)."""
+        years = [int(y) for y in _YEAR.findall(self.type_years or "")]
+        return (min(years), max(years)) if years else None
+
+    @property
+    def open_range(self) -> bool:
+        """"since 2010": still issued, no last year (not the year 2010 alone)."""
+        return (self.years or "").strip().casefold().startswith("since")
+
     def year_range(self, of_type: bool = False) -> tuple[int, int] | None:
         years = [int(y) for y in _YEAR.findall(self.years or "")]
+        if self.open_range and years:
+            years.append(max(max(years), date.today().year))
         if of_type:
             years += [int(y) for y in _YEAR.findall(self.type_years or "")]
         return (min(years), max(years)) if years else None
 
-    def query(self, country: Country, language: str = "local", spelling: str = "", with_year: bool = True,
-              with_reference: bool = True) -> str:
+    def year_options(self) -> list[str]:
+        """How the year may go into a query: "exact" only for one year; a range is written as a range ("range":
+        "2004-2016") or left out ("none"), never replaced by one arbitrary year of it. The checks of the pages always
+        use the whole range."""
+        years = self.year_range()
+        if years is None or self.open_range:  # an open range has no last year to write
+            return ["none"]
+        return ["exact", "none"] if years[0] == years[1] else ["range", "none"]
+
+    def default_year(self) -> str:
+        return "exact" if self.year_options()[0] == "exact" else "none"
+
+    def year_words(self, strategy: str) -> str:
+        years = self.year_range()
+        if years is None or strategy not in self.year_options() or strategy == "none":
+            return ""
+        return str(years[0]) if strategy == "exact" else f"{years[0]}-{years[1]}"
+
+    def fingerprint(self) -> str:
+        """What a shop search can say about the item (the permitted facts a query is built from). Two results with
+        the same fingerprint get the same queries: those cannot tell them apart."""
+        return "|".join(_norm(v) for v in (self.kind, self.issuer, self.value, self.currency or self.unit,
+                                           self.years, self.number))
+
+    def query(self, country: Country, language: str = "local", spelling: str = "", with_year: bool | str = True,
+              with_reference: bool = True, feature: str = "") -> str:
+        """with_year: a year strategy (year_options), or True for the default one, False for none. feature: words of
+        one of features() (checked by feature_words)."""
         english = language == "english" or country.lang == "en"
         if not spelling or _norm(spelling) not in {_norm(w) for w in self.spellings(country)}:
             known = self.known_currency()
@@ -289,15 +404,15 @@ class ShopFacts:
         noun = ("banknote" if self.kind == "banknote" else "coin") if english else (
             country.banknote if self.kind == "banknote" else country.coin)
         buy = "for sale" if english else country.buy
-        years = self.year_range()
-        year = str(years[0]) if with_year and years and years[0] == years[1] else ""
+        strategy = with_year if isinstance(with_year, str) else (self.default_year() if with_year else "none")
+        year = self.year_words(strategy)
         reference = ""
         if with_reference and (key := self.reference()):
             if self.kind == "banknote":
                 reference = f"P-{key[0]}{key[1].upper()}" if english else f"Pick {key[0]}{key[1].upper()}"
             else:
                 reference = f"KM# {key[0]}{key[1]}"
-        words = [self.issuer, self.value, spelling, year, reference, noun, buy]
+        words = [self.issuer, self.value, spelling, year, reference, self.feature_words(feature), noun, buy]
         seen, out = set(), []
         for word in " ".join(w for w in words if w).split():
             if word.casefold() not in seen:
@@ -329,6 +444,9 @@ class Offer:
     site: str
     price: str | None = None  # as the page wrote it, in its own currency; None unless reliable for this offer
     completed: bool = False  # kept for chats saved earlier; sold or ended listings are no longer shown
+    market: str = "unknown"  # local | ships_here | unknown (MARKETS; sellers not serving the country are not shown)
+    fit: str = "exact_issue"  # FITS: exact_issue, or same_type (value, issuer and design; the variant not confirmed)
+    checked: bool = True  # False: the semantic page check was unavailable (availability, design, seller unread)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -347,8 +465,14 @@ class Candidate:
     matches: list[str] = field(default_factory=list)  # value, issuer, year, catalogue_reference
     price: str | None = None
 
+    market: str = "unknown"  # MARKETS
+    page_market: str = "unknown"  # the semantic check's reading (OfferVerdict.market)
+    fit: str = ""  # FITS, for a relevant one
+    checked: bool = True  # the semantic check read this page (or none was needed)
+
     def offer(self) -> Offer:
-        return Offer(self.title, self.url, self.site, self.price)
+        return Offer(self.title, self.url, self.site, self.price, market=self.market, fit=self.fit or "exact_issue",
+                     checked=self.checked)
 
 
 @dataclass
@@ -358,7 +482,8 @@ class Attempt:
     provider: str
     outcome: str
     candidates: list[Candidate] = field(default_factory=list)
-    judged: str = "not_needed"  # used | unavailable | not_needed
+    judged: str = "not_needed"  # used | reused | unavailable | not_needed
+    verdicts: dict = field(default_factory=dict)  # url -> the semantic check's verdict (same facts: reusable)
 
     @property
     def offers(self) -> list[Offer]:
@@ -371,17 +496,39 @@ class Attempt:
                 counts[c.reason] = counts.get(c.reason, 0) + 1
         return counts
 
+    def markets(self) -> dict[str, int]:
+        """The shown offers by seller market (local, ships_here, unknown)."""
+        counts: dict[str, int] = {}
+        for offer in self.offers:
+            counts[offer.market] = counts.get(offer.market, 0) + 1
+        return counts
+
+    def quality(self) -> dict:
+        """What the agent needs to judge the offers, not only count them: how many are the exact item, how many
+        are from sellers that serve the customer's country, what was left out for being elsewhere."""
+        shown = [c for c in self.candidates if c.verdict == "relevant"][:SHOWN]
+        markets = self.markets()
+        return {"shown": len(shown),
+                "exact_issue": sum(1 for c in shown if c.fit == "exact_issue"),
+                "same_type_variant_unconfirmed": sum(1 for c in shown if c.fit == "same_type"),
+                "page_not_checked": sum(1 for c in shown if not c.checked),
+                "serving_profile_country": markets.get("local", 0) + markets.get("ships_here", 0),
+                "seller_market_unknown": markets.get("unknown", 0),
+                "left_out_not_available": self.reasons().get("not_available_to_country", 0),
+                "partial": sum(1 for c in self.candidates if c.verdict == "partial")}
+
     def observation(self) -> dict:
-        """For the model: what we computed about the candidates (sites, matched facts, reason codes), never page
-        text (web pages are untrusted content)."""
+        """For the model: what we computed about the candidates (sites, matched facts, seller market, reason
+        codes), never page text (web pages are untrusted content)."""
         relevant = [c for c in self.candidates if c.verdict == "relevant"]
         partial = [c for c in self.candidates if c.verdict == "partial"]
         return {"provider": self.provider, "outcome": self.outcome, "candidates_returned": len(self.candidates),
-                "relevant_offers": [{"site": c.site, "matches": c.matches, "price_stated": bool(c.price)}
-                                    for c in relevant[:SHOWN]],
-                "partial_matches": [{"site": c.site, "matches": c.matches, "unsure": c.reason}
-                                    for c in partial[:SHOWN]],
-                "rejected": self.reasons(), "semantic_check": self.judged}
+                "relevant_offers": [{"site": c.site, "matches": c.matches, "fit": c.fit, "seller_market": c.market,
+                                     "price_stated": bool(c.price)} for c in relevant[:SHOWN]],
+                "partial_matches": [{"site": c.site, "matches": c.matches, "unsure": c.reason,
+                                     "seller_market": c.market} for c in partial[:SHOWN]],
+                "quality": self.quality(), "rejected": self.reasons(), "semantic_check": self.judged,
+                "location_filter": GEO.get(self.provider, "none")}
 
     def diagnostics(self) -> dict:
         """For the developer log: counts and reason codes only."""
@@ -389,10 +536,18 @@ class Attempt:
                 "accepted": sum(1 for c in self.candidates if c.verdict == "relevant"),
                 "partial": sum(1 for c in self.candidates if c.verdict == "partial"),
                 "rejected": sum(1 for c in self.candidates if c.verdict == "rejected"),
-                "reasons": self.reasons(), "semantic_check": self.judged}
+                "reasons": self.reasons(), "semantic_check": self.judged,
+                "location_filter": GEO.get(self.provider, "none"), "markets": self.markets(),
+                "quality": self.quality()}
 
 
-# (item facts, candidates [{id, site, title, snippet}]) -> {id: {"page", "same_item", "status"}}
+# What each provider does with the profile country. Tavily's `country` raises the rank of the country's pages (a
+# boost, not a filter; topic "general" only); OpenRouter's web plugin with Exa has no location option: the country
+# is only named in the request text. Neither filters: the semantic check assesses each page's seller market.
+GEO = {"tavily": "provider_country_boost", "openrouter": "query_text_only"}
+
+
+# (item facts, candidates [{id, site, title, snippet}]) -> {id: {"page", "same_item", "status", "market"}}
 Judge = Callable[[dict, list[dict]], dict[int, dict]]
 
 
@@ -412,16 +567,25 @@ class OfferSearch:
 
     def search(self, provider: str, facts: ShopFacts, country_code: str, query: str,
                judge: Judge | None = None) -> Attempt:
-        pages = self.tavily(query, country_code) if provider == "tavily" else self.openrouter(query, country_code)
+        pages = self.fetch(provider, query, country_code)
         if isinstance(pages, str):
             return Attempt(provider, pages)
         return assess(provider, pages, facts, COUNTRIES[country_code], judge)
 
-    def tavily(self, query: str, country_code: str) -> list[tuple] | str:
+    def fetch(self, provider: str, query: str, country_code: str, sent: list | None = None) -> list[tuple] | str:
+        """ONE provider request: the pages (title, url, snippet), or the failure's outcome code. The pages stay
+        in memory for the goals step that asked (another result with the same query is checked on them too).
+        sent: this call's own record of the requests it made (this instance is shared by every chat: its total
+        counter cannot tell whose request it was)."""
+        if provider == "tavily":
+            return self.tavily(query, country_code, sent)
+        return self.openrouter(query, country_code, sent)
+
+    def tavily(self, query: str, country_code: str, sent: list | None = None) -> list[tuple] | str:
         """The pages Tavily returned (title, url, snippet), or the failure's outcome code."""
         if not self._tavily:
             return "provider_unavailable"
-        self._count()
+        self._count(sent)
         try:
             response = self._session.post(
                 "https://api.tavily.com/search", timeout=TIMEOUT,
@@ -437,25 +601,26 @@ class OfferSearch:
         if failed:
             log.warning("tavily search: HTTP %s", response.status_code)
             return failed
+        _report_usage("tavily_search", "tavily", None)
         try:
             results = response.json().get("results") or []
         except (ValueError, AttributeError):
             return "temporary_failure"
         return [(r.get("title"), r.get("url"), r.get("content")) for r in results if isinstance(r, dict)]
 
-    def openrouter(self, query: str, country_code: str) -> list[tuple] | str:
+    def openrouter(self, query: str, country_code: str, sent: list | None = None) -> list[tuple] | str:
         """Exa's results through OpenRouter's web plugin (the cited links), or the failure's outcome code."""
         if not self._openrouter:
             return "provider_unavailable"
         country = COUNTRIES[country_code]
-        self._count()
+        self._count(sent)
         try:
             response = self._session.post(
                 f"{self._openrouter_url}/chat/completions", timeout=TIMEOUT * 3,
                 headers={"Authorization": f"Bearer {self._openrouter}"},
-                json={"model": self._model, "max_tokens": 200,
-                      "messages": [{"role": "user", "content": f"Online shops in {country.name}: {query}. "
-                                                              f"List shop pages."}],
+                json={"model": self._model, "max_tokens": 200, "usage": {"include": True},
+                      "messages": [{"role": "user", "content": f"Online shops selling to customers in "
+                                                              f"{country.name}: {query}. List single product pages."}],
                       "plugins": [{"id": "web", "engine": "exa", "max_results": MAX_RESULTS,
                                    "exclude_domains": list(EXCLUDED)}]})
         except requests.RequestException as error:
@@ -467,9 +632,12 @@ class OfferSearch:
             log.warning("openrouter web search: HTTP %s", response.status_code)
             return failed
         try:
-            message = (response.json().get("choices") or [{}])[0].get("message") or {}
+            body = response.json()
+            message = (body.get("choices") or [{}])[0].get("message") or {}
         except (ValueError, AttributeError, IndexError):
+            _report_usage("openrouter_web_search", self._model, None)
             return "temporary_failure"
+        _report_usage("openrouter_web_search", self._model, body.get("usage"))
         pages = []
         for note in message.get("annotations") or []:
             cited = note.get("url_citation") if isinstance(note, dict) and note.get("type") == "url_citation" else None
@@ -477,9 +645,27 @@ class OfferSearch:
                 pages.append((cited.get("title"), cited.get("url"), cited.get("content")))
         return pages
 
-    def _count(self) -> None:
+    def _count(self, sent: list | None = None) -> None:
         with self._lock:
             self.requests += 1
+        if sent is not None:
+            sent.append(1)
+
+
+def _report_usage(role: str, model: str, usage: dict | None) -> None:
+    """A provider request made outside LangChain, for the message's usage (app/services/usage.py): OpenRouter's
+    web search (model tokens and the plugin's charge, as OpenRouter reports its cost), a Tavily request (credits,
+    no USD). Numbers only; outside a graph run nobody listens."""
+    usage = usage if isinstance(usage, dict) else {}
+    cost = usage.get("cost")
+    try:
+        dispatch_custom_event("provider_usage", {
+            "role": role, "model": model, "tokens_in": int(usage.get("prompt_tokens") or 0),
+            "tokens_out": int(usage.get("completion_tokens") or 0),
+            "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
+            "credits": 1 if role == "tavily_search" else 0})
+    except Exception:  # no run to report to (a script, a test without callbacks)
+        pass
 
 
 def query_key(provider: str, query: str, country_code: str) -> str:
@@ -499,47 +685,144 @@ def _status_outcome(status: int, known: dict[int, str]) -> str | None:
 
 # --- Candidate assessment ----------------------------------------------------------------------------------------
 def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country,
-           judge: Judge | None = None) -> Attempt:
+           judge: Judge | None = None, known: dict | None = None) -> Attempt:
+    """known: the semantic check's verdicts (by URL) from the same pages checked for another result, given only
+    when the check was told the same about the item (judge_key): reused, only pages without one are checked. The
+    check unavailable: what our title checks accept is shown as `same_type`, `checked` False (not confirmed as a
+    listing for sale, its design or its seller); a page the check ran on but left out is not shown."""
     candidates: list[Candidate] = []
-    seen: set[str] = set()
     for title, url, snippet in pages:
         candidate = _candidate(title, url, snippet)
         if candidate is None:
             continue
         candidates.append(candidate)
         _check(candidate, facts)
-        if candidate.verdict != "rejected":
-            if candidate.site in seen:  # one page per shop
-                _reject(candidate, "same_site")
-            seen.add(candidate.site)
     open_ = [c for c in candidates if c.verdict != "rejected"][:JUDGED]
-    judged = "not_needed"
-    if open_:
+    known = dict(known or {})  # only verdicts given for the same judging inputs (judge_key): see the goals agent
+    todo = [c for c in open_ if c.url not in known]
+    judged = "reused" if open_ and not todo else "not_needed"
+    if todo:
         judged = "unavailable"
         if judge is not None:
             try:
-                verdicts = judge(_judge_facts(facts), [{"id": i, "site": c.site, "title": c.title,
-                                                        "snippet": c.snippet[:300]} for i, c in enumerate(open_)])
+                answers = judge(_judge_facts(facts, country), [{"id": i, "site": c.site, "title": c.title,
+                                                                "snippet": c.snippet[:300]}
+                                                               for i, c in enumerate(todo)])
             except Exception as error:  # the deterministic evidence alone decides then
                 log.warning("offer check failed: %s", type(error).__name__)
             else:
                 judged = "used"
-                for i, c in enumerate(open_):
-                    _apply_judgement(c, verdicts.get(i))
+                known |= {c.url: answers[i] for i, c in enumerate(todo) if isinstance(answers.get(i), dict)}
+    for c in open_:  # a verdict, the check unavailable, or a page the check left out (not shown)
+        _apply_judgement(c, known.get(c.url), unavailable=judged == "unavailable" and c.url not in known)
     for c in candidates:
         if c.verdict == "relevant":
             c.price = price_in(f"{c.title} {c.snippet}", facts.value.split()[0] if facts.value else "",
                                facts.price_code())
+        if c.verdict != "rejected":
+            seller_market(c)
+    _one_per_site(candidates)
+    return Attempt(provider, _outcome(candidates), _ordered(candidates), judged,
+                   {c.url: known[c.url] for c in open_ if c.url in known})
+
+
+def judge_key(facts: ShopFacts, country: Country) -> str:
+    """What the semantic check is told about the item (_judge_facts): its verdicts on a page are valid for another
+    result only when these are the same (two entries of one identification: yes; another design: no)."""
+    return hashlib.sha256(json.dumps(_judge_facts(facts, country), sort_keys=True).encode()).hexdigest()[:16]
+
+
+def reassess(provider: str, kept: list[dict], facts: ShopFacts, country: Country, judged_for: str = "") -> Attempt:
+    """The offers an earlier search showed for another result with the same search facts, checked again for THIS
+    result (its catalog entry's years, its catalogue number): no provider request and no model call. Only what was
+    shown is kept with a chat (title, link, site, price, seller market). Used only when the search's pages are no
+    longer in short-term memory (the goals agent keeps them there for the other results with the same facts).
+    judged_for: what the semantic check was told then (judge_key): its findings (a listing for sale, same type,
+    seller market) count only when it is the same now; else only our own title checks: not checked."""
+    trusted = bool(judged_for) and judged_for == judge_key(facts, country)
+    candidates = []
+    for offer in kept:
+        c = _candidate(offer.get("title"), offer.get("url"), "")
+        if c is None:
+            continue
+        _check(c, facts)
+        if c.verdict != "rejected":
+            c.price = offer.get("price")
+            c.market = (offer.get("market") or "unknown") if trusted else "unknown"
+            c.checked = trusted and offer.get("checked", True) is not False
+            if (trusted and c.verdict == "partial" and c.reason == "issue_not_stated"
+                    and offer.get("fit") == "same_type"):
+                c.verdict, c.reason = "relevant", ""  # the semantic check found it the same type then
+            if c.verdict == "relevant":  # never more certain than when it was shown, nor than our checks now
+                exact = c.fit == "exact_issue" and offer.get("fit") != "same_type" and c.checked
+                c.fit = "exact_issue" if exact else "same_type"
+        candidates.append(c)
+    return Attempt(provider, _outcome(candidates), _ordered(candidates), "kept_from_earlier_search")
+
+
+def offer_rank(market: str, fit: str, price: str | None, checked: bool = True) -> tuple:
+    """How good an offer is for the customer, lower first: sellers serving their country, the exact issue, a page
+    our check read, a stated price. One key for choosing a shop's page, ordering the offers and combining searches."""
+    return (MARKETS.index(market) if market in MARKETS else len(MARKETS), fit != "exact_issue", not checked,
+            price is None)
+
+
+def _candidate_rank(c: Candidate) -> tuple:
+    return ({"relevant": 0, "partial": 1}.get(c.verdict, 2), *offer_rank(c.market, c.fit, c.price, c.checked))
+
+
+def combine(earlier: list[dict], new: list[Offer]) -> list[Offer]:
+    """The offers of one result after another search of the same run: both kept, one per listing and one per shop
+    (the better by offer_rank; the earlier on a tie), best first, at most SHOWN."""
+    best: dict[str, Offer] = {}
+    for offer in [*(Offer(**{k: v for k, v in o.items() if k in Offer.__dataclass_fields__}) for o in earlier), *new]:
+        kept = best.get(offer.site)
+        if kept is None or offer_rank(offer.market, offer.fit, offer.price, offer.checked) < offer_rank(
+                kept.market, kept.fit, kept.price, kept.checked):
+            best[offer.site] = offer
+    order = list(best.values())
+    return sorted(order, key=lambda o: offer_rank(o.market, o.fit, o.price, o.checked))[:SHOWN]
+
+
+def _one_per_site(candidates: list[Candidate]) -> None:
+    """One page per shop: the best one by the same key as the final order (after all checks, so a better listing
+    of the same marketplace, e.g. a local seller's, is not lost to an earlier, weaker one)."""
+    best: dict[str, Candidate] = {}
+    for c in candidates:
+        if c.verdict == "rejected":
+            continue
+        key = _candidate_rank(c)
+        kept = best.get(c.site)
+        if kept is None or key < _candidate_rank(kept):
+            if kept is not None:
+                _reject(kept, "same_site")
+            best[c.site] = c
+        else:
+            _reject(c, "same_site")
+
+
+def _ordered(candidates: list[Candidate]) -> list[Candidate]:
+    """Relevant offers first, sellers serving the customer's country before the others, with a price first."""
     order = {id(c): i for i, c in enumerate(candidates)}
-    candidates.sort(key=lambda c: (c.verdict != "relevant", not c.site.endswith(country.domain), c.price is None,
-                                   order[id(c)]))
+    return sorted(candidates, key=lambda c: (c.verdict != "relevant", *offer_rank(c.market, c.fit, c.price, c.checked),
+                                             order[id(c)]))
+
+
+def _outcome(candidates: list[Candidate]) -> str:
     if any(c.verdict == "relevant" for c in candidates):
-        outcome = "relevant_offers_found"
-    elif any(c.verdict == "partial" for c in candidates):
-        outcome = "partial_matches_only"
-    else:
-        outcome = "no_relevant_offers"
-    return Attempt(provider, outcome, candidates, judged)
+        return "relevant_offers_found"
+    if any(c.verdict == "partial" for c in candidates):
+        return "partial_matches_only"
+    return "no_relevant_offers"
+
+
+def seller_market(c: Candidate) -> None:
+    """Whether a customer in the profile country can buy it, as the semantic check read the page (seller location,
+    shipping destinations, marketplace and listing information). Not judged: unknown. A page stating the seller does
+    not sell or ship there is left out."""
+    if c.page_market == "not_available_to_country":
+        _reject(c, "not_available_to_country")
+    c.market = _MARKET_OF.get(c.page_market, "unknown")
 
 
 def _candidate(title, url, snippet) -> Candidate | None:
@@ -583,26 +866,42 @@ def _check(c: Candidate, facts: ShopFacts) -> None:
     # Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion").
     value = facts.value.split()[0] if facts.value else ""
     values = _face_values(c.title, facts.currency_pattern())
-    if values and value not in values:
+    if value and values and value not in values:  # without our face value, a stated one is no conflict
         return _reject(c, "other_denomination")
     if value in values or (value and re.search(rf"(?<![\d.,]){re.escape(value)}(?![\d.,])", c.title)
-                           and _issuer_in(facts, c.title)):
+                           and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
         c.matches.append("value")
     if _issuer_in(facts, f"{c.title} {c.snippet}"):
         c.matches.append("issuer")
-    # Year: the title's years against ours, then the type's (another date of the same type: a partial match).
+    # Year: the title's years against ours, then the type's (another date of the same type: a partial match);
+    # without ours, the title's years against the catalog entry's. Years elsewhere on the page (a shipping date, a
+    # copyright line) are never issue years, except where they fall in our own range (the snippet check below).
     ours_years, type_years = facts.year_range(), facts.year_range(of_type=True)
     years = [int(y) for y in _YEAR.findall(c.title)]
-    other_date = False
+    other_date = other_entry = False
+    entry = facts.entry_range()  # this catalog entry's own years: another entry of our identification differs
+    one_year = False  # the matched year is the one year of ours or of the entry (else only compatible)
     if years and ours_years:
-        if any(ours_years[0] <= y <= ours_years[1] for y in years):
+        inside = [y for y in years if ours_years[0] <= y <= ours_years[1]]
+        if inside:
             c.matches.append("year")
+            other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
+            one_year = ours_years[0] == ours_years[1] or bool(entry) and entry[0] == entry[1]
         elif type_years and any(type_years[0] <= y <= type_years[1] for y in years):
             other_date = True
         else:
             return _reject(c, "other_year")
-    elif ours_years and any(ours_years[0] <= int(y) <= ours_years[1] for y in _YEAR.findall(c.snippet)):
+    elif years and entry:  # no year of ours: the catalog entry's years (local only) against the title's years
+        if any(entry[0] <= y <= entry[1] for y in years):
+            c.matches.append("year")
+            one_year = entry[0] == entry[1]
+        else:  # stated, and outside this entry's issue period: never this entry's offer (another entry may be)
+            other_entry = True
+    elif ours_years and (inside := [int(y) for y in _YEAR.findall(c.snippet)
+                                    if ours_years[0] <= int(y) <= ours_years[1]]):
         c.matches.append("year")
+        other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
+        one_year = ours_years[0] == ours_years[1]
     # Catalogue reference (see ref_match): exact is strong evidence; the bare number of the type ("119" for 119A)
     # is weaker; another number, or another variety without our year, is a conflict when the title says so.
     ours = facts.reference()
@@ -620,17 +919,24 @@ def _check(c: Candidate, facts: ShopFacts) -> None:
             c.matches.append("catalogue_reference")
         elif "number" in found:
             c.matches.append("catalogue_number_only")
-    if "value" not in c.matches:
+    if value and "value" not in c.matches:
         return _reject(c, "no_matching_face_value")
+    if not value and "issuer" not in c.matches:  # no face value of ours: the issuer must be on the page
+        return _reject(c, "no_matching_issuer")
     if other_date:
         c.verdict, c.reason = "partial", "other_date_of_this_type"
+    elif other_entry:
+        c.verdict, c.reason = "partial", "year_of_another_catalog_entry"
     elif variety_differs:
         c.verdict, c.reason = "partial", "catalogue_variety_differs"
     elif "year" in c.matches or "catalogue_reference" in c.matches:
-        c.verdict = "relevant"
+        # A year inside a range of several years is compatible, not the exact variant (2013 in 2006-2015).
+        # No face value of ours ("" unknown; "0" is a known one): never exact, not even with our catalogue number.
+        exact = bool(value) and ("catalogue_reference" in c.matches or one_year)
+        c.verdict, c.fit = "relevant", "exact_issue" if exact else "same_type"
     elif "catalogue_number_only" in c.matches:
         c.verdict, c.reason = "partial", "reference_less_specific"
-    else:
+    else:  # a missing fact is not a conflict: the semantic check may find it the same type (_apply_judgement)
         c.verdict, c.reason = "partial", "issue_not_stated"
     return None
 
@@ -663,23 +969,37 @@ def _face_values(title: str, currency: str) -> set[str]:
     return {v for v in found if not _YEAR.fullmatch(v)}
 
 
-def _issuer_in(facts: ShopFacts, text: str) -> bool:
+def _issuer_in(facts: ShopFacts, text: str, currency: bool = False) -> bool:
+    """Evidence of our issuer on a page: its name, or the distinctive names of our identification (two of them,
+    or the only one). A currency alone never identifies the issuer (25 Rubles of Russia are not Svalbard's);
+    currency=True: our money words count too (only beside our face value). Alternative place names are left to
+    the semantic check."""
     folded = text.casefold()
-    return any(w.casefold()[:5] in folded for w in (facts.issuer, facts.currency, facts.unit) if w)
+    words = (facts.issuer, facts.currency, facts.unit) if currency else (facts.issuer,)
+    if any(w.casefold()[:5] in folded for w in words if w):
+        return True
+    names = facts.name_words()
+    named = sum(bool(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.I)) for n in names)
+    return bool(names) and named >= min(2, len(names))
 
 
-def _judge_facts(facts: ShopFacts) -> dict:
-    """What the semantic check is told about the item: our own identification (no catalog data)."""
+def _judge_facts(facts: ShopFacts, country: Country) -> dict:
+    """What the semantic check is told: our own identification (no catalog data) and the shopping country."""
     return {"kind": facts.kind, "issuer": facts.issuer, "face_value": facts.denomination,
-            "currency": facts.currency, "years": facts.years}
+            "currency": facts.currency, "years": facts.years, "design": "; ".join(facts.features()),
+            "shopping_country": country.name}
 
 
-def _apply_judgement(c: Candidate, verdict: dict | None) -> None:
-    if not isinstance(verdict, dict):  # not judged: deterministic evidence alone is not enough to show it
-        if c.verdict == "relevant":
+def _apply_judgement(c: Candidate, verdict: dict | None, unavailable: bool = False) -> None:
+    if not isinstance(verdict, dict):
+        if c.verdict == "relevant" and unavailable:  # the check could not run: our title evidence stays useful,
+            c.fit, c.checked = "same_type", False  # but nothing confirms a listing for sale, its design or seller
+        elif c.verdict == "relevant":  # the check ran and left this page out: not shown
             c.verdict, c.reason = "partial", "not_checked"
         return None
     page, same, status = verdict.get("page"), verdict.get("same_item"), verdict.get("status")
+    if verdict.get("market") in ("seller_in_country", "ships_to_country", "not_available_to_country"):
+        c.page_market = verdict["market"]
     if page == "category_or_search":
         return _reject(c, "search_or_category_page")
     if page == "article_or_reference":
@@ -690,6 +1010,13 @@ def _apply_judgement(c: Candidate, verdict: dict | None) -> None:
         return _reject(c, "other_item")
     if status == "sold_or_ended":
         return _reject(c, "completed_listing")
-    if same != "yes" and c.verdict == "relevant":
-        c.verdict, c.reason = "partial", "unclear_issue"
+    if same in ("exact", "yes", "same_type"):
+        # Our checks found the face value and issuer and no conflict, the check found it the same item or type: shown.
+        # Exact only where our own checks confirmed the year or catalogue number; else the variant is unconfirmed.
+        if c.verdict == "partial" and c.reason == "issue_not_stated":
+            c.verdict, c.reason, c.fit = "relevant", "", "same_type"
+        elif same == "same_type" and c.verdict == "relevant" and "catalogue_reference" not in c.matches:
+            c.fit = "same_type"  # the page does not confirm the variant: never promoted by a compatible year
+    elif c.verdict == "relevant":  # another issue, or unclear: not shown as an offer of this item
+        c.verdict, c.reason = "partial", "other_issue" if same in ("other_issue", "partial") else "unclear_issue"
     return None

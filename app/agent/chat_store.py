@@ -33,8 +33,10 @@ class ChatStore(Protocol):
         """After every run: the chat's phase, kind, method and criteria, and the new messages (role, text). The title
         is only set once (the first description)."""
 
-    def chats_of(self, user_id: str) -> list[dict]:
-        """The customer's chats (not deleted), last active first: id, title, item_kind, phase, updated_at."""
+    def chats_of(self, user_id: str, limit: int | None = None, before: tuple | None = None) -> list[dict]:
+        """The customer's chats (not deleted), last active first (ties by id, so the order is stable): id, title,
+        item_kind, phase, updated_at. limit: at most that many; before: (updated_at, id) of the last chat already
+        shown, for the next page (a cursor: chats moving to the top meanwhile are neither repeated nor skipped)."""
 
     def unused(self, user_id: str) -> str | None:
         """A chat that has not started yet (banknote or coin not chosen): "New chat" opens it instead of another."""
@@ -80,11 +82,13 @@ class InMemoryChatStore:
             chat["updated_at"] = datetime.now(UTC)
             self.messages[chat_id] += messages
 
-    def chats_of(self, user_id: str) -> list[dict]:
+    def chats_of(self, user_id: str, limit: int | None = None, before: tuple | None = None) -> list[dict]:
         with self._lock:
             chats = [c for c in self.chats.values() if c["user_id"] == user_id and not c["deleted_at"]]
-        chats.sort(key=lambda c: c["updated_at"], reverse=True)
-        return [{k: c[k] for k in ("id", "title", "item_kind", "phase", "updated_at")} for c in chats]
+        chats.sort(key=lambda c: (c["updated_at"], c["id"]), reverse=True)
+        if before is not None:
+            chats = [c for c in chats if (c["updated_at"], c["id"]) < before]
+        return [{k: c[k] for k in ("id", "title", "item_kind", "phase", "updated_at")} for c in chats[:limit]]
 
     def unused(self, user_id: str) -> str | None:
         return next((c["id"] for c in self.chats_of(user_id) if c["phase"] == "choose_kind"), None)

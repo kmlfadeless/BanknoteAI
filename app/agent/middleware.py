@@ -29,12 +29,20 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from app.agent import prompts, replies
-from app.tools.registry import listed_numbers
+from app.tools.registry import ToolRefused, listed_numbers
 
 log = logging.getLogger(__name__)
 
 MAX_MESSAGES_TO_MODEL = 20  # older messages are not sent to the model (the facts come from the system prompt)
 EMPTY_ANSWER_FALLBACK = "Sorry, I couldn't put together an answer. Could you ask it in a different way?"
+TOOL_FAILED = "The tool failed. Answer from the facts you already have, or say the detail is not available."
+
+
+def tool_error(code: str, description: str) -> str:
+    """What the model gets for a failed or refused tool call: a reason code and our own fixed words, never the
+    exception's text (it may carry provider responses, URLs, paths, keys or customer data). No retry: the same call
+    fails the same way within one answer; the model can use another tool or answer without this one."""
+    return json.dumps({"error": code, "description": description, "retry": False})
 
 
 @dataclass(frozen=True)
@@ -77,7 +85,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
     @hook_config(can_jump_to=["end"])
     def before_model(self, state: AgentState, runtime: Runtime[QAContext]) -> dict[str, Any] | None:
         if not runtime.context.numbers and not runtime.context.general:
-            # Nothing found yet: there is nothing to answer about. End without calling the model.
+            # Nothing found yet and no general question: nothing to answer about. End without calling the model.
             return {"messages": [AIMessage(replies.NO_RESULTS.format(kind=runtime.context.kind))], "jump_to": "end"}
         return None
 
@@ -130,8 +138,13 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
             else:  # LangChain's tool node runs the tool (`handler`); the registry checks and counts the call
                 result = self._registry.call(call["name"], call["args"], self._tool_context,
                                              execute=lambda: handler(request))
-        except Exception as error:  # the model gets the error and can answer without the tool
-            log.warning("tool %s failed: %s", call["name"], type(error).__name__)
-            return ToolMessage(content=f"Tool error: {error}", tool_call_id=call["id"], name=call["name"], status="error")
+        except ToolRefused as error:  # our own reason and code (switched off, budget, phase, arguments)
+            log.info("tool %s refused: %s", call["name"], error.code)
+            return ToolMessage(content=tool_error(error.code, error.reason), tool_call_id=call["id"],
+                               name=call["name"], status="error")
+        except Exception as error:  # the model gets a reason code and can answer without the tool
+            log.warning("tool %s failed: %s", call["name"], type(error).__name__, exc_info=True)
+            content = json.loads(tool_error("tool_failed", TOOL_FAILED)) | {"exception": type(error).__name__}
+            return ToolMessage(content=json.dumps(content), tool_call_id=call["id"], name=call["name"], status="error")
         log.info("tool %s took %.2fs", call["name"], time.monotonic() - started)
         return result

@@ -13,15 +13,23 @@ reads (fixed replies, questions, labels) is in `app/agent/replies.py`. Every mod
 | Clarifying question | none: plain text | `CLARIFY_SYSTEM` with `REASON_*` | `LlmBrain.clarification_question`, graph nodes `ask_clarification`, `ask_more_details` |
 | Identification | none: structured `Identifications` | `IDENTIFY_SYSTEM` (+ `IDENTIFY_THEMATIC`, `IDENTIFY_SHORTER`) | `LlmBrain.identify`, graph node `identify_item` |
 | Currency overview | none: structured `CurrencyOverview` | `OVERVIEW_SYSTEM` (+ `OVERVIEW_SHORTER`) | `LlmBrain.overview`, graph nodes `name_items`, `name_currency` |
-| Search step | `SEARCH_AGENT_TOOLS` (`bind_tools`) | `SEARCH_AGENT`; the JSON brief `_brief` beside the loop | `search_agent.run`, called by `search_flow.run_search` (nodes `search_catalog`, `search_more`) |
-| Ranking step | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT`; the JSON brief `brief` beside the loop | `ranking_agent.run`, called by `search_flow.rank_with_agent` (node `rank_results`) |
+| Search agent | `SEARCH_AGENT_TOOLS` (`bind_tools`) | `SEARCH_AGENT`; the JSON brief `_brief` beside the loop | `search_agent.run`, called by `search_flow.run_search` (node `search_catalog`; not for **One more search** or a fast path) |
+| Review agent | `REVIEW_AGENT_TOOLS` (`bind_tools`) | `REVIEW_AGENT`; the JSON brief `ReviewJob.brief` | `review_agent.run`, called by `search_flow.review` (node `review_search`) |
+| Ranking agent | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT`; the JSON brief `brief` with `local_checks` | `ranking_agent.run`, called by `search_flow.rank_with_agent` (node `rank_results`) |
+| Goals agent | `GOAL_AGENT_TOOLS` (`bind_tools`) | `GOAL_AGENT`; the JSON brief `GoalJob.brief` | `goal_agent.run`, graph node `pursue_goals` |
 | Questions (QA) | `QA_TOOLS` (LangChain `create_agent`) | `QA_SYSTEM`, set by `BanknoteQAMiddleware.wrap_model_call` (middleware.py) | `QAAgent.invoke` (qa_agent.py), graph node `answer_question` |
-| Vision | none: structured `PhotoReading` / `SameNote` | `PHOTO_SYSTEM`, `SAME_NOTE_SYSTEM` | `VisionAnalyzer.read` / `same_note` (vision.py), from `ChatService.submit_photos`; `same_note` through `PictureCheck` (picture_check.py) |
+| History writer | none: structured texts | `HISTORY_SYSTEM` (+ `HISTORY_INTRO`, `HISTORY_DETAIL`) | `LlmBrain.history`, through the tools `write_history_intros` / `write_history` |
+| Offer check | none: structured verdicts per page | `OFFER_CHECK` | `LlmBrain.judge_offers`, inside the shop tools (`offers.assess`) |
+| Vision | none: structured `PhotoReading` / `SameNote` | `PHOTO_SYSTEM`, `SAME_NOTE_SYSTEM` | `VisionAnalyzer.read` (vision.py) from `ChatService.submit_photos`; `same_note` through `PhotoCheck` (picture_check.py) |
+
+The search, review, ranking and goals agents use the run's tool-calling model (role "search"); every role falls back
+to the default model when the customer's chosen model lacks what the role needs (`models.ROLE_NEEDS`). What each
+agent decides, and what the server decides instead: [agents.md](agents.md).
 
 Where things are:
 
 ```
-app/agent/   search_agent.py, ranking_agent.py, qa_agent.py (+ middleware.py): the agents
+app/agent/   search_agent.py, review_agent.py, ranking_agent.py, goal_agent.py, qa_agent.py (+ middleware.py): the agents
              llm.py (models), prompts.py (what models are told), replies.py (what customers read), graph.py, ...
 app/tools/   builtin.py: the model-callable @tools, their registration and the tool groups
              graph.py: the graph's own @tools (find_country, find_pictures)
@@ -33,8 +41,8 @@ Three kinds of things are easy to mix up:
 - **model-callable tools**: LangChain `@tool(args_schema=…)` functions in `app/tools/builtin.py` (and the plugin).
   The function name is the tool name, the docstring is the description the model reads (written with line
   continuations, so the model gets one paragraph), and `args_schema` is the Pydantic model of the arguments. Each
-  agent is offered the enabled tools of its group (`SEARCH_AGENT_TOOLS`, `RANKING_AGENT_TOOLS`, `QA_TOOLS`, together
-  at the bottom of builtin.py) and refuses a call outside them;
+  agent is offered the enabled tools of its group (`SEARCH_AGENT_TOOLS`, `REVIEW_AGENT_TOOLS`, `RANKING_AGENT_TOOLS`,
+  `GOAL_AGENT_TOOLS`, `QA_TOOLS`, together at the bottom of builtin.py) and refuses a call outside them;
 - **capability flags**: registry entries without a tool (`analyze_photo`, `find_pictures`, `browse_currency`). They
   only say whether the deployment offers the capability; program logic runs it, never a model;
 - **graph helpers**: `app/tools/graph.py`, the `@tool`s `find_country` and `find_pictures` that graph nodes invoke
@@ -48,15 +56,18 @@ docstrings: class docstrings are for developers, `Field` descriptions are for th
 
 ### One tool call, end to end (`search_catalog` in the search step)
 
-1. **Defined**: `@tool(args_schema=CatalogPlanArgs) def search_catalog(option: int = 0, *, config: RunnableConfig)`
-   in builtin.py.
+1. **Defined**: `@tool(args_schema=CatalogPlanArgs) def search_catalog(option: int = 0, title_words: str = "", *,
+   config: RunnableConfig)` in builtin.py (`title_words`: optional, for the text search option only).
 2. **Registered**: `register_builtin` adds `ToolSpec(search_catalog, cost="catalog", available=has_catalog, …)`.
 3. **Offered**: `search_agent.run` takes `registry.offered(context, SEARCH_AGENT_TOOLS)` (the enabled tools of the
    group: the decorated objects themselves) and calls `model.bind_tools(tools)`.
 4. **Selected**: the model answers with a tool call `{"name": "search_catalog", "args": {"option": 1}}`.
-5. **Invoked**: the loop refuses a name outside what it offered, then `registry.call(name, args, context)`: the
-   permission is checked again, `tool_calls` is charged to the turn budget once, the arguments are validated against
-   `CatalogPlanArgs` (an invalid call is refused), and `search_catalog.invoke(args, config=context.config())` runs it.
+5. **Invoked**: the loop refuses a name outside what it offered (and any call after the turn's lookup or decision),
+   then `registry.call(name, args, context)`: the permission is checked again, `tool_calls` is charged to the turn
+   budget once, the arguments are validated against `CatalogPlanArgs` (an invalid call is refused), and
+   `search_catalog.invoke(args, config=context.config())` runs it. `SearchJob.run_option` then refuses an option
+   that does not exist, an inferred catalogue number while a stronger page exists (`not_now`), and title words that
+   are not our own evidence, before any request.
 6. **Returned**: the result (our own data: count, outcome, which of our hypotheses it confirmed) goes back to the
    model as a `ToolMessage`; the call is logged in `context.calls` and the step in the run's report.
 
@@ -107,16 +118,29 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `get_identification` | local | yes (QA) | our own identification of a listed item |
 | `compare_identifications` | local | yes (QA) | differences between listed items, our data only |
 | `analyze_photo` | model | flag (never a model) | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
-| `find_pictures` | external | flag (the graph runs it, app/tools/graph.py) | Wikimedia Commons pictures |
+| `find_pictures` | external | flag (the graph runs it, app/tools/graph.py) | Wikimedia Commons pictures (and Smithsonian Open Access when configured) |
 | `convert_calendar_year` | local | yes | plugin |
 | `compare_with_photo` | external | yes (ranking) | our local comparison of the customer's photo with each result's catalog picture: a verdict (same design, another design, inconclusive, not compared) |
 | `score_parameters` | local | yes (ranking) | how each result fits the description and the photo: country, face value, currency, years, design words, colours |
 | `search_free_pictures` | external | yes (ranking) | the model's own Wikimedia Commons searches for one result; fitting files are checked and shown |
 | `finish_ranking` | none | always on (ranking) | the order of all results with reason codes, checked by the server |
+| `search_again` | catalog | yes (review; needs `search_catalog`) | one more search with an untried option (and optional `title_words`); the server runs it as the message's follow-up |
+| `ask_before_showing` | none | always on (review) | one question before showing unclear results (fields: other side, years, value, country, colours, inscription, catalogue number); the results are kept |
+| `show_results` | none | always on (review) | show the list as it is |
+| `write_history_intros` | llm | yes (goals, QA; result phases) | 1-3 sentences for several results, one AI request, our identification only |
+| `write_history` | llm | yes (goals, QA; result phases) | one or two paragraphs about one result, one AI request |
+| `search_tavily_offers` | external | yes (goals, QA; with `TAVILY_API_KEY`) | one Tavily request (1 credit) with the server-built query; every page checked |
+| `search_openrouter_offers` | external | yes (goals, QA; with `OPENROUTER_API_KEY`) | one OpenRouter web search (Exa); same query building and checks |
+| `finish_goals` | none | always on (goals) | why the goals agent stops (a reason code; the customer reads our fixed reply) |
 
-The tool groups are `SEARCH_AGENT_TOOLS`, `RANKING_AGENT_TOOLS` and `QA_TOOLS`. Customers do not switch tools:
-the Settings page has only the AI model and "Save my photos", and the deployment's defaults apply to everyone
-(switches saved by earlier versions are ignored and deleted with the account).
+The tool groups are `SEARCH_AGENT_TOOLS`, `REVIEW_AGENT_TOOLS`, `RANKING_AGENT_TOOLS`, `GOAL_AGENT_TOOLS` (the four
+`GOAL_TOOLS` plus `finish_goals`) and `QA_TOOLS` (its own five plus the four `GOAL_TOOLS`). Each agent's loop may
+narrow its group further for the run: no `compare_with_photo` without a customer photo, no `search_free_pictures`
+with picture search off, no `search_again` when no untried plan is left or the results are equally strong records,
+no shop tool unless buying is a goal or was asked for, and none for a provider that is not configured. Customers do
+not switch tools: the Settings page has the AI model, the shopping country, "Save my photos" and the time zone, and
+the deployment's defaults apply to everyone (switches saved by earlier versions are ignored and deleted with the
+account).
 
 A tool that is not enabled (a deployment without a catalog, or a test) is also off where the graph uses the same knowledge
 directly, without a tool call: with `search_theme_knowledge` off there are no reference hypotheses and no motif
@@ -124,7 +148,7 @@ notes in replies; with `search_issuer_knowledge` off there are no issuer notes a
 our notes (`app/services/search_flow.py`). Fundamental internal operations (country finder, ranking, unit
 comparison, redaction, quota) are code, not tools, and cannot be switched off.
 
-## Tool-calling search step (`app/agent/search_agent.py`)
+## Tool-calling search agent (`app/agent/search_agent.py`)
 
 When a turn has more than one way to search, the search model gets our options and the local and catalog tools
 through `bind_tools`, and chooses. `SearchJob` makes sure at most **one** catalog lookup runs per turn, whatever
@@ -150,13 +174,40 @@ Example sequences:
    - `convert_calendar_year(1350, "iranian_solar")`: 1971–1972
    - `resolve_country("Iran", 1971)`
    - `search_catalog(option=1)`
-4. A second catalog call in the same turn is refused (`budget_search`). The model gets that observation and
-   stops.
+4. A second catalog call in the same reply is refused ("this turn already has a catalog lookup or a decision"),
+   and the loop ends after that round with the outcome `searched`. A second request in the same message would
+   also be refused by the turn budget and the metered Numista transport.
+5. An illustration (not a recorded run): for "Nepal 1000 rupees with a stupa", with a country page and a text search
+   as options, the model may call
+   `search_catalog(option=1, title_words="Nepal Boudhanath stupa")` only if every word is in our hypotheses or the
+   customer's description; otherwise the call is refused with `invalid_arguments` and the model can choose again.
 
-## Tool-calling ranking step (`app/agent/ranking_agent.py`)
+## Tool-calling review agent (`app/agent/review_agent.py`)
 
-After the catalog search, when at least two catalog results are shown, the search model orders them with tools
-(graph node `rank_results`, after `name_items`). It gets the customer's description (what the photos showed is
+After an unclear automatic search (outcomes `empty`, `unconfirmed`, `ai_only`, `weak`, `ambiguous`; never for **One
+more search**, a thematic search or an overview), the model gets our coarse outcome, the listed results' labels, the
+untried search options, the fields asked before and the customer's goals, and calls ONE of `search_again`,
+`ask_before_showing` or `show_results` (at most 2 rounds; a refused call is an observation it can correct). The
+decision is checked by `ReviewJob` and run by the graph: `search_follow_up` (the turn budget gets one more catalog
+search), `ask_clarification` with the results held, or the list. Details: [agents.md](agents.md#repeated-searches-and-alternative-strategies).
+
+## Tool-calling goals agent (`app/agent/goal_agent.py`)
+
+The goals agent's tools act on the run's `GoalJob`: the result numbers in scope, our own identification facts
+(`ShopFacts`), the profile country, the daily shop allowance, the kept history and offers. The shop tools take
+options, never words (`language`, `currency_spelling` from the offered list, `year_strategy`,
+`include_catalogue_reference`, `feature` from the offered identifying features); the server builds the query,
+reserves the daily search, sends ONE provider request, checks every page (deterministic checks, then the semantic
+`OFFER_CHECK`) and returns an observation with the outcome, sites, matched facts, reason counts, `quality`,
+`offers_for_this_result` and `shop_requests_left`. At most 5 rounds, 3 provider requests and 2 history writer calls
+per run. Details: [agents.md](agents.md#the-customers-goals-history-and-shopping).
+
+## Tool-calling ranking agent (`app/agent/ranking_agent.py`)
+
+After the catalog search, when at least two catalog results are shown (not in an overview), the tool-calling model
+orders them (graph node `rank_results`, after `name_items`). The program runs `compare_with_photo` (with a photo)
+and `score_parameters` for all results first and puts their labels into the brief (`local_checks`); the tools stay
+offered for a second look. It gets the customer's description (what the photos showed is
 already applied to it), and per result only its list number, name, years and Pick or KM number (D27: no N#, no
 link, nothing else of the record). The tools return our own labels and numbers, never the catalog's text or
 pictures:
@@ -176,8 +227,9 @@ pictures:
   customer's photo, and go on its card with their licence.
 - `finish_ranking`: the order of all results, each with reason codes.
 
-The server decides what counts: every shown result keeps its place in the list (the model only orders them; AI
-suggestions stay after the catalog results), and a reason is kept only when a tool's result supports it ("closest
+The server decides what counts: every shown result stays in the list (the model only orders them; AI
+suggestions stay after the catalog results; when one item is identified by its photo, the order is guarded by the
+customer's facts and the photo's design, see [agents.md](agents.md#retrieval-comparison-and-ranking-of-catalog-candidates)), and a reason is kept only when a tool's result supports it ("closest
 to your photo" and "looks like your photo" need the same-design verdict, "looks different" the another-design
 verdict; when identifying one item, "free picture found" is no reason: a picture for the card says nothing about
 which result is the customer's). The card shows the reasons ("AI ranking: closest to your photo, years fit").
@@ -187,8 +239,8 @@ them); the developer log gets the tools used, their outcomes, the order and, per
 (`ranking.photo_checks`), the verdict, the best matched points, each catalog picture's width, height, keypoints and
 matched points, and the photo's keypoints: numbers only, no picture and no catalog content.
 
-Example: a photo of a 10 hryven note with Ivan Mazepa. `compare_with_photo([])` finds the 2004–2015 design;
-`score_parameters([])` says the 1918 notes are outside the reading's years; `search_free_pictures(1, ["10 hryvnia
+Example: a photo of a 10 hryven note with Ivan Mazepa. The program's `compare_with_photo` finds the 2004–2015
+design; its `score_parameters` says the 1918 notes are outside the reading's years; `search_free_pictures(1, ["10 hryvnia
 2004"])` finds a Commons file; `finish_ranking` puts the closest note first.
 
 The question agent (`app/agent/qa_agent.py`, LangChain `create_agent`) gets `QA_TOOLS` built per invoke from the
@@ -236,10 +288,10 @@ points, the wrong one 23: noise. Offline measurements, with no picture kept:
 `app/knowledge/` is our own reference data. It is validated JSON, so it is safe to show and to send to a model:
 - `countries.json`: 284 countries and issuers, 991 aliases in several languages and scripts, periods, relations;
 - `issuers.json`: notes on ambiguous issuers and historical changes, each with sources;
-- `themes.json`: 27 themes (animals, vehicles, buildings, landscapes, portrait, polymer) with the same, related and
+- `themes.json`: 28 themes (animals, vehicles, buildings, landscapes, portrait, polymer) with the same, related and
   distinct terms. Expansion is conservative: "steam locomotive" is not every train, "trains" is not "electric
   trains". `app/knowledge/themes.py` expands a customer's word, typo-tolerant ("squarrel");
-- `motifs.json`: a small seed of sourced motif notes (which issue shows which theme), each with its Wikipedia source
+- `motifs.json`: a small seed of 9 sourced motif notes (which issue shows which theme), each with its Wikipedia source
   and only the facts stated there (Belarus 1992 squirrel, Indian rupee animals, Kenya 2019 series, Swiss 50
   francs 1978 eagle owl). No Numista data, nothing invented; a theme without a verified note (for example cows on
   Indian notes) has none. Validated by `python -m app.knowledge.validate`.

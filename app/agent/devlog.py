@@ -41,7 +41,8 @@ STATE_FIELDS = (
     "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
-    "photo_readings", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked", "wants", "goals",
+    "photo_readings", "photo_failures", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked",
+    "wants", "goals",
     "shop_searched", "clarification",
 )
 REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verification", "theme_status",
@@ -73,8 +74,8 @@ NESTED: dict[str, dict] = {
     | {"tool_calls": frozenset({"tool", "outcome", "ms"})},
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "contradicted", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
-    "goals": dict.fromkeys(("outcome", "model_calls", "event"))
-    | {"steps": frozenset({"tool", "outcome", "result", "provider", "search"})},
+    "goals": dict.fromkeys(("outcome", "model_calls", "event", "stop"))
+    | {"steps": frozenset({"tool", "outcome", "result", "provider", "search", "reason"})},
     "review": dict.fromkeys(("outcome", "model_calls", "steps", "selected_by"))
     | {"decision": dict.fromkeys(("action", "option", "plan", "field"))},
 }

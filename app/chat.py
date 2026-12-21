@@ -13,6 +13,18 @@ from app.agent.service import ChatStateError
 from app.domain.images import MAX_BYTES, MAX_IMAGES
 
 bp = Blueprint("chat", __name__)
+CHATS_PER_PAGE = 10  # the chat list: shown first, then loaded this many at a time as it is scrolled
+
+
+def _page_arg() -> int | None:
+    """?page=N (from 1); None when not given (the whole list: app versions without pagination)."""
+    value = request.args.get("page")
+    if value is None:
+        return None
+    try:
+        return max(1, int(value))
+    except ValueError:
+        return 1
 
 
 def _service():
@@ -58,9 +70,27 @@ def show_chat(chat_id):
     user_id = current_user()["id"]
     if not service.owns(user_id, chat_id):
         abort(404)
-    return render_template("chat.html", chat_id=chat_id, view=service.view(chat_id), chats=service.chats(user_id),
+    first = service.chats_page(user_id, CHATS_PER_PAGE)  # the rest of the list is loaded as it is scrolled
+    return render_template("chat.html", chat_id=chat_id, view=service.view(chat_id), chats=first["chats"],
+                           chats_next=first["next"], chat_title=service.chat_title(user_id, chat_id),
                            developer=_is_developer(), photos=service.photos_available(user_id),
                            store_photos=service.stores_photos(user_id))
+
+
+@bp.route("/chat/list")
+@login_required
+def chat_list_page():
+    """The chat list's next entries for the website (?before=<cursor>, ?current=<open chat>): the same HTML as the
+    first ones, and the cursor of the page after them. Our own stored data only."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    try:
+        data = service.chats_page(current_user()["id"], CHATS_PER_PAGE, request.args.get("before"))
+    except ChatStateError as error:
+        return jsonify(error=str(error)), 400
+    html = render_template("_chat_items.html", chats=data["chats"], chat_id=request.args.get("current"))
+    return jsonify(html=html, next=data["next"])
 
 
 @bp.route("/api/chat/<chat_id>/delete", methods=["POST"])
@@ -191,7 +221,7 @@ def not_mine(chat_id):
 @bp.route("/api/chat/<chat_id>/show-held", methods=["POST"])
 @login_required
 def show_held(chat_id):
-    """"Show the results now" while the assistant's question is open: the kept results, no new catalog request."""
+    """The skip button while the assistant's question is open: the kept results, no new catalog request."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
@@ -359,8 +389,11 @@ def _run(action):
 @login_required
 def found():
     service = _service()
-    entries = service.found(current_user()["id"]) if service else []
-    return render_template("found.html", entries=entries)
+    if service is None:
+        return render_template("found.html", entries=[], page=1, pages=1, total=0)
+    data = service.found_page(current_user()["id"], _page_arg() or 1)
+    return render_template("found.html", entries=data["entries"], page=data["page"], pages=data["pages"],
+                           total=data["total"])
 
 
 @bp.route("/settings/search")
@@ -468,8 +501,11 @@ def photo_menu():
 def my_photos():
     """The customer's saved photos ("Save my photos"), each with a Remove button."""
     service = _service()
-    photos = service.my_photos(current_user()["id"]) if service else []
-    return render_template("photos.html", photos=photos)
+    if service is None:
+        return render_template("photos.html", photos=[], page=1, pages=1, total=0)
+    data = service.photos_page(current_user()["id"], _page_arg() or 1)
+    return render_template("photos.html", photos=data["photos"], page=data["page"], pages=data["pages"],
+                           total=data["total"])
 
 
 @bp.route("/api/photos/<photo_id>/remove", methods=["POST"])
@@ -484,9 +520,10 @@ def remove_photo(photo_id):
 @bp.route("/api/chat/<chat_id>/photos/<photo_id>")
 @login_required
 def saved_photo(chat_id, photo_id):
-    """A photo the customer saved with this chat (their own only)."""
+    """A photo the customer saved with this chat (their own only); ?size=thumb: a small version for lists."""
     service = _service()
-    jpeg = service.photo(current_user()["id"], chat_id, photo_id) if service else None
+    thumb = request.args.get("size") == "thumb"
+    jpeg = service.photo(current_user()["id"], chat_id, photo_id, thumb) if service else None
     if jpeg is None:
         abort(404)
     return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "private, max-age=3600",
@@ -526,11 +563,23 @@ def _iso(row: dict, key: str) -> dict:
 @bp.route("/api/chats")
 @login_required
 def api_chats():
-    """The chat list, last active first."""
+    """The chat list, last active first. ?limit=N (1-50): one page, and "next" for ?before=<next> to get the
+    following page; without limit: all chats ("next" null), as app versions without paging expect."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    return jsonify(chats=[_iso(c, "updated_at") for c in service.chats(current_user()["id"])])
+    user_id = current_user()["id"]
+    limit = request.args.get("limit")
+    try:
+        if limit is None:
+            data = {"chats": service.chats(user_id), "next": None}
+        else:
+            data = service.chats_page(user_id, min(max(int(limit), 1), 50), request.args.get("before"))
+    except ValueError:
+        return jsonify(error="limit must be a number."), 400
+    except ChatStateError as error:
+        return jsonify(error=str(error)), 400
+    return jsonify(chats=[_iso(c, "updated_at") for c in data["chats"]], next=data["next"])
 
 
 @bp.route("/api/chats/new", methods=["POST"])
@@ -554,7 +603,7 @@ def api_chat(chat_id):
     user_id = current_user()["id"]
     if not service.owns(user_id, chat_id):
         abort(404)
-    title = next((c["title"] for c in service.chats(user_id) if c["id"] == chat_id), None)
+    title = service.chat_title(user_id, chat_id)
     return jsonify(_for_client(service.view(chat_id) | {"id": chat_id, "title": title,
                                                         "photos": service.photos_available(user_id),
                                                         "store_photos": service.stores_photos(user_id)}))
@@ -563,24 +612,32 @@ def api_chat(chat_id):
 @bp.route("/api/found")
 @login_required
 def api_found():
+    """Found: ?page=N (from 1), 20 items a page, entries with only that page's items; without page: all."""
     service = _service()
-    entries = service.found(current_user()["id"]) if service else []
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    page = service.found_page(current_user()["id"], _page_arg())
     dumped = []
-    for entry in entries:
+    for entry in page["entries"]:
         data = entry.model_dump(mode="json", exclude={"user_id"})
         for item, saved in zip(data["items"], entry.items):  # each picture's source, named as on the page
             for picture, model in zip(item["pictures"], saved.pictures):
                 picture["source_name"] = model.source_name
         dumped.append(data)
-    return jsonify(entries=dumped)
+    return jsonify(entries=dumped, page=page["page"], pages=page["pages"], per_page=page["per_page"],
+                   total=page["total"])
 
 
 @bp.route("/api/photos")
 @login_required
 def api_photos():
+    """My photos: ?page=N (from 1), 20 a page, each with url and thumb_url (small version); without page: all."""
     service = _service()
-    photos = service.my_photos(current_user()["id"]) if service else []
-    return jsonify(photos=[_iso(p, "created_at") for p in photos])
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    data = service.photos_page(current_user()["id"], _page_arg())
+    return jsonify(photos=[_iso(p, "created_at") for p in data["photos"]], page=data["page"], pages=data["pages"],
+                   per_page=data["per_page"], total=data["total"])
 
 
 @bp.route("/api/settings")

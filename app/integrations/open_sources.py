@@ -4,7 +4,7 @@
 - Smithsonian Open Access (`SMITHSONIAN_API_KEY`): CC0 pictures and CC0 museum metadata (the National Numismatic
   Collection first, then the whole Smithsonian if it has nothing).
 
-(Europeana was a second source until 20 Dec 2026; records saved from it still load: app/agent/schemas.py.)
+(Europeana was a second source in earlier versions; records saved from it still load: app/agent/schemas.py.)
 A source exists only when its credentials are set (`configured_sources`). What is sent: the same short queries as
 for Commons, made from OUR OWN data only (app/agent/pictures.py `queries`): no Numista data leaves the app. What
 comes back may be saved with a result (pictures with author and licence; museum facts with their link): it is never
@@ -13,9 +13,9 @@ Numista's data.
 Every source: one short timeout, answers cached in memory for a day, and any error (network, 401, 429, an unexpected
 answer) gives no finds, never a failed search. Errors are logged by type only: a request URL may carry a key.
 
-The parser follows the API's record structure (Smithsonian Open Access v1.0); it reads every field defensively (a missing or differently shaped field is skipped),
-and only the fields named below are kept. `status(query)` says what the last search of a query returned (raw hits,
-usable records, the error's kind) for the developer log.
+The parser follows the API's record structure (Smithsonian Open Access v1.0); it reads every field defensively (a
+missing or differently shaped field is skipped), and only the fields named below are kept. `status(query)` says
+what the last search of a query returned (raw hits, usable records, the error's kind) for the developer log.
 """
 
 from __future__ import annotations

@@ -15,7 +15,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import datetime
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -38,8 +38,8 @@ from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.tools.graph import make_graph_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer
-from app.services import (app_tokens, budget, models, offers, photos as photo_store, search_flow, timezones,
-                          usage)
+from app.services import (app_tokens, budget, failures, models, offers, photos as photo_store, search_flow,
+                          timezones, usage)
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
@@ -58,6 +58,37 @@ METHODS = ("description", "photo")
 WANTS = {"history": "its history", "buy": "where to buy it"}
 log = logging.getLogger(__name__)
 PERIODS = {"modern": "Modern", "historical": "Historical", "old": "Historical", "unknown": "Unknown"}
+
+
+PAGE_SIZE = 20  # Found items and saved photos per page
+
+
+def paging(total: int, page: int | None, per_page: int) -> tuple[int, int, int, int | None]:
+    """(page, pages, offset, limit) of a list of `total` entries: a page beyond the last is the last one (after a
+    deletion emptied it); page None: everything as one page (app versions without pagination)."""
+    pages = max(1, -(-total // per_page))
+    if page is None:
+        return 1, 1, 0, None
+    page = min(max(1, page), pages)
+    return page, pages, (page - 1) * per_page, per_page
+
+
+def chat_cursor(chat: dict) -> str:
+    """Where the next page of the chat list starts: the last shown chat's activity time and id."""
+    return f"{chat['updated_at'].isoformat()}|{chat['id']}"
+
+
+def parse_cursor(text: str | None) -> tuple | None:
+    if not text:
+        return None
+    at, sep, chat_id = text.rpartition("|")
+    try:
+        when = datetime.fromisoformat(at) if sep and chat_id else None
+    except ValueError:
+        when = None
+    if when is None or when.tzinfo is None:
+        raise ChatStateError("This list position is not valid. Please reload the page.")
+    return when, chat_id
 
 
 def display_title(title: str | None, kind: str | None) -> str:
@@ -122,11 +153,25 @@ class ChatService:
     def owns(self, user_id: str, chat_id: str) -> bool:
         return self._chats.owner(chat_id) == user_id
 
-    def chats(self, user_id: str) -> list[dict]:
-        """The chat list: the customer's chats, last active first, with how many of their items are in Found."""
-        found = {entry.chat_id: len(entry.items) for entry in self._store.list_for_user(user_id)}
+    def chats(self, user_id: str, limit: int | None = None, before: str | None = None) -> list[dict]:
+        """The chat list: the customer's chats, last active first, with how many of their items are in Found.
+        limit / before: one page of it (chats_page). Local data only: no catalog, model or web request."""
+        found = self._store.found_counts(user_id)
         return [{"id": c["id"], "title": display_title(c["title"], c["item_kind"]), "updated_at": c["updated_at"],
-                 "found_count": found.get(c["id"], 0)} for c in self._chats.chats_of(user_id)]
+                 "found_count": found.get(c["id"], 0)}
+                for c in self._chats.chats_of(user_id, limit, parse_cursor(before))]
+
+    def chats_page(self, user_id: str, limit: int, before: str | None = None) -> dict:
+        """The next `limit` chats after the cursor `before` (from the previous page's "next"): {"chats", "next"};
+        "next" is None after the last chat."""
+        chats = self.chats(user_id, limit + 1, before)  # one more: is there a next page?
+        page = chats[:limit]
+        more = len(chats) > limit and page
+        return {"chats": page, "next": chat_cursor(page[-1]) if more else None}
+
+    def chat_title(self, user_id: str, chat_id: str) -> str | None:
+        chat = self._chats.titles(user_id).get(chat_id)
+        return display_title(chat["title"], chat["item_kind"]) if chat and not chat["deleted"] else None
 
     def latest_chat(self, user_id: str) -> str | None:
         chats = self._chats.chats_of(user_id)
@@ -189,11 +234,12 @@ class ChatService:
     def view(self, chat_id: str) -> dict:
         """What the chat page shows: the messages, and the phase (buttons in choose_kind / choose_method)."""
         state = self._state(chat_id)
-        messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
+        messages = [self._as_dict(chat_id, m, state) for m in state.get("messages", [])
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
                 "found_count": self.found_count(chat_id), "mine": _mine(state), "not_mine": _not_mine(state),
-                "held": bool(state.get("held_hits")), "wants": state.get("wants") or {}, "goals": _goals(state),
+                "held": bool(state.get("held_hits")), "held_label": held_label(state),
+                "wants": state.get("wants") or {}, "goals": _goals(state),
                 "photo_offered": bool(state.get("photo_offered"))}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str, wants: object = None) -> dict:
@@ -292,7 +338,9 @@ class ChatService:
                     return self.image_analyzer.read(photo, kind, config)
                 except Exception as error:  # a failed call is an unread photo, never a failed chat; type only
                     log.warning("photo reading failed: %s", type(error).__name__)
-                    return vision.PhotoReading(problem="it could not be analysed just now")
+                    failures.record(chat_id, "photo_read", error)  # the developer log's failures (type only)
+                    return vision.PhotoReading(problem="it could not be analysed just now",
+                                               failure=vision.failure_code(error))
             with ThreadPoolExecutor(max_workers=len(prepared)) as pool:  # each call in a copy of this run's context
                 contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
                 readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
@@ -379,24 +427,34 @@ class ChatService:
         self.preferences.set(user_id, timezones.PREFERENCE, zone)
         return {"timezone": zone}
 
-    def photo(self, user_id: str, chat_id: str, photo_id: str) -> bytes | None:
-        """A saved photo, for its owner only, in the chat where it was sent."""
-        return self.photos.get(user_id, chat_id, photo_id) if self.owns(user_id, chat_id) else None
+    def photo(self, user_id: str, chat_id: str, photo_id: str, thumb: bool = False) -> bytes | None:
+        """A saved photo, for its owner only, in the chat where it was sent; thumb: its small version."""
+        jpeg = self.photos.get(user_id, chat_id, photo_id) if self.owns(user_id, chat_id) else None
+        return photo_store.thumbnail(jpeg) if jpeg and thumb else jpeg
 
     def has_photos(self, user_id: str | None) -> bool:
         """At least one saved photo: the "My photos" page is in the menu."""
         return bool(user_id) and bool(self.photos.of_user(user_id))
 
-    def my_photos(self, user_id: str) -> list[dict]:
-        """The "My photos" page: each saved photo with its link and the chat it was sent in, newest first."""
+    def my_photos(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[dict]:
+        """The "My photos" page: each saved photo with its link, a small version's link (thumb_url) and the chat
+        it was sent in, newest first; offset/limit: one page."""
         chats = self._chats.titles(user_id)
         found = []
-        for photo in self.photos.of_user(user_id):
+        for photo in self.photos.of_user(user_id, offset, limit):
             chat = chats.get(photo["chat_id"]) or {}
+            url = f"/api/chat/{photo['chat_id']}/photos/{photo['id']}"
             found.append({"id": photo["id"], "chat_id": photo["chat_id"], "created_at": photo["created_at"],
-                          "url": f"/api/chat/{photo['chat_id']}/photos/{photo['id']}",
+                          "url": url, "thumb_url": f"{url}?size=thumb",
                           "chat_title": display_title(chat.get("title"), chat.get("item_kind"))})
         return found
+
+    def photos_page(self, user_id: str, page: int | None, per_page: int = PAGE_SIZE) -> dict:
+        """One page of "My photos" (page from 1; beyond the last: the last). Without page: all of them."""
+        total = self.photos.count_of_user(user_id)
+        page, pages, offset, limit = paging(total, page, per_page)
+        photos = self.my_photos(user_id, offset, limit)
+        return {"photos": photos, "page": page, "pages": pages, "per_page": per_page, "total": total}
 
     def remove_photo(self, user_id: str, photo_id: object) -> dict:
         """Removes one saved photo (its owner only); the chat keeps what was read from it."""
@@ -511,11 +569,13 @@ class ChatService:
                          "There is no search to continue right now.")
 
     def show_held(self, user_id: str, chat_id: str) -> dict:
-        """"Show the results now" while the review step's question is open: the kept results are ranked and shown
+        """The skip button ("Continue without another photo" / "Skip this question and show results") while the
+        review step's question is open: the kept results are ranked and shown
         without a new catalog request. Program logic: the button needs no model call."""
-        if not self._state(chat_id).get("held_hits"):
+        state = self._state(chat_id)
+        if not state.get("held_hits"):
             raise ChatStateError("There are no results waiting to be shown.")
-        return self._run(user_id, chat_id, {"messages": [HumanMessage("Show the results now")], "show_held": True},
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(held_label(state))], "show_held": True},
                          lambda phase: True, "There are no results waiting to be shown.")
 
     def verify(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
@@ -615,14 +675,24 @@ class ChatService:
         results = [r.model_dump(mode="json") for r in self._store.of_chat(chat_id)]
         return devlog.build_log(self._graph, chat_id, results, self.settings, self.usage.total(chat_id))
 
-    def found(self, user_id: str) -> list[FoundEntry]:
-        entries = self._store.list_for_user(user_id)
+    def found(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[FoundEntry]:
+        """The Found list (offset/limit count items: one page). Our stored data only: nothing is looked up."""
+        entries = self._store.list_for_user(user_id, offset, limit)
         chats = self._chats.titles(user_id)
+        counts = self._store.found_counts(user_id)
         for entry in entries:
             chat = chats.get(entry.chat_id) or {"title": None, "item_kind": entry.kind, "deleted": True}
             entry.title = display_title(chat["title"], chat["item_kind"] or entry.kind)
             entry.chat_deleted = chat["deleted"]
+            entry.total_items = counts.get(entry.chat_id, len(entry.items))
         return entries
+
+    def found_page(self, user_id: str, page: int | None, per_page: int = PAGE_SIZE) -> dict:
+        """One page of Found, `per_page` items (page from 1; beyond the last: the last). Without page: all."""
+        total = sum(self._store.found_counts(user_id).values())
+        page, pages, offset, limit = paging(total, page, per_page)
+        entries = self.found(user_id, offset, limit)
+        return {"entries": entries, "page": page, "pages": pages, "per_page": per_page, "total": total}
 
     def _run(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
              refusal: str, title: str | None = None, allowed_state: Callable[[dict], bool] | None = None,
@@ -684,9 +754,9 @@ class ChatService:
                      for m in result["messages"][before:] if isinstance(m, (HumanMessage, AIMessage))]
             self._chats.record(chat_id, result, saved, title)
         new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
-        return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
+        return {"messages": [self._as_dict(chat_id, m, result) for m in new], "phase": result.get("phase"),
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
-                "not_mine": _not_mine(result), "held": bool(result.get("held_hits")),
+                "not_mine": _not_mine(result), "held": bool(result.get("held_hits")), "held_label": held_label(result),
                 "wants": result.get("wants") or {}, "goals": _goals(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
@@ -700,7 +770,7 @@ class ChatService:
         chat = self._chats.titles(user_id).get(chat_id) or {}
         return chat.get("title"), chat.get("item_kind")
 
-    def _as_dict(self, chat_id: str, message: BaseMessage) -> dict:
+    def _as_dict(self, chat_id: str, message: BaseMessage, state: dict | None = None) -> dict:
         if isinstance(message, HumanMessage):
             sent = {"role": "user", "text": str(message.content)}
             if ids := message.additional_kwargs.get("photos"):  # saved photos: their links (owner only)
@@ -714,6 +784,10 @@ class ChatService:
             reply["card"] = card
         if history := message.additional_kwargs.get(render.HISTORY_KEY):
             reply["history"] = history  # a history message: shown apart from the catalog details
+        if (asked := message.additional_kwargs.get(render.OFFERS_KEY)) and state is not None:
+            # Offers the customer asked for: the chat's kept search, shown here (never a provider request).
+            if shown_offers := goal_agent.offers_view(state, asked):
+                reply["offers"] = shown_offers
         return reply
 
     def _state(self, chat_id: str) -> dict:
@@ -747,7 +821,9 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     quota: Quota = InMemoryQuota(policy, secret=counter_secret)
     daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
     model_allowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
-    shop_allowance = InMemoryModelAllowance(offers.DAILY_LIMIT, secret=counter_secret, provider=SHOP_PROVIDER,
+    # Shop searches per customer and UTC day (OFFERS_USER_DAILY_LIMIT; unset or empty: offers.DAILY_LIMIT).
+    daily_shop_searches = int(settings.get("OFFERS_USER_DAILY_LIMIT") or offers.DAILY_LIMIT)
+    shop_allowance = InMemoryModelAllowance(daily_shop_searches, secret=counter_secret, provider=SHOP_PROVIDER,
                                             message=SHOP_LIMIT_MESSAGE)
     tokens = app_tokens.InMemoryAppTokens()
     tools = make_graph_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
@@ -766,7 +842,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy, secret=counter_secret)
         model_allowance = PostgresModelAllowance(pool, daily_model_calls, secret=counter_secret)
-        shop_allowance = PostgresModelAllowance(pool, offers.DAILY_LIMIT, secret=counter_secret,
+        shop_allowance = PostgresModelAllowance(pool, daily_shop_searches, secret=counter_secret,
                                                 provider=SHOP_PROVIDER, message=SHOP_LIMIT_MESSAGE)
         tokens = app_tokens.PostgresAppTokens(pool)
         settings_store = PostgresToolSettings(pool)
@@ -819,6 +895,18 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     deps.country_of = service.country_of
     service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices
     return service
+
+
+HELD_PHOTO = "Continue without another photo"
+HELD_OTHER = "Skip this question and show results"
+
+
+def held_label(state: dict) -> str | None:
+    """The button that shows the kept results while the assistant's question is open (no new catalog request):
+    worded for what was asked (another photo, or another question)."""
+    if not state.get("held_hits"):
+        return None
+    return HELD_PHOTO if state.get("phase") == "await_photos" else HELD_OTHER
 
 
 def _goals(state: dict) -> dict:
