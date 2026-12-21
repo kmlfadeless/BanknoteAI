@@ -60,6 +60,7 @@ class Plan:
     number: str | None = None
     members: list[int] = field(default_factory=list)  # hypothesis indexes it covers
     value: str | None = None  # the face value its hypotheses share ("10"): the country's page is narrowed to it
+    fallback: bool = False  # the photo reader's own country (`Identification.country_read`): "One more search" only
 
     def key(self) -> tuple:
         return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
@@ -110,6 +111,20 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
                           year_from=year_from, year_to=year_to, members=indexes,
                           value=_named_value(criteria, [candidates[i] for i in indexes])))
 
+    # 2b. The photo reader's own country, where the item showed a more specific issuer: the next page, never the
+    # turn's automatic one (`stronger_page`). Only that country, not every related one.
+    for index, codes in open_candidates:
+        candidate = candidates[index]
+        if not candidate.country_read:
+            continue
+        read = [c for c in resolve(candidate.country_read, candidate.year_from, candidate.year_to)
+                if c not in criteria.excluded_countries and c not in codes]
+        if read:
+            year_from, year_to = _years(criteria, [candidate])
+            plans.append(Plan(BY_COUNTRY, "hypothesis", codes=read, country=candidate.country_read,
+                              year_from=year_from, year_to=year_to, members=[index],
+                              value=_named_value(criteria, [candidate]), fallback=True))
+
     # 3. Our model's numbers: hypotheses, one request each, only as explicit further options.
     for index, codes in open_candidates:
         candidate = candidates[index]
@@ -131,7 +146,11 @@ def stronger_page(plan: Plan, plans: list[Plan], observed_countries: set[str]) -
     """For a catalogue number our model inferred (not the customer's): the index of a plan that should be the turn's
     request instead, a page of a country the customer named (or their photo showed), narrowed to the face value they
     named, covering every hypothesis the number covers. None: the number may be looked up (the customer's own, or no
-    such page). A number the model named for no hypothesis covers none: any such page is stronger."""
+    such page). A number the model named for no hypothesis covers none: any such page is stronger.
+    A fallback page (the photo reader's country) gives way to the page of the issuer the item showed."""
+    if plan.fallback:
+        return next((index for index, other in enumerate(plans) if other.method == BY_COUNTRY and not other.fallback
+                     and set(plan.members) <= set(other.members)), None)
     if plan.method != BY_NUMBER or plan.source == "customer":
         return None
     return next((index for index, other in enumerate(plans)
