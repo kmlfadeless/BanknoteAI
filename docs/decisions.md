@@ -11,6 +11,8 @@ More searches happen only by an explicit choice (**One more search**). Besides t
 two metadata lists (issuers, object types; cached) and preload the details of one confidently matched item. Details
 and figures otherwise run on their own buttons (one request each) and are reused.
 *Why:* the Numista quota is small (2000 a month). A double click or a retry must not spend it.
+*Amended by D29:* after an unclear result the review step may run one more automatic search (at most two per
+message).
 
 **D3. Evidence, not the model's order, ranks results.**
 `app/domain/ranking.py` scores evidence codes: value, years, place, catalog number, description, theme. Results get
@@ -153,6 +155,8 @@ account (each confirmed). The tool switches and local-only mode were removed; sw
 and deleted with the account. Temperature, output tokens and reasoning effort stay fixed in code.
 *Why:* customers are not expected to know what a tool or a temperature is; the developer settings stay in
 configuration.
+*Later:* the page also has the timezone of the times shown and the profile country where shop offers are searched
+(D28).
 
 **D26. Fewer settings, safe defaults.**
 Settings with one sensible value became code: every role uses the default model, reasoning is "low", the
@@ -175,3 +179,45 @@ be sent. The N# and links stay where they are needed: catalog lookups, the datab
 and the web and Android API.
 *Why:* the local ranking could not tell apart notes of one value (10 hryven of 1918 and of 2004) and never used the
 customer's photo; the N# tells a model nothing it needs.
+*Extended by D28:* a record's own Pick / KM number may also be part of the shop search words the server builds
+(sent to the web search provider, not as model input). The review step (D29) gets our own identification's
+numbers, not the record's.
+
+**D28. Shop offers: two providers, the agent chooses, the server builds the query.**
+The goals agent (and the QA agent, for a question) picks Tavily or OpenRouter's web search (Exa engine) per search,
+and a strategy among options the server offers (market language or English, currency spelling, year, catalogue
+reference). The server builds the words from permitted identification facts, checks every returned page by rules and
+one model call before showing it, and allows at most 3 provider requests per run. There is no hidden fallback from one
+provider to the other: the agent reads the outcome (for example `provider_quota_exhausted`) and decides. The
+customer's profile country (Settings, Germany by default) sets the market.
+*Why:* the providers differ in coverage and cost; an automatic fallback would spend a second request the agent did
+not choose. A provider's HTTP 200 is not success: most pages returned are not single offers of the right item.
+
+**D29. A review step after an unclear search.**
+After the message's automatic search, when the outcome is empty, unconfirmed, AI-only, weak or ambiguous, one model
+call chooses: one more search with an untried plan (the turn gets exactly one extra catalogue search), one question
+that would tell the results apart, or show the results. Never after **One more search**, a currency overview or a
+discovery search. See [agents.md](agents.md).
+*Why:* the useful next step depends on why the result is unclear (another issuer, the other side, nothing to
+add); the model chooses among bounded options and the turn budget caps the cost.
+
+**D30. The daily shop limit per customer is configurable: `OFFERS_USER_DAILY_LIMIT`, default 100.**
+Tavily and OpenRouter web search requests together, per customer and UTC day, reserved atomically before each
+request, in the same pseudonymous counter table as the other daily limits. It replaces a limit fixed in code (20).
+Unset or empty means 100; production does not set it.
+*Why:* the right value is an operating decision, not code; the per-run limit (3) and the provider quotas still
+bound the cost.
+
+**D31. Lists are paged on the server.**
+The chat list comes 10 at a time (`GET /api/chats?limit=10&before=<cursor>`, the cursor being the last chat's activity
+time and id), Found and My photos 20 per page (`?page=N`); My photos lists use 320 px thumbnails made on request
+(`?size=thumb`, never stored). Without `limit` or `page` the API returns everything, as older Android app versions
+expect. Paging reads the database only: it never triggers Numista, OpenRouter, Tavily or Commons requests.
+*Why:* the lists grow without bound; a cursor keeps the chat list stable while active chats move to the top, and
+older clients keep working ([mobile-app.md](mobile-app.md)).
+
+**D32. One Send button for photos.**
+In the photo step the composer's Send button sends the photos ("Send photo" / "Send 2 photos"); the separate Search
+button was removed. The upload panel offers three ways (choose files, drag and drop, paste with Ctrl+V / ⌘+V); a
+touch device shows only what works there.
+*Why:* one way to send in every step; the label says what will be sent.
