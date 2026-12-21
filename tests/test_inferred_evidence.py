@@ -126,20 +126,22 @@ def test_a_guessed_number_is_never_stated_as_a_linked_records_number():
 
 
 # --- 3. Inconclusive photo comparisons -------------------------------------------------------------------------------
-def test_few_points_on_a_small_reference_are_no_evidence_but_a_match_still_counts():
-    thumbnail, full = 180, 800
-    assert picture_check.judge([22, 9], [thumbnail, thumbnail])["verdict"] == "inconclusive"
-    assert picture_check.judge([11, 6], [thumbnail, thumbnail])["verdict"] == "inconclusive"  # not "another design"
-    assert picture_check.judge([11, 6], [full, thumbnail])["verdict"] == "inconclusive"  # one side may be the photo's
+def test_verdicts_need_enough_points_on_a_large_enough_reference():
+    tiny, thumbnail, full = 120, 180, 800  # 180: the catalog's search thumbnails, the smallest size measured
+    assert picture_check.judge([22, 9], [thumbnail, thumbnail])["verdict"] == "inconclusive"  # 15-59: no evidence
+    assert picture_check.judge([59], [full])["verdict"] == "inconclusive"  # what a note of the same series can reach
+    assert picture_check.judge([11, 6], [thumbnail, thumbnail])["verdict"] == "different_design"
     assert picture_check.judge([11, 6], [full, full])["verdict"] == "different_design"
-    assert picture_check.judge([30], [full])["verdict"] == "same_design"
-    assert picture_check.judge([30, 5], [full, thumbnail])["verdict"] == "same_design"
-    assert picture_check.judge([60], [thumbnail])["verdict"] == "inconclusive"  # chance agreements on few keypoints
+    assert picture_check.judge([11, 6], [tiny, tiny])["verdict"] == "inconclusive"  # smaller than ever measured
+    assert picture_check.judge([11, 6], [full, tiny])["verdict"] == "inconclusive"  # one side may be the photo's
+    assert picture_check.judge([60], [thumbnail])["verdict"] == "same_design"
+    assert picture_check.judge([60, 5], [full, tiny])["verdict"] == "same_design"
+    assert picture_check.judge([300], [tiny])["verdict"] == "inconclusive"  # chance agreements on a tiny picture
 
 
 def test_inconclusive_scores_neither_reach_the_model_nor_justify_reasons_or_reordering():
-    # The incident's numbers: 22, 17 and 11 matched points on thumbnails, the right design in the middle.
-    points = {"1a": 22, "2a": 17, "3a": 11}
+    # Points in the inconclusive band (15-59) on thumbnails, the right design in the middle (as in the incident).
+    points = {"1a": 22, "2a": 17, "3a": 16}
     items = {n: note(n, "10 Hryven", years) for n, years in ((1, "1994-2000"), (2, "2006-2015"), (3, "2004-2005"))}
     refs = [ResultRef(id=i.id, number=n, kind="banknote", numista_id=f"N#{n}") for n, i in items.items()]
     ranked = RankJob(kind="banknote", chat_id="c", refs=refs, items=items, criteria=CRITERIA, candidates=[GUESS],
@@ -191,18 +193,83 @@ class PictureHost:
         return Response()
 
 
-def test_the_comparison_reports_only_numbers_and_needs_a_large_reference_to_call_a_design_different():
+def test_the_comparison_reports_only_numbers_and_needs_a_large_enough_reference_for_a_verdict():
     photo = picture_check.photo_designs([base64.b64encode(note_picture(1, tilt=1.0)).decode()])
     other = note_picture(2)
-    host = PictureHost({"small-front": jpeg(other, 180), "small-back": jpeg(other, 180),
-                        "large-front": jpeg(other, 800), "large-back": jpeg(other, 800)})
+    host = PictureHost({"tiny-front": jpeg(other, 120), "tiny-back": jpeg(other, 120),
+                        "small-front": jpeg(other, 180), "small-back": jpeg(other, 180),
+                        "large-front": jpeg(other, 480), "large-back": jpeg(other, 480),
+                        "mine": jpeg(note_picture(1), 180)})
     check = picture_check.PictureCheck(session=host)
+    assert check.photo_similarity(photo, ["tiny-front", "tiny-back"])["verdict"] == "inconclusive"
     small = check.photo_similarity(photo, ["small-front", "small-back"])
-    assert small["verdict"] == "inconclusive"  # another design; on a thumbnail its chance points may even be many
+    assert small["verdict"] != "same_design"  # another design: on a thumbnail, "different" or no evidence
     assert check.photo_similarity(photo, ["large-front", "large-back"])["verdict"] == "different_design"
-    host.pictures["mine"] = jpeg(note_picture(1), 800)
-    assert check.photo_similarity(photo, ["mine", "small-back"])["verdict"] == "same_design"
-    [(width, height, keypoints, inliers), _] = small["references"]
+    assert check.photo_similarity(photo, ["mine", "tiny-back"])["verdict"] == "same_design"
+    [(width, height, keypoints, inliers), _] = small["references"]  # measured before the picture is enlarged
     assert max(width, height) == 180 and keypoints > 0 and inliers <= small["points"]
     assert small["photo_keypoints"][0] > 0
     assert set(small) == {"verdict", "points", "same_design", "score", "references", "photo_keypoints"}
+
+
+# --- Thumbnail scale and notes of the same series ---------------------------------------------------------------------
+def series_note(series: int, motif: int) -> bytes:
+    """A synthetic note: its series' emblem and text block (the same corner on every note of the series) and its own
+    design on the rest."""
+    import numpy as np
+    from PIL import ImageDraw
+
+    common, own = np.random.default_rng(series), np.random.default_rng(1000 + motif)
+    width, height, corner = 480, 240, 72
+    image = Image.new("RGB", (width, height), tuple(int(c) for c in own.integers(170, 240, 3)))
+    draw = ImageDraw.Draw(image)
+    for _ in range(24):
+        x, y, s = int(common.integers(4, corner)), int(common.integers(4, height // 2)), int(common.integers(4, 14))
+        draw.rectangle((x, y, x + s, y + s // 2), outline=(60, 40, 40), width=2)
+    for _ in range(140):
+        x, y, s = int(own.integers(corner + 5, width - 10)), int(own.integers(5, height - 10)), int(own.integers(4, 30))
+        colour = tuple(int(c) for c in own.integers(0, 160, 3))
+        if own.random() < 0.5:
+            draw.rectangle((x, y, x + s, y + s // 2), outline=colour, width=2)
+        else:
+            draw.line((x, y, x + s, y + int(own.integers(-20, 20))), fill=colour, width=2)
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+def photographed(picture: bytes) -> str:
+    """The note on a wooden table, at an angle, as a phone JPEG (base64, as the chat keeps photos)."""
+    import cv2
+    import numpy as np
+
+    noise = np.random.default_rng(7).normal(0, 8, (900, 1200, 3))
+    canvas = np.clip(np.full((900, 1200, 3), (110, 72, 40), float) + noise, 0, 255).astype(np.uint8)
+    note = np.array(Image.open(io.BytesIO(picture)).convert("RGB").resize((960, 480)))
+    corners = np.float32([[190, 210], [1070, 220], [1090, 700], [110, 660]])
+    warped = cv2.warpPerspective(note, cv2.getPerspectiveTransform(
+        np.float32([[0, 0], [960, 0], [960, 480], [0, 480]]), corners), (1200, 900))
+    shown = warped.sum(axis=2) > 0
+    canvas[shown] = warped[shown]
+    out = io.BytesIO()
+    Image.fromarray(canvas).save(out, "JPEG", quality=80)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+@pytest.mark.parametrize("series", [1, 2, 3, 4])
+def test_a_catalog_thumbnail_is_enlarged_and_a_note_of_the_same_series_is_not_the_same_design(series):
+    mine, sibling = series_note(series, 10 * series + 1), series_note(series, 10 * series + 2)
+    [photo] = picture_check.photo_designs([photographed(mine)])
+    thumbnail = jpeg(mine, 180)
+    # The scale problem: compared at its own 180 px, the right thumbnail gets too few points for a verdict.
+    assert picture_check.matched_points(photo, picture_check.design(thumbnail)) < picture_check.SAME_DESIGN
+    host = PictureHost({"mine": thumbnail, "sibling": jpeg(sibling, 180)})
+    check = picture_check.PictureCheck(session=host)
+    assert check.photo_similarity([photo], ["mine"])["verdict"] == "same_design"
+    sibling_check = check.photo_similarity([photo], ["sibling"])
+    assert sibling_check["verdict"] != "same_design" and sibling_check["points"] < picture_check.SAME_DESIGN
+
+
+def test_the_commons_file_check_keeps_its_own_threshold():
+    # Not part of the photo measurements: Commons pictures vs the catalog's stay as they were.
+    assert picture_check.COMMONS_SAME_DESIGN == 25 and picture_check.SAME_DESIGN == 60

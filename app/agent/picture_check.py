@@ -85,21 +85,25 @@ def alike(ours: list[Signature], theirs: list[Signature]) -> bool:
                for a in ours for b in theirs for bits, colour in [distance(a, b)] for max_bits, max_colour in TIERS)
 
 
-# --- Same printed design: feature matching (OpenCV ORB), for the customer's photo -----------------------------------
-# Keypoints of both pictures (greyscale, at most MATCH_SIDE px), matched (ratio test) and checked for one consistent
-# perspective (RANSAC homography): the points that agree. Robust to a photo at an angle, on a table, in other light.
-# Calibrated on Commons pictures of the 10 hryvnia issues (20 Dec 2026), simulated photos (tilted, on wood, JPEG 70):
-# the same design 130-650 points (also another scan of it: a 2006 photo vs the 2015 scan 300), another design 0-6.
+# --- Same printed design: feature matching (OpenCV ORB) -----------------------------------------------------------
+# Keypoints of both pictures (greyscale), matched (ratio test) and checked for one consistent perspective (RANSAC
+# homography): the points that agree. Robust to a photo at an angle, on a table, in other light.
+# The customer's photo is scaled down to at most MATCH_SIDE; a catalog picture (the reference) is scaled to exactly
+# MATCH_SIDE on its longer side, small ones enlarged: a 180 px catalog thumbnail compared at its own size has too few
+# keypoints, and its points are noise (docs/tools.md, "Photo comparison": the measurements behind these numbers).
 MATCH_SIDE = 800
-SAME_DESIGN = 25  # points from which two pictures show the same design
-OTHER_DESIGN = 15  # below: another design (chance agreements of many keypoints stay under it)
+# Customer photo vs a catalog picture enlarged to MATCH_SIDE (21 Dec 2026; 38 simulated photos and 1 real one, 100
+# same-design and 1,344 other pairs): the same design scored 74 or more; other designs up to 56, all of those notes
+# of the same series (shared frames and patterns), which 25 points let through.
+SAME_DESIGN = 60  # points from which the photo shows the catalog picture's design (not its exact issue or year)
+OTHER_DESIGN = 15  # below: another design
 FULL_SCORE = 120  # points that count as a score of 1
-# A reference picture smaller than this (its longer side, in pixels) has too few keypoints for either verdict: few
-# matched points on it are no evidence of another design, and many can be chance (synthetic designs, 21 Dec 2026: at
-# 180 px, about 100 keypoints, other designs reached 40-70 points; from 240 px they stayed under 18, the same design
-# 136 or more). Not calibrated on real pictures: the calibration above used references downscaled to MATCH_SIDE;
-# catalog search summaries only offer thumbnails. Conservative until it is.
-MIN_REFERENCE_SIDE = MATCH_SIDE // 2
+# The smallest catalog picture (longer side, before it is enlarged) for either verdict: the catalog's search
+# thumbnails, 179-180 px, are the smallest size measured. Anything smaller stays inconclusive.
+MIN_REFERENCE_SIDE = 179
+# Commons file check (`PictureCheck`): a Commons picture vs the catalog's, both at their own size (at most
+# MATCH_SIDE), with the earlier threshold. That pairing was not part of the measurements above, so it is unchanged.
+COMMONS_SAME_DESIGN = 25
 # The verdicts of a comparison (what the ranking may use): the same design, another design, no evidence either way,
 # or nothing to compare.
 SAME, DIFFERENT, INCONCLUSIVE, NOT_COMPARED = "same_design", "different_design", "inconclusive", "not_compared"
@@ -112,8 +116,10 @@ class Design:
     size: tuple[int, int] = (0, 0)  # the picture's width and height before it was scaled down (diagnostics)
 
 
-def design(data: bytes) -> Design | None:
-    """The picture's keypoints; None if it cannot be read (or OpenCV is not installed)."""
+def design(data: bytes, reference: bool = False) -> Design | None:
+    """The picture's keypoints; None if it cannot be read (or OpenCV is not installed). A customer's photo (and a
+    picture in the Commons file check) is scaled down to at most MATCH_SIDE; a catalog `reference` is scaled to
+    exactly MATCH_SIDE on its longer side, enlarged if smaller (bicubic) or reduced (pixel area)."""
     try:
         import cv2
         import numpy as np
@@ -122,8 +128,14 @@ def design(data: bytes) -> Design | None:
     try:
         image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L")
         size = image.size
-        image.thumbnail((MATCH_SIDE, MATCH_SIDE))
-        keypoints, descriptors = cv2.ORB_create(nfeatures=3000).detectAndCompute(np.array(image), None)
+        if reference:
+            scale = MATCH_SIDE / max(size)
+            pixels = cv2.resize(np.array(image), (max(1, round(size[0] * scale)), max(1, round(size[1] * scale))),
+                                interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+        else:
+            image.thumbnail((MATCH_SIDE, MATCH_SIDE))
+            pixels = np.array(image)
+        keypoints, descriptors = cv2.ORB_create(nfeatures=3000).detectAndCompute(pixels, None)
     except Exception as error:
         log.info("picture features: %s", type(error).__name__)
         return None
@@ -273,7 +285,7 @@ class PictureCheck:
         scan: the signatures miss about a third of those)."""
         if alike(ours[0], [s for sig, _ in theirs for s in sig]):
             return True
-        return ours[1] is not None and any(d is not None and matched_points(ours[1], d) >= SAME_DESIGN
+        return ours[1] is not None and any(d is not None and matched_points(ours[1], d) >= COMMONS_SAME_DESIGN
                                            for _, d in theirs)
 
     def photo_similarity(self, photos: list[Design], numista: list[str]) -> dict:
@@ -298,7 +310,7 @@ class PictureCheck:
 
     def _design(self, url: str) -> Design | None:
         data = self._download(url)
-        return design(data) if data else None
+        return design(data, reference=True) if data else None
 
     def _download(self, url: str) -> bytes | None:
         try:
