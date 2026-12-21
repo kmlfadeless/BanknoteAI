@@ -6,7 +6,7 @@
   {
    "picker": {
     "footer": "I could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
-    "intro": "I found one banknote that matches. Open **More details** to read more:",
+    "intro": "I found one banknote that fits what you described. Open **More details** to read more:",
     "items": [
      {
       "ai": false,
@@ -18,7 +18,7 @@
       "number": 1,
       "numista_id": "N#D2",
       "source": "Source: Numista · N#D2",
-      "status": "matches what you described · catalog confirms: face value, years, a described feature",
+      "status": "fits what you described · catalog confirms: face value, years, a described feature",
       "title": "20 Demo Dollars (Demo Republic)",
       "url": null,
       "years": "2003"
@@ -30,7 +30,7 @@
     "revision": 1
    },
    "role": "assistant",
-   "text": "I found one banknote that matches. Open **More details** to read more:\n1. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n\nI could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
+   "text": "I found one banknote that fits what you described. Open **More details** to read more:\n1. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n\nI could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
   }
  ],
  "mine": [],

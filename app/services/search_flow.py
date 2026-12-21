@@ -306,7 +306,8 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                                                      "skipped_equivalent": len(repeated)}}
     ordered = [plans[i] for i in left]
     job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, ordered, trace,
-                    SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys))
+                    SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys),
+                    observed_countries={*criteria.countries, *criteria.related_countries}, automatic=not more)
     decision = {"by": "deterministic", "outcome": "", "code": ""}
     fast = None if more else _fast_path(ordered, criteria, objective)
     if more:
@@ -343,7 +344,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                            "last_search": last_search | {"requests": 0}}
     if not job.searched:
         try:
-            job.run_option(0)
+            job.run_option(job.first_option())
         except ToolRefused:
             pass
         decision["outcome"] = decision.get("outcome") or "searched"
@@ -562,7 +563,8 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         if pictures_on else None,
         pictures_check=deps.pictures_check, photo_check=deps.photo_check,
         photo_identification=bool(photos) and len(state.get("identifications") or []) <= 1
-        and dialogue.objective_of(state).mode != SearchMode.THEMATIC_SEARCH)
+        and dialogue.objective_of(state).mode != SearchMode.THEMATIC_SEARCH,
+        identifying=dialogue.objective_of(state).mode != SearchMode.THEMATIC_SEARCH)
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
                           revision=state.get("result_revision", 0))
     run = ranking_agent.run(deps.search_model, deps.registry, context, job)
@@ -570,7 +572,7 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
     for number, found in job.found_pictures.items():
         by_number[number].pictures = found
     report = run.to_dict() | {"tool_calls": context.calls,
-                              "photo_scores": {n: s.get("score") for n, s in job.photo_scores.items()},
+                              "photo_checks": {n: _photo_check_log(s) for n, s in job.photo_scores.items()},
                               "pictures_found": {n: len(p) for n, p in job.found_pictures.items()}}
     if job.order is not None:
         for number, reasons in job.reasons.items():
@@ -581,6 +583,12 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         for number, ref in enumerate(refs, 1):
             ref.number = number
     return {"results": [r.model_dump() for r in refs], "ranking": report}
+
+
+def _photo_check_log(result: dict) -> dict:
+    """One photo comparison for the developer log: numbers and the verdict only (no picture, no catalog content)."""
+    keys = ("verdict", "points", "references", "photo_keypoints", "why")
+    return {k: result[k] for k in keys if result.get(k) is not None}
 
 
 # --- AI suggestions: our hypotheses as results ----------------------------------------------------------------------

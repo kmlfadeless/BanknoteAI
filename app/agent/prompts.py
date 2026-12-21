@@ -162,14 +162,16 @@ RANKING_AGENT = """You rank catalog search results for a customer who is identif
 what the customer said, what our photo reader saw on their photo, and the results (list number, name, years, \
 catalogue number). Use the tools, then call finish_ranking once:
 1. If a customer photo is available, call compare_with_photo for all results. "same_design" is strong evidence: \
-results of the photo's design come before results of another design; among those of the same design, more points \
-mean closer.
+results of the photo's design come before results of another design ("different_design"); among those of the same \
+design, more matched points mean closer. "inconclusive" and "not_compared" are no evidence either way: never order \
+by them.
 2. Call score_parameters for all results: a different currency or face value, or years outside the customer's, \
 speak strongly against a result; unknown is no evidence either way.
 3. For your top result (and the second if it is close), call search_free_pictures: give prefixes, the start of \
 file names as Commons names them ("10 hryvnia", "10-Hryvnia", "10UAH": value then currency in English, hyphenated, \
 or the ISO code; case matters after the first letter), and short searches (every word must appear in the file \
-name). The files are checked and shown on the card.
+name). The files are checked and shown on the card. A free picture found is for the card only: it is no evidence \
+that a result is the customer's item.
 4. Call finish_ranking with EVERY result, most likely first, each with the reason codes the tools showed (only \
 codes from reasons_you_may_give). Do not invent facts; do not write text to the customer.
 """
@@ -180,7 +182,8 @@ request; only one request is allowed per message).
 Use the free local tools first when they help you choose: resolve_country (unclear place), \
 search_issuer_knowledge or resolve_currency (an unclear bank, issuer or currency name, words printed on the \
 money), convert_calendar_year (a year in another calendar). Then call exactly one of search_catalog (pick an option) \
-or search_by_catalog_number (only for a number the customer gave or that you are sure of, with its country).
+or search_by_catalog_number (only for a number the customer gave or that you are sure of, with its country). \
+Catalogue numbers in our hypotheses are our model's guesses: an option marked "not_now" is refused this turn.
 Prefer the option that covers most hypotheses; prefer the customer's own words over our hypotheses. Never invent \
 countries or numbers. Respect the objective: in a thematic search a catalog page can only be checked against our \
 hypotheses (summaries carry no design descriptions); search_theme_knowledge tells you what the theme means and what \

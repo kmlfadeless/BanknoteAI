@@ -94,12 +94,22 @@ MATCH_SIDE = 800
 SAME_DESIGN = 25  # points from which two pictures show the same design
 OTHER_DESIGN = 15  # below: another design (chance agreements of many keypoints stay under it)
 FULL_SCORE = 120  # points that count as a score of 1
+# A reference picture smaller than this (its longer side, in pixels) has too few keypoints for either verdict: few
+# matched points on it are no evidence of another design, and many can be chance (synthetic designs, 21 Dec 2026: at
+# 180 px, about 100 keypoints, other designs reached 40-70 points; from 240 px they stayed under 18, the same design
+# 136 or more). Not calibrated on real pictures: the calibration above used references downscaled to MATCH_SIDE;
+# catalog search summaries only offer thumbnails. Conservative until it is.
+MIN_REFERENCE_SIDE = MATCH_SIDE // 2
+# The verdicts of a comparison (what the ranking may use): the same design, another design, no evidence either way,
+# or nothing to compare.
+SAME, DIFFERENT, INCONCLUSIVE, NOT_COMPARED = "same_design", "different_design", "inconclusive", "not_compared"
 
 
 @dataclass(frozen=True)
 class Design:
     keypoints: tuple
     descriptors: object  # numpy array
+    size: tuple[int, int] = (0, 0)  # the picture's width and height before it was scaled down (diagnostics)
 
 
 def design(data: bytes) -> Design | None:
@@ -111,6 +121,7 @@ def design(data: bytes) -> Design | None:
         return None
     try:
         image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L")
+        size = image.size
         image.thumbnail((MATCH_SIDE, MATCH_SIDE))
         keypoints, descriptors = cv2.ORB_create(nfeatures=3000).detectAndCompute(np.array(image), None)
     except Exception as error:
@@ -118,7 +129,7 @@ def design(data: bytes) -> Design | None:
         return None
     if descriptors is None or len(keypoints) < 8:
         return None
-    return Design(tuple(keypoints), descriptors)
+    return Design(tuple(keypoints), descriptors, size)
 
 
 def matched_points(a: Design, b: Design) -> int:
@@ -134,6 +145,24 @@ def matched_points(a: Design, b: Design) -> int:
     target = np.float32([b.keypoints[m.trainIdx].pt for m in good])
     _, mask = cv2.findHomography(source, target, cv2.RANSAC, 6.0)
     return int(mask.sum()) if mask is not None else 0
+
+
+def judge(inliers: list[int], reference_sides: list[int]) -> dict:
+    """The verdict from the matched points on each catalog picture and the pictures' longer sides (pixels), counting
+    only pictures large enough to show their design (MIN_REFERENCE_SIDE): the same design at SAME_DESIGN points or
+    more on one of them; another design under OTHER_DESIGN points when every picture compared is large enough (one of
+    them may be the side the photo shows); otherwise inconclusive, no evidence either way. The score
+    (points / FULL_SCORE) is kept for the developer log, never as evidence on its own."""
+    points = max(inliers, default=0)
+    usable = [n for n, side in zip(inliers, reference_sides) if side >= MIN_REFERENCE_SIDE]
+    if max(usable, default=0) >= SAME_DESIGN:
+        verdict = SAME
+    elif points < OTHER_DESIGN and usable and len(usable) == len(inliers):
+        verdict = DIFFERENT
+    else:
+        verdict = INCONCLUSIVE
+    return {"verdict": verdict, "points": points, "same_design": verdict == SAME,
+            "score": round(min(1.0, points / FULL_SCORE), 2)}
 
 
 def photo_designs(photos_b64: list[str]) -> list[Design]:
@@ -249,20 +278,23 @@ class PictureCheck:
 
     def photo_similarity(self, photos: list[Design], numista: list[str]) -> dict:
         """The customer's photos vs the item's catalog pictures (front, back; downloaded into memory only, never
-        kept): {"score": 0..1, "points": matched points, "same_design": bool} or {"score": None, "why": ...}.
-        Only these numbers leave this function (the ranking agent gets them, never the pictures)."""
+        kept): {"verdict", "points", "same_design", "score", "references", "photo_keypoints"} or {"verdict":
+        "not_compared", "why"}. Only these numbers leave this function (never the pictures); see `judge`.
+        "references": [width, height, keypoints, matched points] per catalog picture."""
         if not photos:
-            return {"score": None, "why": "no customer photo"}
+            return {"verdict": NOT_COMPARED, "score": None, "why": "no customer photo"}
         if self._clock() < self._refused_until:
-            return {"score": None, "why": "catalog pictures unavailable"}
+            return {"verdict": NOT_COMPARED, "score": None, "why": "catalog pictures unavailable"}
         if not numista:
-            return {"score": None, "why": "the catalog has no picture"}
+            return {"verdict": NOT_COMPARED, "score": None, "why": "the catalog has no picture"}
         with ThreadPoolExecutor(max_workers=2) as pool:
             theirs = [d for d in pool.map(self._design, numista[:2]) if d is not None]
         if not theirs:
-            return {"score": None, "why": "catalog picture not downloadable"}
-        points = max(matched_points(a, b) for a in photos for b in theirs)
-        return {"score": round(min(1.0, points / FULL_SCORE), 2), "points": points, "same_design": points >= SAME_DESIGN}
+            return {"verdict": NOT_COMPARED, "score": None, "why": "catalog picture not downloadable"}
+        inliers = [max(matched_points(a, b) for a in photos) for b in theirs]
+        return {**judge(inliers, [max(b.size) for b in theirs]),
+                "references": [[*b.size, len(b.keypoints), n] for b, n in zip(theirs, inliers)],
+                "photo_keypoints": [len(a.keypoints) for a in photos]}
 
     def _design(self, url: str) -> Design | None:
         data = self._download(url)
