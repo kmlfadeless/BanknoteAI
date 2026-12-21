@@ -194,8 +194,10 @@ def _add_facts(ref: ResultRef, facts: OpenSourceFact) -> bool:
 
 
 def _claim(ref: ResultRef) -> ItemDetails:
-    """Our model's claim about an AI suggestion, in the shape the file-name matcher reads (our own data only)."""
+    """Our model's claim about an AI suggestion, in the shape the file-name matcher reads (our own data only).
+    Without its Pick / KM number: a number our model inferred would decide alone (`pictures.fitting`), over the
+    issuer, face value and years a file names. The file must fit those instead."""
     known = ref.identification
     return ItemDetails(id=ref.id, kind=ref.kind, title=known.title, country=known.country, years=known.years() or "",
-                       catalog_ids=CatalogIds(pick=known.pick, krause=known.km), denomination=known.denomination or "",
+                       catalog_ids=CatalogIds(), denomination=known.denomination or "",
                        currency=known.currency or "", short_description="", obverse="", reverse="")

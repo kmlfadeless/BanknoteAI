@@ -290,6 +290,27 @@ def _first(group: list[PhotoReading], name: str):
     return next((getattr(r, name) for r in sorted(group, key=lambda r: order[r.confidence]) if getattr(r, name)), None)
 
 
+def issuer(group: list[PhotoReading]) -> str | None:
+    """The item's country: the reading's, or a more specific issuer the item itself shows. The reading's country is
+    the model's summary; what it saw printed or shown (inscriptions, emblems: "Coat of arms of the RSFSR") is
+    evidence. When that evidence names exactly one predecessor or successor of the reading's country that existed
+    in the item's years, and not that country itself, the item names its own issuer (live, 21 Dec 2026: a 1923 note
+    read as "Soviet Union" with the RSFSR's arms was searched under the Soviet Union and not found). Never without
+    a year: the related countries of a period only."""
+    country = _first(group, "country")
+    year_from = _first(group, "year_from")
+    if not country or not year_from:
+        return country
+    year_to = _first(group, "year_to") or year_from
+    own = countries.find_places(country, year_from, year_to)
+    named = {code for reading in group for text in (*reading.features, *reading.inscriptions)
+             for code in countries.find_places(text, year_from, year_to).countries}
+    specific = [code for code in named if code in own.related]
+    if len(specific) == 1 and not named & set(own.countries):
+        return countries.name_of(specific[0])
+    return country
+
+
 def _sides(group: list[PhotoReading]) -> list[SideDescription]:
     return [SideDescription(claimed_side=r.side, features=r.features, colors=r.colors, inscriptions=r.inscriptions)
             for r in group if r.features or r.colors or r.inscriptions]
@@ -305,17 +326,17 @@ def criteria_update(found: list[list[PhotoReading]]) -> CriteriaUpdate:
     if len(found) == 1:
         group = found[0]
         year_from, year_to = _first(group, "year_from"), _first(group, "year_to")
-        return CriteriaUpdate(place=_first(group, "country"), denomination=_first(group, "denomination"),
+        return CriteriaUpdate(place=issuer(group), denomination=_first(group, "denomination"),
                               currency=_first(group, "currency"), year_from=year_from,
                               year_to=year_to if year_to and year_from and year_to >= year_from else None,
                               sides=_sides(group))
-    places = [_first(g, "country") for g in found]
+    places = [issuer(g) for g in found]
     return CriteriaUpdate(place=" or ".join(dict.fromkeys(places)) if all(places) else None)
 
 
 def identification(group: list[PhotoReading]) -> Identification | None:
     """Our hypothesis for one item, straight from its photo(s): no further LLM call. None without a country."""
-    country = _first(group, "country")
+    country = issuer(group)
     if not country:
         return None
     value, currency = _first(group, "denomination"), _first(group, "currency")
@@ -326,7 +347,8 @@ def identification(group: list[PhotoReading]) -> Identification | None:
                           year_from=year_from, year_to=year_to if year_to and year_from and year_to >= year_from
                           else year_from, pick=_first(group, "pick"), unit=_first(group, "unit"),
                           description="Read from the customer's photo.", obverse=side_text.get("obverse") or None,
-                          reverse=side_text.get("reverse") or None)
+                          reverse=side_text.get("reverse") or None,
+                          country_read=read if (read := _first(group, "country")) != country else None)
 
 
 SIDE_WORDS = {"obverse": "front", "reverse": "back", "unknown": ""}

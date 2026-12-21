@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.agent import countries
 from app.agent.catalog import CatalogError
 from app.agent.numista import NumistaCatalog
 from app.agent.schemas import SearchCriteria, SideDescription
@@ -187,6 +188,17 @@ def test_the_issuer_is_chosen_by_the_search_period():
                       {"code": "new-issuer", "level": 1, "years": (1990, None), "named": True}]}
     assert NumistaCatalog._issuer_of("de", issuers, {}, 1995, 2000) == "new-issuer"
     assert NumistaCatalog._issuer_of("de", issuers, {}, 1923, 1923) == "old-issuer"
+
+
+def test_the_countrys_own_issuer_stays_while_our_data_says_it_existed():
+    # The catalog names its issuer with years that end a year before our data does (a state's dates, not its
+    # notes'): within our data's years, the own issuer and not the related one; after them, the related one.
+    issuers = {"rsfsr": [{"code": "own-issuer", "level": 3, "years": (1917, 1922), "named": True}],
+               "soviet_union": [{"code": "related-issuer", "level": 3, "years": None, "named": True}]}
+    assert countries.country("rsfsr").active_in(1923, 1923)
+    assert NumistaCatalog._issuer_of("rsfsr", issuers, {}, 1923, 1923) == "own-issuer"
+    assert NumistaCatalog._issuer_of("rsfsr", issuers, {}, 1925, 1925) == "related-issuer"
+    assert NumistaCatalog._issuer_of("soviet_union", issuers, {}, 1923, 1923) == "related-issuer"  # the fallback
 
 
 def test_unknown_ids_and_errors():

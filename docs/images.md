@@ -23,6 +23,17 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
      facts (`CriteriaUpdate`, with both sides) and one hypothesis.
    - Two different items: their countries as the place, and one hypothesis each: ONE search, ONE combined list
      (an item the lookup did not cover is shown as our AI suggestion with "Check in catalog").
+   - The country (`vision.issuer`): the reading's, unless what the photo shows or prints (features, inscriptions)
+     names exactly one predecessor or successor of that country that existed in the item's years, and not the
+     country itself: then that issuer is the place and the hypothesis's country ("Soviet Union" with the RSFSR's
+     arms in 1923: the RSFSR, with the Soviet Union still among the related countries). Never without a year. The
+     one automatic catalog request then asks that issuer; Numista takes one issuer per request (the code's reading
+     of its API, not re-checked by a request). The reader's own country is kept on the hypothesis
+     (`country_read`) as ONE further page plan: refused for the automatic request, searched on "One more search".
+     The catalog names some issuers with a state's dates ("Russian Socialist Federative Soviet Republic
+     (1917-1922)"), not its notes': within our country data's years the country's own issuer is still asked, not a
+     related one (`NumistaCatalog._issuer_of`; live, 21 Dec 2026: rsfsr, 1923, "25" listed N#226819 and N#226827,
+     where the Soviet Union's page had neither).
    - Nothing usable (blurred, not a banknote, a coin in a banknote chat): the reasons, and the upload step stays.
    - `identify_item` uses the photo hypotheses instead of the identification call; then the usual search,
      ranking, pictures and result cards.
@@ -34,6 +45,9 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
    Those that show the photographed item are shown as checked; the verdict is `photo_check` in the developer log.
    The call is within the turn's model calls, counted in the chat's usage (not as a message) and in the daily AI
    limit. Only the photos and those open-licence pictures are sent: never catalog data.
+   Not for our AI suggestions: their Commons pictures fit by name only and stay "unverified". The local feature
+   comparison could check them against the photos, but the server holds no bytes of those files (the page loads
+   them), so it would need a download per file; it is not done.
 
 ## Privacy
 
