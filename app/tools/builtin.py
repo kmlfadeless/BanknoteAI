@@ -36,6 +36,9 @@ site owner's decision).
 | score_parameters | local | ranking |
 | search_free_pictures | external (Wikimedia Commons) | ranking (needs find_pictures) |
 | finish_ranking | control: the order and reasons, checked by the server | ranking |
+| search_again | control: the review step chooses one more search (the server runs it, 1 metered request) | review (needs search_catalog) |
+| ask_before_showing | control: the review step asks before showing unclear results | review (always on) |
+| show_results | control: the review step shows the results as they are | review (always on) |
 """
 
 from __future__ import annotations
@@ -206,6 +209,44 @@ of this message."""
     return _search(config).run_number(number, country)
 
 
+# --- The review step after a search that was not clear (they act on the run's ReviewJob, app/agent/review_agent.py) --
+class ReviewSearchArgs(BaseModel):
+    option: int = Field(ge=0, description="the number of one of the offered search options not tried yet")
+
+
+class ReviewAskArgs(BaseModel):
+    field: Literal["other_side", "years", "value", "country", "colours", "inscription", "catalogue_number"] = Field(
+        description="what the answer would tell: other_side = the side the customer has not described or shown")
+    question: str = Field(max_length=300, description="one short, friendly question for the customer, ending with ?")
+
+
+def _review(config: RunnableConfig):
+    job = tool_context(config).services.get("review")
+    if job is None:
+        raise ToolRefused("show_results", "no search is being reviewed in this step")
+    return job
+
+
+@tool(args_schema=ReviewSearchArgs)
+def search_again(option: int, *, config: RunnableConfig) -> dict:
+    """Run ONE more catalog search with an option not tried yet (another issuer, a catalogue number, a text \
+search), because the first search found nothing that clearly fits. Only once per message."""
+    return _review(config).search_again(option)
+
+
+@tool(args_schema=ReviewAskArgs)
+def ask_before_showing(field: str, question: str, *, config: RunnableConfig) -> dict:
+    """Ask the customer ONE question before showing the results, when the answer would tell them apart (for \
+example the other side, when only one side was described or photographed). The results are kept."""
+    return _review(config).ask(field, question)
+
+
+@tool
+def show_results(*, config: RunnableConfig) -> dict:
+    """Show the results as they are: nothing better can be done now."""
+    return _review(config).show()
+
+
 @tool(args_schema=AskArgs)
 def ask_customer(field: str, question: str, *, config: RunnableConfig) -> dict:
     """Ask the customer ONE question instead of searching, when the answer would change the search (no catalog \
@@ -319,6 +360,11 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
         ToolSpec(search_free_pictures, cost="external", title="Free pictures by AI search", group="AI ranking",
                  requires=("find_pictures",), user_configurable=False),
         ToolSpec(finish_ranking, title="Rank the results", group="AI ranking", user_configurable=False),
+        ToolSpec(search_again, cost="catalog", title="One more search after an unclear result", group="AI review",
+                 requires=("search_catalog",), available=has_catalog, user_configurable=False),
+        ToolSpec(ask_before_showing, title="Ask before showing unclear results", group="AI review",
+                 user_configurable=False),
+        ToolSpec(show_results, title="Show the results", group="AI review", user_configurable=False),
     ):
         registry.register(spec)
     return registry
@@ -332,5 +378,6 @@ SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_cur
                       "search_theme_knowledge", "search_catalog", "search_by_catalog_number", "ask_customer",
                       "finish_without_catalog", "convert_calendar_year")
 RANKING_AGENT_TOOLS = ("compare_with_photo", "score_parameters", "search_free_pictures", "finish_ranking")
+REVIEW_AGENT_TOOLS = ("search_again", "ask_before_showing", "show_results")
 QA_TOOLS = ("get_identification", "compare_identifications", "search_issuer_knowledge", "resolve_currency",
             "convert_calendar_year")

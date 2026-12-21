@@ -113,6 +113,11 @@
   ],
   [
    "POST",
+   "/api/chat/<chat_id>/offers",
+   "offers"
+  ],
+  [
+   "POST",
    "/api/chat/<chat_id>/period",
    "choose_period"
   ],
@@ -125,6 +130,11 @@
    "POST",
    "/api/chat/<chat_id>/pictures",
    "pictures"
+  ],
+  [
+   "POST",
+   "/api/chat/<chat_id>/show-held",
+   "show_held"
   ],
   [
    "POST",
@@ -150,6 +160,11 @@
    "POST",
    "/api/settings/model",
    "choose_model"
+  ],
+  [
+   "POST",
+   "/api/settings/offers-country",
+   "set_offers_country"
   ],
   [
    "POST",

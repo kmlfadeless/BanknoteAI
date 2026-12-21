@@ -391,3 +391,16 @@ details.settings-card summary { cursor: pointer; }
     .user button .icon { width: 1.25rem; height: 1.25rem; }
     .composer { bottom: var(--menu-h); }
 }
+
+/* The start choices above Banknote / Coin, and the shop offers under a result */
+.kind-wants { border: 0; margin: 1rem auto 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 1.25rem;
+  justify-content: center; }
+.kind-wants legend { width: 100%; text-align: center; margin-bottom: .35rem; color: var(--muted, #666); font-size: .95rem; }
+.kind-wants label { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.4rem; cursor: pointer; }
+.kind-wants input { width: 1.15rem; height: 1.15rem; }
+.offers { margin-top: .75rem; padding-top: .6rem; border-top: 1px solid var(--line, #ddd); flex-basis: 100%; }
+.offers h4 { margin: 0 0 .4rem; }
+.offers ul { margin: 0 0 .4rem; padding-left: 1.1rem; }
+.offers li { margin: .25rem 0; overflow-wrap: anywhere; }
+.offer-site { color: var(--muted, #666); font-size: .9rem; }
+.offer-price { font-weight: 600; white-space: nowrap; }

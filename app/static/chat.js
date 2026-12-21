@@ -7,6 +7,8 @@
   const form = document.getElementById("composer");
   const input = document.getElementById("text");
   const kindPicker = document.getElementById("kind-picker");
+  const kindWants = document.getElementById("kind-wants"); // "Tell me about its history", "I want to buy one"
+  let wants = {}; // what was ticked at the start of this chat (from the server)
   const methodPicker = document.getElementById("method-picker");
   const periodPicker = document.getElementById("period-picker");
   const photoPanel = document.getElementById("photo-panel");
@@ -125,6 +127,7 @@
       const article = document.createElement("article");
       article.className = "result-card";
       article.dataset.number = item.number;
+      article.dataset.revision = picker.revision;
       const pictures = document.createElement("span");
       pictures.className = "result-pictures";
       item.images.forEach((src, i) =>
@@ -176,6 +179,20 @@
         actions.appendChild(notMine);
         buttons.push(notMine);
         about.appendChild(actions);
+      }
+      if (active && wants.buy && item.buyable && script.dataset.offersUrl) { // the customer wants to buy one
+        let actions = about.querySelector(".card-actions");
+        if (!actions) {
+          actions = document.createElement("div");
+          actions.className = "card-actions";
+          about.appendChild(actions);
+        }
+        const buy = document.createElement("button");
+        buy.type = "button";
+        buy.className = "button secondary small where-to-buy";
+        buy.textContent = "Where to buy";
+        buy.addEventListener("click", () => whereToBuy(article));
+        actions.appendChild(buy);
       }
       if (active && item.checkable && script.dataset.verifyUrl) { // one targeted catalog lookup, only on this click
         let actions = about.querySelector(".card-actions");
@@ -266,6 +283,23 @@
       post(script.dataset.moreUrl, {}, "One more search, please", [more]);
     });
     actions.appendChild(more);
+    after.appendChild(actions);
+  }
+
+  // The assistant asked before showing unclear results: they can be shown at once (kept, no new catalog request).
+  function addShowHeld(after) {
+    if (!after || !script.dataset.showHeldUrl) return;
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    const show = document.createElement("button");
+    show.type = "button";
+    show.className = "button secondary small";
+    show.textContent = "Show the results now";
+    show.addEventListener("click", () => {
+      actions.remove();
+      post(script.dataset.showHeldUrl, {}, "Show the results now", [show]);
+    });
+    actions.appendChild(show);
     after.appendChild(actions);
   }
 
@@ -412,6 +446,64 @@
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(answer.error || response.statusText || "server error");
     return answer;
+  }
+
+  // "Where to buy": shop pages in the customer's country (a web search for our own name of the item; nothing
+  // saved). Prices are as the pages' snippets state them.
+  async function whereToBuy(card) {
+    card.querySelector(".where-to-buy")?.remove();
+    if (card.querySelector(".offers")) return;
+    const box = document.createElement("div");
+    box.className = "offers";
+    box.innerHTML = '<p class="details-loading"><span class="working-coin" aria-hidden="true"></span>' +
+      "Looking for shops…</p>";
+    card.appendChild(box);
+    try {
+      const data = await postJson(script.dataset.offersUrl,
+                                  { number: Number(card.dataset.number), revision: Number(card.dataset.revision) });
+      box.innerHTML = "";
+      const heading = document.createElement("h4");
+      heading.textContent = `Where to buy, in ${data.country}`;
+      box.appendChild(heading);
+      if (!data.offers.length) {
+        const none = document.createElement("p");
+        none.textContent = data.source ? `I found no shop pages for it in ${data.country}.`
+                                       : "The shop search is not available right now. Please try again later.";
+        box.appendChild(none);
+        return;
+      }
+      const ul = document.createElement("ul");
+      data.offers.forEach((offer) => {
+        const li = document.createElement("li");
+        li.innerHTML = `<a href="${escape(offer.url)}" target="_blank" rel="noopener noreferrer nofollow">` +
+          `${escape(offer.title)}</a> <span class="offer-site">${escape(offer.site)}</span>` +
+          (offer.price ? ` <span class="offer-price">${escape(offer.price)}</span>` : "");
+        ul.appendChild(li);
+      });
+      const note = document.createElement("p");
+      note.className = "source";
+      note.textContent = "Found by a web search for this item's name. Prices are as the pages showed them: check " +
+        "the item, its condition and the price on the shop's site. These shops are not checked by us.";
+      box.append(ul, note);
+    } catch (error) {
+      box.innerHTML = "";
+      const failed = document.createElement("p");
+      failed.className = "item-note";
+      failed.textContent = `Could not look for shops: ${error.message}`;
+      box.appendChild(failed);
+    }
+  }
+
+  // A new list in a chat started with "Tell me about its history" or "I want to buy one": the first result's
+  // More details opens, and where to buy it is shown, without a click (one catalog request, one shop search).
+  function openChosen(div) {
+    const first = div?.querySelector(".result-card");
+    if (!first) return;
+    if (wants.history) {
+      const details = first.querySelector("details.item-more");
+      if (details && !details.open) details.open = true;
+    }
+    if (wants.buy && first.querySelector(".where-to-buy")) whereToBuy(first);
   }
 
   // "More details" (folded): asked from the server the first time it is opened. The printing figures only on a
@@ -586,6 +678,7 @@
     phaseNow = phase;
     if (phase !== "results" && phase !== "selected") lockPickers();
     kindPicker.hidden = phase !== "choose_kind";
+    kindWants.hidden = phase !== "choose_kind";
     methodPicker.hidden = phase !== "choose_method" && !(phase === "describe" && photoOffered);
     periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
     photoPanel.hidden = phase !== "await_photos";
@@ -650,8 +743,11 @@
       photoOffered = Boolean(data.photo_offered);
       if (data.messages.some((m) => m.picker)) lockPickers();
       kind = data.kind || kind;
+      wants = data.wants || wants;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
       if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
+      if (data.held) addShowHeld(added[added.length - 1]);
+      added.filter((div, i) => data.messages[i].picker).forEach(openChosen);
       if (data.usage) addUsage(added[added.length - 1], data.usage.message);
       first = following ? added[0] : null;
       if (done) done();
@@ -677,18 +773,23 @@
   const view = JSON.parse(document.getElementById("view").textContent);
   let foundCount = view.found_count || 0;
   let kind = view.kind || "item";
+  wants = view.wants || {};
   const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
-  view.messages.forEach((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
+  const shown = view.messages.map((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
+  if (view.held) addShowHeld(shown[shown.length - 1]);
   if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);
   if (pickers.length && view.not_mine) markNotMine(pickers[pickers.length - 1], view.not_mine);
   photoOffered = Boolean(view.photo_offered);
   showPhase(view.phase);
   toBottom(); // an open chat starts at its latest message
 
+  const chosenWants = () => Object.fromEntries(
+    [...kindWants.querySelectorAll("[data-want]")].map((box) => [box.dataset.want, box.checked]));
   const kindButtons = [...kindPicker.querySelectorAll("button")];
   kindButtons.forEach((button) =>
     button.addEventListener("click", () =>
-      post(script.dataset.kindUrl, { kind: button.dataset.kind }, button.querySelector("span").textContent, kindButtons),
+      post(script.dataset.kindUrl, { kind: button.dataset.kind, wants: chosenWants() },
+           button.querySelector("span").textContent, kindButtons),
     ),
   );
   // By photo: the upload step (from the server). By description before the first description: just the text box.
