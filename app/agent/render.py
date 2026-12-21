@@ -56,7 +56,7 @@ def status_label(ref: ResultRef) -> str:
                 parts.append("picture found by its file name, not compared with a catalog picture")
             return " · ".join(parts + _claims(ref))
     if ref.verification == "verified":
-        parts.append("matches what you described")
+        parts.append("fits what you described")
     elif ref.verification == "partially_verified":
         parts.append("partly matches")
     elif ref.verification == "contradicted":

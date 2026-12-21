@@ -5,7 +5,9 @@ is likely to cover:
 1. a catalogue number the CUSTOMER gave, with a known country (direct lookup);
 2. one page of a country's items in the right years, for ALL hypotheses of that country at once (grouped by issuer
    and compatible years): usually the most informative single request;
-3. a catalogue number our model suggested (a hypothesis: only for a candidate no page covers);
+3. a catalogue number our model suggested (a hypothesis: catalogue numbers are not printed on the item, so it is
+   our model's recollection; never the turn's automatic request while a page of the customer's country narrowed to
+   the face value they named covers the same hypotheses: `stronger_page`);
 4. a search by the customer's description.
 Only the first plan is executed (one /types request; metadata lists are separate, cached, and budgeted). The others
 are kept as `deferred` plans: the customer can explicitly ask for "one more search" (exactly one more request).
@@ -123,6 +125,18 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
     for plan in plans:
         unique.setdefault(plan.key(), plan)
     return list(unique.values())
+
+
+def stronger_page(plan: Plan, plans: list[Plan], observed_countries: set[str]) -> int | None:
+    """For a catalogue number our model inferred (not the customer's): the index of a plan that should be the turn's
+    request instead, a page of a country the customer named (or their photo showed), narrowed to the face value they
+    named, covering every hypothesis the number covers. None: the number may be looked up (the customer's own, or no
+    such page). A number the model named for no hypothesis covers none: any such page is stronger."""
+    if plan.method != BY_NUMBER or plan.source == "customer":
+        return None
+    return next((index for index, other in enumerate(plans)
+                 if other.method == BY_COUNTRY and other.value and other.codes
+                 and set(other.codes) <= observed_countries and set(plan.members) <= set(other.members)), None)
 
 
 def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
