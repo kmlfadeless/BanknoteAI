@@ -19,11 +19,15 @@ Live at https://banknote.lozhkin.dev (web) and as an Android app ([docs/mobile-a
 2. Describe the item in your own words or type its catalog number (P-222, KM# 123, N# 201951), or click
    **By photo** and send one or two photos (the front and the back).
 3. The list shows each result with its pictures and how sure the agent is (strong, tentative, ambiguous, weak).
-   **This is mine** keeps it in **Found**; **More details** shows the catalog's description; an AI suggestion
-   without a catalog record has **Check in catalog**.
+   **Confirm match** keeps it in **Found** (one result: **Not this one** says it is not yours); **More details** shows
+   the catalog's description; **History** and **Where to buy** ask the assistant for the item's story and shop
+   offers; an AI suggestion without a catalog record has **Check in catalog**. Tick **Tell me about its history**
+   or **I want to buy one** at the start of a chat, and the assistant does this by itself.
+   How the agents decide: [docs/agents.md](docs/agents.md).
 4. Ask about the results ("which one is older?"), add details, or say "none of these". **One more search**
    offers another way to search.
-5. **Settings:** the AI model (two to choose from) and **Save my photos** (off by default). The **Help** page has
+5. **Settings:** the AI model (two to choose from), **Save my photos** (off by default) and your country (where
+   shop offers are searched; Germany by default). The **Help** page has
    examples; under each reply: the model calls, tokens and cost.
 
 ### A short demonstration

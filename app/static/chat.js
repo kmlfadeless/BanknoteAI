@@ -7,6 +7,8 @@
   const form = document.getElementById("composer");
   const input = document.getElementById("text");
   const kindPicker = document.getElementById("kind-picker");
+  const kindWants = document.getElementById("kind-wants"); // "Tell me about its history", "I want to buy one"
+  let wants = {}; // what was ticked at the start of this chat (from the server)
   const methodPicker = document.getElementById("method-picker");
   const periodPicker = document.getElementById("period-picker");
   const photoPanel = document.getElementById("photo-panel");
@@ -125,6 +127,7 @@
       const article = document.createElement("article");
       article.className = "result-card";
       article.dataset.number = item.number;
+      article.dataset.revision = picker.revision;
       const pictures = document.createElement("span");
       pictures.className = "result-pictures";
       item.images.forEach((src, i) =>
@@ -135,49 +138,63 @@
       about.className = "result-about";
       const facts = [item.country, item.years, item.ids].filter(Boolean).join(" · ");
       // The server's source line: "Source: Numista · N#…" for a catalog record, or our AI's unverified suggestion.
-      const link = item.url ? `[Numista · ${item.numista_id}](${item.url})` : `Numista · ${item.numista_id}`;
-      const source = item.source || `Source: ${link}`;
-      const saving = (picker.mine_label || "This is mine") !== "This is mine"; // a thematic list: "Save to Found"
+      // A catalog record: the attribution as text, and a button to open it (a small text link was easy to miss).
+      const source = item.url || !item.source ? `Source: Numista · ${item.numista_id}` : item.source;
+      // A thematic list: "Save to Found" (older servers: any label other than the confirmation's).
+      const saving = picker.saving ?? !["This is mine", "Confirm match"].includes(picker.mine_label || "Confirm match");
       about.innerHTML = `<span class="mine-badge" hidden>${saving ? "Saved" : "Yours"}</span>` +
+        `<span class="mine-badge not-mine-badge" hidden>Not yours</span>` +
         render(`${item.number}. **${item.title}**`) +
         (facts ? `<br>${escape(facts)}` : "") +
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
         (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
-        `<br><span class="source">${render(source)}${museumLinks(item.museum)}</span>`;
+        `<div class="source-line"><span class="source">${render(source)}${museumLinks(item.museum)}</span>` +
+        `${numistaButton(item.url)}</div>`;
       if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
+      // One row of actions (it wraps on a narrow screen): the answer first (green Confirm match, or Not this one
+      // for the only result, which is saved as the answer without a confirmation), then the requests to the
+      // assistant (History, Where to buy: quieter), then Check in catalog for an AI suggestion.
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+      const add = (label, className, onClick, goal) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `button small ${className}`;
+        button.textContent = label;
+        if (goal) button.dataset.goal = goal;
+        button.addEventListener("click", onClick);
+        actions.appendChild(button);
+        buttons.push(button);
+      };
       if (active && picker.mine_buttons) {
-        const actions = document.createElement("div");
-        actions.className = "card-actions";
-        const mine = document.createElement("button");
-        mine.type = "button";
-        mine.className = "button confirm small";
-        mine.textContent = picker.mine_label || "This is mine";
-        mine.addEventListener("click", () =>
+        add(picker.mine_label || "Confirm match", "confirm", () =>
           post(script.dataset.mineUrl, { number: item.number, revision: picker.revision },
             saving ? `Save number ${item.number} to Found` : `Number ${item.number} is my ${kind}`, buttons,
             () => markMine(div, [item.number], saving)));
-        actions.appendChild(mine);
-        buttons.push(mine);
-        about.appendChild(actions);
+      }
+      if (active && picker.not_mine_button && script.dataset.notMineUrl) {
+        add(picker.not_mine_label || "Not this one", "secondary", () =>
+          post(script.dataset.notMineUrl, { number: item.number, revision: picker.revision },
+            `This is not my ${kind}`, buttons, () => markNotMine(div, [item.number])));
+      }
+      if (active && !saving && item.history_available && script.dataset.historyUrl) {
+        add("History", "link-button", (event) =>
+          post(script.dataset.historyUrl, { number: item.number, revision: picker.revision },
+            event.currentTarget.textContent === "Full history" ? `Tell me the full history of number ${item.number}`
+              : `Tell me the history of number ${item.number}`, buttons), "history");
+      }
+      if (active && !saving && item.buyable && script.dataset.offersUrl) {
+        add("Where to buy", "link-button", () =>
+          post(script.dataset.offersUrl, { number: item.number, revision: picker.revision },
+            `Where can I buy number ${item.number}?`, buttons), "buy");
       }
       if (active && item.checkable && script.dataset.verifyUrl) { // one targeted catalog lookup, only on this click
-        let actions = about.querySelector(".card-actions");
-        if (!actions) {
-          actions = document.createElement("div");
-          actions.className = "card-actions";
-          about.appendChild(actions);
-        }
-        const check = document.createElement("button");
-        check.type = "button";
-        check.className = "button small";
-        check.textContent = "Check in catalog";
-        check.addEventListener("click", () =>
+        add("Check in catalog", "", () =>
           post(script.dataset.verifyUrl, { number: item.number, revision: picker.revision },
             `Check number ${item.number} in the catalog`, buttons));
-        actions.appendChild(check);
-        buttons.push(check);
       }
+      if (actions.children.length) about.appendChild(actions);
       // "More details" and the buttons go under the pictures and the text, across the whole card.
       article.append(pictures, about, ...about.querySelectorAll(":scope > .item-more, :scope > .card-actions"));
       items.appendChild(article);
@@ -253,6 +270,23 @@
     after.appendChild(actions);
   }
 
+  // The assistant asked before showing unclear results: they can be shown at once (kept, no new catalog request).
+  function addShowHeld(after) {
+    if (!after || !script.dataset.showHeldUrl) return;
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    const show = document.createElement("button");
+    show.type = "button";
+    show.className = "button secondary small";
+    show.textContent = "Show the results now";
+    show.addEventListener("click", () => {
+      actions.remove();
+      post(script.dataset.showHeldUrl, {}, "Show the results now", [show]);
+    });
+    actions.appendChild(show);
+    after.appendChild(actions);
+  }
+
   // What the reply cost: model calls, tokens, price (when known; "about" for an estimate), catalog requests.
   function addUsage(after, usage) {
     if (!after || !usage) return;
@@ -282,6 +316,24 @@
       card.classList.toggle("is-mine", yours);
       card.querySelector(".mine-badge").hidden = !yours;
     });
+  }
+
+  // "This is not mine" was pressed (or the chat is loaded again after it): the card says so, its button goes.
+  function markNotMine(div, numbers) {
+    const rejected = [].concat(numbers).map(String);
+    div.querySelectorAll(".result-card").forEach((card) => {
+      const not = rejected.includes(card.dataset.number);
+      card.classList.toggle("is-not-mine", not);
+      card.querySelector(".not-mine-badge").hidden = !not;
+      if (not) card.querySelectorAll(".card-actions").forEach((a) => (a.hidden = true));
+    });
+  }
+
+  // The catalog record on Numista, as a button: easy to see and to tap.
+  function numistaButton(url) {
+    if (!url || !url.startsWith("https://")) return "";
+    return `<a class="numista-button" href="${escape(url)}" target="_blank" rel="noopener noreferrer">` +
+      `Open on Numista <span aria-hidden="true">↗</span></a>`;
   }
 
   // The item's pages in museum collections (Smithsonian; Europeana in older records), after its Numista link.
@@ -378,6 +430,78 @@
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(answer.error || response.statusText || "server error");
     return answer;
+  }
+
+  // What the goals agent produced for the latest list (from the server, kept with the chat: never asked again on
+  // a reload): a short history under a card, and shop offers. History is kept apart from the catalog's details.
+  function applyGoals(goals) {
+    const div = pickers[pickers.length - 1];
+    if (!div || !goals) return;
+    div.querySelectorAll(".result-card").forEach((card) => {
+      const number = card.dataset.number;
+      const history = (goals.history || {})[number] || {};
+      if (history.intro && !card.querySelector(".history-intro")) {
+        const box = document.createElement("div");
+        box.className = "history-intro";
+        box.innerHTML = `<h4>History</h4><p>${render(history.intro)}</p>`;
+        card.appendChild(box);
+      }
+      const shop = (goals.offers || {})[number];
+      if (shop) showOffers(card, shop);
+      // The buttons follow what is already shown (from the saved chat: a reload asks nothing again). An
+      // introduction is shown: "Full history"; the full story is in the chat: no button that would write it
+      // again. Offers are shown: no Where to buy; a failed search or none found: it stays, to try again.
+      const historyButton = card.querySelector('[data-goal="history"]');
+      if (historyButton) {
+        historyButton.textContent = history.intro ? "Full history" : "History";
+        historyButton.hidden = Boolean(history.detail);
+      }
+      const buyButton = card.querySelector('[data-goal="buy"]');
+      if (buyButton) buyButton.hidden = Boolean(shop?.offers?.length);
+    });
+  }
+
+  // Shop offers: links as found by a web search (untrusted pages, opened in a new tab), prices as the page wrote
+  // them. A table (seller, listing, price, link); on a narrow screen each row becomes a small card (CSS).
+  function showOffers(card, shop) {
+    card.querySelector(".offers")?.remove();
+    const box = document.createElement("div");
+    box.className = "offers";
+    const heading = document.createElement("h4");
+    heading.textContent = `Where to buy, in ${shop.country}`;
+    box.appendChild(heading);
+    if (!(shop.offers || []).length) {
+      const none = document.createElement("p");
+      none.textContent = shop.outcome === "no_relevant_results"
+        ? `I found no suitable offer for it in ${shop.country}. You can try again with Where to buy.`
+        : "The shop search did not work this time. You can try again later.";
+      box.appendChild(none);
+    } else {
+      const table = document.createElement("table");
+      table.className = "offer-table";
+      table.innerHTML = "<thead><tr><th scope=\"col\">Seller</th><th scope=\"col\">Listing</th>" +
+        "<th scope=\"col\">Price</th><th scope=\"col\"><span class=\"visually-hidden\">Link</span></th></tr></thead>";
+      const body = document.createElement("tbody");
+      shop.offers.forEach((offer) => {
+        const row = document.createElement("tr");
+        const link = `<a class="offer-open" href="${escape(offer.url)}" target="_blank" ` +
+          `rel="noopener noreferrer nofollow">Open listing <span aria-hidden="true">↗</span></a>`;
+        row.innerHTML = `<td class="offer-site" data-label="Seller">${escape(offer.site)}</td>` +
+          `<td class="offer-title" data-label="Listing">${escape(offer.title)}` +
+          (offer.completed ? ' <span class="offer-ended">completed auction</span>' : "") + "</td>" +
+          `<td class="offer-price" data-label="Price">${offer.price ? escape(offer.price)
+            : '<span class="offer-no-price">see listing</span>'}</td>` +
+          `<td class="offer-link">${link}</td>`;
+        body.appendChild(row);
+      });
+      table.appendChild(body);
+      const note = document.createElement("p");
+      note.className = "source";
+      note.textContent = "Found by a web search. Prices and availability may change: check the exact issue, its " +
+        "condition and the shipping costs on the shop's site. These shops are not checked by us.";
+      box.append(table, note);
+    }
+    card.appendChild(box);
   }
 
   // "More details" (folded): asked from the server the first time it is opened. The printing figures only on a
@@ -492,11 +616,11 @@
         about.textContent = card.about;
         article.appendChild(about);
       }
-      const source = document.createElement("p");
-      source.className = "source";
-      source.innerHTML = render(card.url ? `Source: [Numista · ${card.numista_id}](${card.url})`
-                                        : `Source: Numista · ${card.numista_id}`) + museumLinks(card.museum);
-      article.appendChild(source);
+      const line = document.createElement("div");
+      line.className = "source-line";
+      line.innerHTML = `<span class="source">${render(`Source: Numista · ${card.numista_id}`)}` +
+        `${museumLinks(card.museum)}</span>${numistaButton(card.url)}`;
+      article.appendChild(line);
       div.appendChild(article);
     });
     const footer = document.createElement("p");
@@ -510,6 +634,7 @@
     if (m.picker) return addPicker(m.picker, active);
     if (m.card) return addCards(m.card);
     const div = add(m.role, m.text);
+    if (m.history) div.classList.add("msg-history"); // our model's history text: apart from the catalog details
     if (m.photos?.length) div.appendChild(savedPhotos(m.photos));
     return div;
   }
@@ -552,6 +677,7 @@
     phaseNow = phase;
     if (phase !== "results" && phase !== "selected") lockPickers();
     kindPicker.hidden = phase !== "choose_kind";
+    kindWants.hidden = phase !== "choose_kind";
     methodPicker.hidden = phase !== "choose_method" && !(phase === "describe" && photoOffered);
     periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
     photoPanel.hidden = phase !== "await_photos";
@@ -616,12 +742,16 @@
       photoOffered = Boolean(data.photo_offered);
       if (data.messages.some((m) => m.picker)) lockPickers();
       kind = data.kind || kind;
+      wants = data.wants || wants;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
       if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
+      if (data.held) addShowHeld(added[added.length - 1]);
+      applyGoals(data.goals);
       if (data.usage) addUsage(added[added.length - 1], data.usage.message);
       first = following ? added[0] : null;
       if (done) done();
       if (pickers.length) markMine(pickers[pickers.length - 1], data.mine || []);
+      if (pickers.length && data.not_mine) markNotMine(pickers[pickers.length - 1], data.not_mine);
       foundCount = data.found_count ?? foundCount;
       showTitle(data.chat_title);
       showPhase(data.phase);
@@ -642,17 +772,24 @@
   const view = JSON.parse(document.getElementById("view").textContent);
   let foundCount = view.found_count || 0;
   let kind = view.kind || "item";
+  wants = view.wants || {};
   const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
-  view.messages.forEach((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
+  const shown = view.messages.map((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
+  if (view.held) addShowHeld(shown[shown.length - 1]);
+  applyGoals(view.goals);
   if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);
+  if (pickers.length && view.not_mine) markNotMine(pickers[pickers.length - 1], view.not_mine);
   photoOffered = Boolean(view.photo_offered);
   showPhase(view.phase);
   toBottom(); // an open chat starts at its latest message
 
+  const chosenWants = () => Object.fromEntries(
+    [...kindWants.querySelectorAll("[data-want]")].map((box) => [box.dataset.want, box.checked]));
   const kindButtons = [...kindPicker.querySelectorAll("button")];
   kindButtons.forEach((button) =>
     button.addEventListener("click", () =>
-      post(script.dataset.kindUrl, { kind: button.dataset.kind }, button.querySelector("span").textContent, kindButtons),
+      post(script.dataset.kindUrl, { kind: button.dataset.kind, wants: chosenWants() },
+           button.querySelector("span").textContent, kindButtons),
     ),
   );
   // By photo: the upload step (from the server). By description before the first description: just the text box.

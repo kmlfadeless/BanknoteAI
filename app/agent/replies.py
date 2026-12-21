@@ -61,17 +61,41 @@ RESULTS_INTRO = ("I found {count} {kind}s that fit what you described. Open **Mo
 RESULTS_INTRO_ONE = "I found one {kind} that fits what you described. Open **More details** to read more:"
 
 RESULTS_FOOTER = (
-    "The whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell "
-    "me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search "
-    "again."
+    "The whole list is saved in your **Found** list. If you know which one is yours, press **Confirm match** under "
+    "it (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and "
+    "I'll search again."
+)
+
+# The two answers to a result (identification): it is the customer's item, or it is not.
+MINE_LABEL = "Confirm match"
+NOT_MINE_LABEL = "Not this one"
+
+RESULTS_FOOTER_ONE = (
+    "It is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is "
+    "different), and I'll help you search again."
+)
+
+NOT_MINE = (
+    "Noted: it is not yours, so I have removed it from your **Found** list and won't suggest it again in this chat. "
+    "To search again, tell me what is different or what I may have missed, for example:\n"
+    "- the country or the issuing bank, as written on it;\n"
+    "- the value and the year;\n"
+    "- the colours, and what is shown on the front and on the back;\n"
+    "- a catalogue number (Pick or KM), if you know it."
+)
+
+NOT_MINE_MORE = (
+    "Or press **One more search** under the list: I'll try another country or catalogue number I considered."
 )
 
 MINE_SAVED = (
-    "Noted: {names}. Your **Found** list now keeps just that. Ask me anything about it, or tell me if it is not "
-    "right after all."
+    "Confirmed: {names}. Your **Found** list now keeps just that. Ask me anything about it, press **History** for "
+    "its story, or tell me if it is not right after all."
 )
 
-WHICH_IS_YOURS = "Which one is yours? Press **This is mine** under it, or tell me its number ({numbers})."
+MINE_SAVED_GOALS = "Confirmed: {names}. Your **Found** list now keeps just that."
+
+WHICH_IS_YOURS = "Which one is yours? Press **Confirm match** under it, or tell me its number ({numbers})."
 
 EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
            "AI's estimate. Open **More details** to see an item's catalog details again.)")
@@ -297,7 +321,7 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
             lines.append("Several of them fit equally well, so I can't tell yet which one is yours.")
         if outcome == "weak":
             lines.append(RESULTS_WEAK)
-        lines.append(RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
+        lines.append(RESULTS_FOOTER_ONE if len(refs) == 1 else RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
     suggested = [r for r in refs if r.ai_only]
     if suggested:
         numbers = ", ".join(str(r.number) for r in suggested)
@@ -346,6 +370,10 @@ RECONSIDERED = ("Number{s} {numbers}: you ruled {it} out earlier. I'm showing {i
                 "corrected or added {fields}; tell me if {they} still {be} not yours.")
 
 RESULTS_FOOTER_POSSIBLE = (
-    "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is "
-    "mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
+    "They are saved in your **Found** list as possible matches. If you know which one is yours, press **Confirm "
+    "match** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
 )
+
+# The goals agent did nothing the customer can see after they pressed History or Where to buy.
+GOAL_NOT_DONE = ("I could not do that for this item right now: I may not know it precisely enough. Ask me about it, "
+                 "or tell me more about it.")

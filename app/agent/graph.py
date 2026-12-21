@@ -28,7 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
-from app.agent import countries, overview, prompts, render, replies, vision
+from app.agent import countries, evidence, goal_agent, overview, prompts, render, replies, vision
 from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain, describe_criteria
@@ -49,11 +49,11 @@ from app.agent.schemas import (
 from app.domain.denomination import face_value
 from app.domain.objective import ConstraintStatus, SearchMode, SearchObjective
 from app.knowledge.retriever import search_knowledge
-from app.services import dialogue, evaluation, search_flow
+from app.services import budget, dialogue, evaluation, offers, search_flow
 from app.services.enrichment import attach_pictures
 from app.services.search_flow import unavailable_reply
 from app.tools import build_registry
-from app.tools.registry import ToolRegistry
+from app.tools.registry import ToolContext, ToolRegistry
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, ChatContext, SearchState
 
 AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
@@ -97,6 +97,11 @@ class Dependencies:
     # memory, base64 JPEG) and our photo-vs-catalog-picture similarity ((photo signatures, catalog links) -> score).
     customer_photos: Callable[[str], list[str]] | None = None
     picture_similarity: Callable[[list, list[str]], dict] | None = None
+    # The goals agent (app/agent/goal_agent.py, runs with `search_model`): the shop providers, the customer's daily
+    # shop allowance (both providers together) and their profile country (user id -> code; Germany by default).
+    offer_search: object | None = None
+    shop_allowance: object | None = None
+    country_of: Callable[[str], str] | None = None
 
 
 def plans_left(state: dict) -> bool:
@@ -419,15 +424,34 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         alone = [ref.id for ref in screen.values()] if len(screen) == 1 else []  # "not this one": the only result
         everything = [ref.id for ref in screen.values()] if analysis.refers_to_all else []
         rejected = named or everything or list(state.get("selected_item_ids", [])) or alone
+        overview = bool(everything) and objective_of(state).mode == SearchMode.CURRENCY_OVERVIEW
+        update = analysis.criteria_update
+        if alone and rejected == alone and not (update and update.states_something()):
+            # "not this one" about the only result: the same as the Not this one button
+            return {"not_mine_number": next(iter(screen)), "pending_question": None}
+        return {**_rejected(state, runtime, rejected, overview), "pending_question": None}
+
+    def _rejected(state: SearchState, runtime: Runtime[ChatContext], rejected: list[str],
+                  overview: bool = False) -> dict:
+        """Hidden from Found and left out of later searches, each with the facts it was rejected under."""
         deps.store.hide(runtime.context.chat_id, rejected)
         basis = search_flow.rejection_basis(_criteria(state))
-        if everything and objective_of(state).mode == SearchMode.CURRENCY_OVERVIEW:
+        if overview:
             # A whole overview rejected: its summaries showed no design. A design clue named later may bring back the
             # one record that shows it (search_flow.reconsidered), never the others.
             basis = {**basis, search_flow.OVERVIEW_DESIGN: search_flow.design_terms(_criteria(state))}
         return {"rejected_item_ids": list(dict.fromkeys([*state.get("rejected_item_ids", []), *rejected])),
                 "rejected_under": {**(state.get("rejected_under") or {}), **{i: basis for i in rejected}},
-                "selected_item_ids": [], "pending_question": None}
+                "selected_item_ids": []}
+
+    def not_mine(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """"This is not mine" under the only item of a list (a button: program logic, no LLM): it leaves Found and
+        later searches, and the reply says how to search again (what to tell, or One more search)."""
+        listed = shown(state)
+        ref = listed.get(state["not_mine_number"])
+        update = _rejected(state, runtime, [ref.id]) if ref is not None else {}
+        text = replies.NOT_MINE + ("\n\n" + replies.NOT_MINE_MORE if plans_left(state) else "")
+        return {**update, **_say(text), "not_mine_number": None}
 
     def ask_more_details(state: SearchState) -> dict:
         return _say(deps.brain.clarification_question(state["item_kind"], _criteria(state), prompts.REASON_REJECTED))
@@ -489,13 +513,49 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def search_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """At most ONE catalog lookup per turn (app/services/search_flow.py): the search step decides (or a
         documented deterministic rule); asking or stopping without a request are legitimate outcomes."""
+        # A new message's search: reviewed once at most (the review step), nothing held from an earlier question.
         return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
-                                      tools_on(runtime), more=False, objective=objective_of(state))
+                                      tools_on(runtime), more=False, objective=objective_of(state)) | {
+            "follow_up_done": False, "held_hits": None, "held_identifications": None, "review": None, "review_next": None}
 
     def search_more(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The customer asked for one more search: the next plan not tried yet (one request)."""
         return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
                                       tools_on(runtime), more=True, objective=objective_of(state)) | {"more_search": None}
+
+    def review_search(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """After an unclear automatic search, our model chooses: one more search, one question before showing the
+        results, or show them (app/agent/review_agent.py; the server checks and runs the choice)."""
+        return search_flow.review(deps, state, runtime.context.user_id, runtime.context.chat_id, tools_on(runtime),
+                                  objective_of(state))
+
+    def search_follow_up(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The review step's one more search (the turn's second and last automatic catalog request)."""
+        return search_flow.follow_up_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
+                                            tools_on(runtime), objective_of(state))
+
+    def _typed_answer(state: SearchState) -> bool:
+        """This turn is the customer's typed answer stating details (not "Show the results now", not photos)."""
+        analysis = _analysis(state)
+        return (not state.get("show_held") and not state.get("photo_hypotheses")
+                and analysis.intent in ("describe", "refine", "correct")
+                and analysis.criteria_update is not None and analysis.criteria_update.states_something())
+
+    def rerank_held(state: SearchState) -> dict:
+        """The results kept while the review step's question was open: ranked again with the answer (or shown on
+        "Show the results now"), without a new request. The answer, a photo of the other side or the customer's
+        typed words, adds what it shows to the hypotheses the results were found with (app/agent/evidence.py: one
+        merge for both; another item is searched anew by the router instead)."""
+        held, record = state.get("held_identifications"), None
+        if held and state.get("photo_hypotheses"):
+            held, record = evidence.merge_photos(held, state["photo_hypotheses"])
+        elif held and _typed_answer(state):
+            held, record = evidence.merge_text(held, _analysis(state).criteria_update, _criteria(state),
+                                               state["item_kind"])
+        return {**({"clarification": record} if record else {}),"catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
+                **({"identifications": held} if held is not None else {}), "held_identifications": None,
+                "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
+                "review_next": None}
 
     def compare_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """Local ranking by independent evidence and the presentation policy (no LLM call)."""
@@ -765,10 +825,91 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             deps.store.choose(runtime.context.chat_id, chosen)
         names = ", ".join(render.own_name(ref) for ref in mine)
         model_names = ", ".join(render.own_name(ref, catalog_id=False) for ref in mine)
-        reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED
+        goals = has_goals(state)
+        reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED_GOALS if goals else replies.MINE_SAVED
         return {**_say(reply.format(names=names, kind=state["item_kind"]),
                        model_text=reply.format(names=model_names, kind=state["item_kind"])), "mine_number": None,
-                "selected_item_ids": chosen}
+                "selected_item_ids": chosen, "goal_event": "confirmed" if goals and not thematic else None}
+
+    def goal_job(state: SearchState, runtime: Runtime[ChatContext], event: dict) -> goal_agent.GoalJob:
+        """What the goals tools may work with in this run: our own data, the profile country, the limits."""
+        user_id = runtime.context.user_id
+        selected = set(state.get("selected_item_ids", []))
+        return goal_agent.GoalJob(
+            kind=state["item_kind"], items=goal_agent.items_of(
+                shown(state), state["item_kind"], selected, render.status_label,
+                lambda ref: deps.memory.get(runtime.context.chat_id, ref.catalog_key) if ref.catalog_key else None),
+            country=deps.country_of(user_id) if deps.country_of else offers.DEFAULT,
+            wants=state.get("wants") or {}, event=event, user_id=user_id,
+            history_writer=getattr(deps.brain, "history", None), offer_search=deps.offer_search,
+            offer_judge=getattr(deps.brain, "judge_offers", None),
+            allowance=deps.shop_allowance, history=json.loads(json.dumps(state.get("history") or {})),
+            shop=json.loads(json.dumps(state.get("shop") or {})), searched=list(state.get("shop_searched") or []))
+
+    def goal_update(state: SearchState, job: goal_agent.GoalJob) -> dict:
+        """The goals' results for the state, and a history message for each fuller story written."""
+        names = {item.ref_id: item for item in job.items.values()}
+        messages = []
+        for ref_id, part in job.written:
+            item = names.get(ref_id)
+            if part != "detail" or item is None or item.facts is None:
+                continue
+            text = job.history[ref_id]["detail"]
+            history = {"number": item.number, "name": item.facts.name, "text": text}
+            messages.append(AIMessage(f"**History: {item.facts.name}**\n\n{text}", id=str(uuid.uuid4()),
+                                      additional_kwargs={render.HISTORY_KEY: history}))
+        return {"messages": messages, "history": job.history, "shop": job.shop, "shop_searched": job.searched}
+
+    def pursue_goals(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The goals agent (app/agent/goal_agent.py): history and shop offers, as the customer's goals and the
+        agent's own reading of the evidence and of each tool's outcome decide. Runs after a new list or a confirmed
+        result in a chat with goals, and on the History / Where to buy buttons."""
+        request = state.get("goal_request")
+        if request:
+            event = {"type": "customer_asked", "goal": request["goal"], "number": request["number"]}
+        elif state.get("goal_event") == "confirmed":
+            selected = set(state.get("selected_item_ids", []))
+            event = {"type": "confirmed", "numbers": [n for n, r in shown(state).items() if r.id in selected]}
+        else:
+            event = {"type": "new_list"}
+        job = goal_job(state, runtime, event)
+        clear = {"goal_request": None, "goal_event": None}
+        if deps.search_model is None:
+            return {**clear, "goals": {"outcome": "no_model", "event": event["type"]}}
+        context = ToolContext(user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
+                              phase=state.get("phase") or "results", enabled=tools_on(runtime),
+                              revision=state.get("published_revision") or 0,
+                              services={"facts": qa_facts(state, runtime)})
+        turn = budget.current()
+        if turn is not None:  # its own bounded share of the message's budget, once per message
+            turn.grant("model_calls", goal_agent.MAX_ROUNDS + goal_agent.MAX_SHOP_REQUESTS,
+                       "customer_goals_model_calls")
+            turn.grant("tool_calls", goal_agent.MAX_ROUNDS * 2, "customer_goals_tool_calls")
+        result = goal_agent.run(deps.search_model, deps.registry, context, job)
+        update = goal_update(state, job)
+        if result.note:
+            update["messages"] = [*update["messages"], *_say(result.note)["messages"]]
+        if request and not update["messages"] and not job.shop and not job.written:
+            update["messages"] = _say(replies.GOAL_NOT_DONE)["messages"]
+        return {**update, **clear, "goals": result.to_dict() | {"event": event["type"]}}
+
+    def goal_note(job: goal_agent.GoalJob) -> str:
+        """The customer's goals and profile country for the QA agent's instructions (trusted, our own data)."""
+        goals = [g for g in ("history", "buy") if job.wants.get(g)]
+        return (f"The customer's goals in this chat: {', '.join(goals) or 'none ticked'}. Their profile country for "
+                f"shop searches: {offers.COUNTRIES[job.country].name}.")
+
+    def qa_facts(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """Our own facts per listed number, for get_identification (QA and goals agents)."""
+        return {n: {"catalog_record": bool(r.numista_id), "found_by": r.found_by, "confidence": r.confidence,
+                    "verification": r.verification, "verification_means": evaluation.VERIFICATION_MEANS,
+                    "theme_status": r.theme_status,
+                    "our_identification": evaluation.stated_identification(
+                        r, deps.memory.get(runtime.context.chat_id, r.catalog_key) if r.catalog_key else None),
+                    "provenance": "our sourced reference notes" if r.identification and
+                    r.identification.source == "reference" else "our model's hypothesis, not verified by the "
+                                                                "catalog"}
+                for n, r in _on_screen(state).items()}
 
     def answer_question(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The question-answering agent gets only our own data: list numbers and our LLM identification (on demand,
@@ -777,28 +918,24 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         analysis = _analysis(state)
         focus = () if analysis.refers_to_all else tuple(n for n in analysis.selected_numbers if n in screen)
         selected = set(state.get("selected_item_ids", []))
+        job = goal_job(state, runtime, {"type": "conversation"})
         context = QAContext(
             kind=state["item_kind"],
             numbers=tuple(screen),
             selected_numbers=tuple(n for n, r in screen.items() if r.id in selected),
-            facts={n: {"catalog_record": bool(r.numista_id), "found_by": r.found_by, "confidence": r.confidence,
-                       "verification": r.verification, "verification_means": evaluation.VERIFICATION_MEANS,
-                       "theme_status": r.theme_status,
-                       "our_identification": evaluation.stated_identification(
-                           r, deps.memory.get(runtime.context.chat_id, r.catalog_key) if r.catalog_key else None),
-                       "provenance": "our sourced reference notes" if r.identification and
-                       r.identification.source == "reference" else "our model's hypothesis, not verified by the "
-                                                                   "catalog"}
-                   for n, r in screen.items()},
+            facts=qa_facts(state, runtime),
             focus_numbers=focus,
             question=state.get("pending_question"),
             general=not screen and state.get("phase") not in AFTER_RESULTS,  # asked before any list
             user_id=runtime.context.user_id, chat_id=runtime.context.chat_id,
             phase=state.get("phase") or "results", enabled_tools=tools_on(runtime),
+            goals=job if screen else None, goal_note=goal_note(job) if screen else "",
         )
         conversation = [render.for_model(m) for m in state["messages"] if isinstance(m, (HumanMessage, AIMessage))]
         result = deps.qa_agent.invoke({"messages": conversation}, context=context)
-        return {**_say(str(result["messages"][-1].content)), "pending_question": None}
+        update = goal_update(state, job) if screen else {"messages": []}
+        answer = _say(str(result["messages"][-1].content))["messages"]
+        return {**update, "messages": [*answer, *update["messages"]], "pending_question": None}
 
     def verify_candidate(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """"Check in catalog" under an AI suggestion: ONE targeted lookup for that suggestion only (none when the
@@ -855,8 +992,14 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "set_period"
         if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
             return "mark_mine"  # the "This is mine" button
+        if state.get("phase") in AFTER_RESULTS and state.get("not_mine_number"):
+            return "not_mine"  # "This is not mine" under the only item
+        if state.get("phase") in AFTER_RESULTS and state.get("goal_request"):
+            return "pursue_goals"  # History / Where to buy under a result: the goals agent decides how
         if state.get("phase") in AFTER_RESULTS and state.get("verify_number"):
             return "verify_candidate"  # the "Check in catalog" button: one targeted lookup
+        if state.get("show_held") and state.get("held_hits"):
+            return "rerank_held"  # "Show the results now" while the review step's question is open
         if state.get("more_search"):
             return "search_more"  # the "one more search" button: exactly one more lookup
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
@@ -903,11 +1046,19 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return "mark_mine" if analysis.intent == "select" else "answer_question"
 
     def route_after_reject(state: SearchState) -> str:
+        if state.get("not_mine_number"):
+            return "not_mine"
         update = _analysis(state).criteria_update
         return "merge_criteria" if update and update.states_something() else "ask_more_details"
 
     def route_on_decision(state: SearchState) -> str:
         decision = decision_of(state)
+        if state.get("held_hits"):  # the answer to the review step's question: rank the kept results again
+            if _typed_answer(state) and not evidence.continues(state.get("held_identifications"), evidence.text_claims(
+                    state.get("held_identifications") or [], _analysis(state).criteria_update, _criteria(state),
+                    state["item_kind"]), by_years=True):
+                return "identify_item"  # another item, or other years than the kept results were looked up for
+            return "rerank_held"
         if decision.action == "ask_period" and _criteria(state).era == "old":
             return "ask_years"
         return {"ask": "ask_clarification", "ask_period": "ask_period", "overview": "name_currency",
@@ -917,6 +1068,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def route_after_photos(state: SearchState) -> str:
         """Photos read: our hypotheses from them are searched at once (the photos are the full description); none
         (no country could be read): the clarification policy, as after a description. Unusable photos: done."""
+        if state.get("held_hits") and state.get("phase") != "await_photos" and evidence.continues(
+                state.get("held_identifications"), state.get("photo_hypotheses")):
+            return "rerank_held"  # a photo of the other side, asked by the review step: rank the kept results
+        # A photo of another item (another country or face value): searched as a new item, never merged into the
+        # kept results (the search drops them).
         if state.get("photo_hypotheses"):
             return "identify_item"
         return END if state.get("phase") == "await_photos" else route_on_decision(state)
@@ -942,6 +1098,16 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def route_after_compare(state: SearchState) -> str:
         """Nothing linked: say so (not a list of the country). Too many to show: more details first."""
+        if search_flow.should_review(deps, state, objective_of(state)):
+            return "review_search"  # unclear: our model chooses one more search, a question, or the list
+        return route_after_review(state)
+
+    def route_after_review(state: SearchState) -> str:
+        action = state.get("review_next")  # set by the review step, cleared when done
+        if action == "search":
+            return "search_follow_up"
+        if action == "ask" and state.get("agent_question"):
+            return "ask_clarification"
         if state.get("search_outcome") in ("unconfirmed", "empty"):
             if not state.get("catalog_hits"):  # no record and no suggestion to show
                 decision = state.get("search_decision") or {}
@@ -953,6 +1119,15 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                 and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS:
             return "ask_clarification"
         return "name_items"
+
+    def has_goals(state: SearchState) -> bool:
+        wants = state.get("wants") or {}
+        return bool(wants.get("history") or wants.get("buy")) and deps.search_model is not None
+
+    def route_after_presenting(state: SearchState) -> str:
+        """A new list or a confirmed result in a chat with goals (history, buying): the goals agent next.
+        Without goals there is nothing to decide: the reply is complete."""
+        return "pursue_goals" if has_goals(state) else END
 
     def route_after_pictures(state: SearchState) -> str:
         return "present_overview" if state.get("overview") else "present_results"
@@ -970,12 +1145,14 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     reply_nodes = (ask_item_kind, ask_description, ask_period, ask_years, reply_not_english,
                reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
-               present_results, mark_mine, show_considered, verify_candidate,
+               not_mine, show_considered, verify_candidate,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
     steps = (set_item_kind, set_era, set_method, read_photos, set_period, analyze_input, defect_notice, merge_criteria,
              note_details,
              reject_results,
-             identify_item, search_catalog, search_more, compare_results, name_items, rank_results, find_pictures,
+             identify_item, search_catalog, search_more, compare_results, review_search, search_follow_up, rerank_held,
+             name_items, rank_results, find_pictures,
+             present_results, mark_mine, pursue_goals,
              name_currency,
              browse_currency)
     for node in (*steps, *reply_nodes):
@@ -987,6 +1164,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges(
         START, route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",
+         "not_mine", "rerank_held", "pursue_goals",
          "search_more", "verify_candidate", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", END)
     graph.add_edge("set_era", "ask_description")
@@ -994,22 +1172,26 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
     decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
-               "identify_item"]
+               "identify_item", "rerank_held"]
     graph.add_conditional_edges("note_details", route_after_note,
                                 ["mark_mine", "answer_question", "show_considered", "search_more", "merge_criteria",
                                  *decided])
-    graph.add_conditional_edges("reject_results", route_after_reject, ["merge_criteria", "ask_more_details"])
+    graph.add_conditional_edges("reject_results", route_after_reject, ["merge_criteria", "ask_more_details", "not_mine"])
     graph.add_conditional_edges("merge_criteria", route_on_decision, decided)
     graph.add_conditional_edges("set_period", route_after_period, decided)
     graph.add_conditional_edges("read_photos", route_after_photos, [*decided, END])
     graph.add_edge("identify_item", "search_catalog")
-    for search_node in ("search_catalog", "search_more"):
+    for search_node in ("search_catalog", "search_more", "search_follow_up"):
         graph.add_conditional_edges(search_node, route_after_search,
                                     ["report_search_error", "report_no_results", "compare_results",
                                      "ask_clarification", "report_without_catalog"])
     graph.add_conditional_edges("compare_results", route_after_compare,
                                 ["ask_clarification", "name_items", "report_unconfirmed", "report_no_results",
-                                 "report_without_catalog"])
+                                 "report_without_catalog", "review_search"])
+    graph.add_conditional_edges("review_search", route_after_review,
+                                ["search_follow_up", "ask_clarification", "name_items", "report_unconfirmed",
+                                 "report_no_results", "report_without_catalog"])
+    graph.add_edge("rerank_held", "compare_results")
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
     graph.add_edge("name_items", "rank_results")  # then our model's ranking with tools
     graph.add_conditional_edges(
@@ -1020,6 +1202,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("name_currency", route_after_naming, ["browse_currency", END])
     graph.add_conditional_edges("browse_currency", route_after_browse,
                                 ["report_search_error", "name_items", "report_no_overview"])
+    graph.add_conditional_edges("present_results", route_after_presenting, ["pursue_goals", END])
+    graph.add_conditional_edges("mark_mine", route_after_presenting, ["pursue_goals", END])
+    graph.add_edge("pursue_goals", END)
     for node in reply_nodes:
         graph.add_edge(node.__name__, END)
     return graph.compile(checkpointer=checkpointer, name="banknote_search")

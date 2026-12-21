@@ -73,6 +73,17 @@
       timezone.value = zone;
     }
   });
+  // The profile country: where "Where to buy" searches shops (shared with the app).
+  const country = document.querySelector("[data-country]");
+  let code = country?.value;
+  country?.addEventListener("change", async () => {
+    if (await save(script.dataset.countryUrl, { country: country.value },
+                   "Saved. Shop offers are searched in this country.")) {
+      code = country.value;
+    } else {
+      country.value = code;
+    }
+  });
 
   const photos = document.querySelector("[data-store-photos]");
   photos?.addEventListener("change", async () => {

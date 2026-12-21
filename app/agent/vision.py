@@ -29,7 +29,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.agent import countries, prompts
+from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
 from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS
 
@@ -147,6 +147,7 @@ class RecentPhotos:
 
     MAX_AGE = 3600
     MAX_CHATS = 200
+    MAX_PHOTOS = 4  # per chat: both sides of one item, sent in one turn or two
 
     def __init__(self, clock=None) -> None:
         import threading
@@ -156,11 +157,15 @@ class RecentPhotos:
         self._photos: dict[str, tuple[float, list[str]]] = {}
         self._lock = threading.Lock()
 
-    def keep(self, chat_id: str, photos: list[str]) -> None:
+    def keep(self, chat_id: str, photos: list[str], add: bool = False) -> None:
+        """This turn's photos; `add`: they show the other side of the item already kept (the review step asked
+        for it), so both sides are compared, not only the last one (live 21 Dec 2026). Otherwise they replace the
+        earlier ones: a photo of another item is never compared as if it were the same."""
         with self._lock:
             self._expire()
-            self._photos.pop(chat_id, None)
-            self._photos[chat_id] = (self._clock(), list(photos))
+            earlier = self._photos.pop(chat_id, None)
+            kept = [*(earlier[1] if add and earlier else []), *photos][-self.MAX_PHOTOS:]
+            self._photos[chat_id] = (self._clock(), kept)
             while len(self._photos) > self.MAX_CHATS:
                 self._photos.pop(next(iter(self._photos)))
 
@@ -256,24 +261,9 @@ def _metadata_run(name: str, config: dict | None, inputs: dict):
 
 
 # --- From readings to the search ---------------------------------------------------------------------------------
-def _value(denomination: str | None) -> str:
-    match = re.search(r"\d[\d\s.,']*", denomination or "")
-    return re.sub(r"\D", "", match.group(0)) if match else ""
-
-
-def _places(country: str | None) -> set[str]:
-    return set(countries.find_places(country).countries) if country else set()
-
-
 def same_item(a: PhotoReading, b: PhotoReading) -> bool:
     """Front and back of one item unless they clearly disagree (another country or face value)."""
-    value_a, value_b = _value(a.denomination), _value(b.denomination)
-    if value_a and value_b and value_a != value_b:
-        return False
-    places_a, places_b = _places(a.country), _places(b.country)
-    if places_a and places_b:
-        return bool(places_a & places_b)
-    return not (a.country and b.country and a.country.lower() != b.country.lower())
+    return evidence.compatible(a.denomination, a.country, b.denomination, b.country)
 
 
 def groups(readings: list[PhotoReading], kind: str) -> list[list[PhotoReading]]:
@@ -346,11 +336,12 @@ def identification(group: list[PhotoReading]) -> Identification | None:
     return Identification(title=title, country=country, denomination=value, currency=currency,
                           year_from=year_from, year_to=year_to if year_to and year_from and year_to >= year_from
                           else year_from, pick=_first(group, "pick"), unit=_first(group, "unit"),
-                          description="Read from the customer's photo.", obverse=side_text.get("obverse") or None,
+                          description=PHOTO_DESCRIPTION, obverse=side_text.get("obverse") or None,
                           reverse=side_text.get("reverse") or None,
                           country_read=read if (read := _first(group, "country")) != country else None)
 
 
+PHOTO_DESCRIPTION = evidence.PHOTO_DESCRIPTION
 SIDE_WORDS = {"obverse": "front", "reverse": "back", "unknown": ""}
 
 

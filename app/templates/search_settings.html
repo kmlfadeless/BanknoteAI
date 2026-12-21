@@ -38,6 +38,17 @@
     </select>
 </section>
 <section class="settings-card">
+    <h2><label for="country">Your country</label></h2>
+    <p><small>Shop offers ("Where to buy") are searched in this country, for you on the website and in the app. Only
+    the item's value, currency, issuer, years and this country are searched; nothing about you. Your device's location is never
+    used.</small></p>
+    <select id="country" data-country>
+        {% for option in countries %}
+        <option value="{{ option.code }}" {% if option.code == country %}selected{% endif %}>{{ option.name }}</option>
+        {% endfor %}
+    </select>
+</section>
+<section class="settings-card">
     <h2>Your account</h2>
     <p><small><strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved
     photos, your usage records and your settings. You stay signed in and can start again.<br>
@@ -61,5 +72,6 @@
 <p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
 <script src="{{ url_for('static', filename='settings.js') }}" data-model-url="{{ url_for('chat.save_model_choice') }}"
         data-photos-url="{{ url_for('chat.save_photo_setting') }}" data-timezone-url="{{ url_for('chat.save_timezone') }}"
+        data-country-url="{{ url_for('chat.save_country') }}"
         data-clear-url="{{ url_for('chat.clear_account') }}" data-remove-url="{{ url_for('chat.remove_account') }}"></script>
 {% endblock %}

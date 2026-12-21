@@ -15,11 +15,12 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import devlog, render, vision
+from app.agent import devlog, evidence, goal_agent, render, vision
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
@@ -37,11 +38,12 @@ from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.tools.graph import make_graph_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer
-from app.services import app_tokens, budget, models, photos as photo_store, search_flow, timezones, usage
+from app.services import (app_tokens, budget, models, offers, photos as photo_store, search_flow, timezones,
+                          usage)
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
-                                QuotaPolicy, QuotaRefused)
+                                QuotaPolicy, QuotaRefused, SHOP_LIMIT_MESSAGE, SHOP_PROVIDER)
 
 MAX_MESSAGE_LENGTH = 2000
 # Actions (each a graph run with its own budget of model calls) one customer may have running at once, over all
@@ -52,6 +54,8 @@ MAX_RUNNING_PER_USER = 2
 BUSY_MESSAGE = "Your other answers are still being prepared. Please wait for them to finish, then try again."
 ITEM_KINDS = ("banknote", "coin")
 METHODS = ("description", "photo")
+# The choices ticked at the start of a chat (both off by default), and how the customer's line names them.
+WANTS = {"history": "its history", "buy": "where to buy it"}
 log = logging.getLogger(__name__)
 PERIODS = {"modern": "Modern", "historical": "Historical", "old": "Historical", "unknown": "Unknown"}
 
@@ -188,15 +192,54 @@ class ChatService:
         messages = [self._as_dict(chat_id, m) for m in state.get("messages", [])
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
-                "found_count": self.found_count(chat_id), "mine": _mine(state),
+                "found_count": self.found_count(chat_id), "mine": _mine(state), "not_mine": _not_mine(state),
+                "held": bool(state.get("held_hits")), "wants": state.get("wants") or {}, "goals": _goals(state),
                 "photo_offered": bool(state.get("photo_offered"))}
 
-    def choose_kind(self, user_id: str, chat_id: str, kind: str) -> dict:
-        """A click on "Banknote" or "Coin". Program logic: no LLM call."""
+    def choose_kind(self, user_id: str, chat_id: str, kind: str, wants: object = None) -> dict:
+        """A click on "Banknote" or "Coin", with the choices ticked above them (both off by default): "Tell me about
+        its history" (More details opens by itself on the first result) and "I want to buy one" (where to buy it is
+        shown at once). Program logic: no LLM call."""
         if kind not in ITEM_KINDS:
             raise ChatStateError("Choose a banknote or a coin.")
-        return self._run(user_id, chat_id, {"messages": [HumanMessage(kind.capitalize())], "item_kind": kind},
+        chosen = {k: bool(wants.get(k)) for k in WANTS} if isinstance(wants, dict) else dict.fromkeys(WANTS, False)
+        also = [WANTS[k] for k in WANTS if chosen[k]]
+        text = kind.capitalize() + (f" (also: {' and '.join(also)})" if also else "")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(text)], "item_kind": kind, "wants": chosen},
                          lambda phase: phase == "choose_kind", "Banknote or coin was already chosen in this chat.")
+
+    def item_history(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """**History** under a listed result: the customer's request goes to the goals agent, which decides how to
+        answer it (app/agent/goal_agent.py). An existing story is not written again."""
+        return self._goal(user_id, chat_id, "history", number, revision, "Tell me the history of number {n}")
+
+    def where_to_buy(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """**Where to buy** under a listed result: the goals agent chooses the shop search (provider, detail) and
+        reacts to its outcome; the server enforces the profile country and the daily shop limit."""
+        return self._goal(user_id, chat_id, "buy", number, revision, "Where can I buy number {n}?")
+
+    def _goal(self, user_id: str, chat_id: str, goal: str, number: object, revision: object, said: str) -> dict:
+        number = _number(number)
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        ref = self._listed(state, number)
+        if ref is None:
+            raise ChatStateError("That item is not in the list any more.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(said.format(n=number))],
+                                            "goal_request": {"goal": goal, "number": number}},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.")
+
+    def country_of(self, user_id: str | None) -> str:
+        """The customer's profile country (Settings; shared by the website and the app): where shop searches
+        look. Germany for accounts that never chose one. Never inferred from the item, language or device."""
+        chosen = self.preferences.get(user_id, offers.PREFERENCE) if user_id else None
+        return chosen if offers.valid(chosen) else offers.DEFAULT
+
+    def set_country(self, user_id: str, code: object) -> dict:
+        if not offers.valid(code):
+            raise ChatStateError("Choose a country from the list.")
+        self.preferences.set(user_id, offers.PREFERENCE, code)
+        return {"country": code}
 
     def photos_available(self, user_id: str | None) -> bool:
         """Identification by photo: the vision analyzer is there (always, in the app; tests may use the disabled
@@ -253,7 +296,12 @@ class ChatService:
             with ThreadPoolExecutor(max_workers=len(prepared)) as pool:  # each call in a copy of this run's context
                 contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
                 readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
-            self.recent_photos.keep(chat_id, prepared)  # a copy, for the picture check of this search's results
+            # A copy, for the photo comparison of this search's results: added to the photos kept when these show the
+            # other side of the item whose results are held (the review step asked for it), else instead of them.
+            seen = [i.model_dump() for i in (vision.identification(g) for g in vision.groups(readings, kind)) if i]
+            other_side = bool(state.get("held_hits")) and bool(seen) and evidence.continues(
+                state.get("held_identifications"), seen)
+            self.recent_photos.keep(chat_id, prepared, add=other_side)
             prepared.clear()
             for photo in saved:
                 self.photos.save(photo)
@@ -285,6 +333,19 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Number {number} is my {kind}")],
                                             "mine_number": number},
                          lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
+
+    def not_mine(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """"This is not mine" under the only item of a list: it leaves Found, and the reply says how to search
+        again. Program logic: no LLM call."""
+        number = _number(number)
+        state = self._state(chat_id)
+        self._check_revision(state, revision)
+        if self._listed(state, number) is None:
+            raise ChatStateError("That item is not in the list any more.")
+        kind = state.get("item_kind") or "item"
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(f"This is not my {kind}")],
+                                            "not_mine_number": number},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.")
 
     def model_of(self, user_id: str | None) -> str | None:
         """The customer's allowed model choice (None: the defaults)."""
@@ -448,6 +509,14 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage("One more search, please")], "more_search": True},
                          lambda phase: phase in AFTER_RESULTS or phase == "describe",
                          "There is no search to continue right now.")
+
+    def show_held(self, user_id: str, chat_id: str) -> dict:
+        """"Show the results now" while the review step's question is open: the kept results are ranked and shown
+        without a new catalog request. Program logic: the button needs no model call."""
+        if not self._state(chat_id).get("held_hits"):
+            raise ChatStateError("There are no results waiting to be shown.")
+        return self._run(user_id, chat_id, {"messages": [HumanMessage("Show the results now")], "show_held": True},
+                         lambda phase: True, "There are no results waiting to be shown.")
 
     def verify(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
         """"Check in catalog" under an AI suggestion: ONE targeted catalog lookup for that suggestion (never for the
@@ -617,6 +686,8 @@ class ChatService:
         new = [m for m in result["messages"][before:] if isinstance(m, AIMessage)]
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
+                "not_mine": _not_mine(result), "held": bool(result.get("held_hits")),
+                "wants": result.get("wants") or {}, "goals": _goals(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
                 "user_text": str(payload["messages"][0].content) if prepare is not None else None,
@@ -641,6 +712,8 @@ class ChatService:
             reply["picker"] = picker
         if card := render.card_view(message, self._memory, chat_id):
             reply["card"] = card
+        if history := message.additional_kwargs.get(render.HISTORY_KEY):
+            reply["history"] = history  # a history message: shown apart from the catalog details
         return reply
 
     def _state(self, chat_id: str) -> dict:
@@ -659,7 +732,7 @@ class ChatService:
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "", open_source_settings: dict | None = None,
                         quota_settings: dict | None = None, model_choices: str | None = None,
-                        counter_secret: str = "") -> ChatService:
+                        counter_secret: str = "", offer_settings: dict | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
     # Every role uses the default model unless the customer chose another allowed one; reasoning "low" (measured:
@@ -674,6 +747,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     quota: Quota = InMemoryQuota(policy, secret=counter_secret)
     daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
     model_allowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
+    shop_allowance = InMemoryModelAllowance(offers.DAILY_LIMIT, secret=counter_secret, provider=SHOP_PROVIDER,
+                                            message=SHOP_LIMIT_MESSAGE)
     tokens = app_tokens.InMemoryAppTokens()
     tools = make_graph_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
@@ -691,6 +766,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy, secret=counter_secret)
         model_allowance = PostgresModelAllowance(pool, daily_model_calls, secret=counter_secret)
+        shop_allowance = PostgresModelAllowance(pool, offers.DAILY_LIMIT, secret=counter_secret,
+                                                provider=SHOP_PROVIDER, message=SHOP_LIMIT_MESSAGE)
         tokens = app_tokens.PostgresAppTokens(pool)
         settings_store = PostgresToolSettings(pool)
         preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
@@ -720,7 +797,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     # Scheduled expiry, also when nobody uses the app: catalog data and the photos kept for the picture check (one
     # hour), expired app sign-ins, earlier days' usage counters. Once now (older rows from before an update), then
     # every few minutes.
-    cleanups = (service.recent_photos.purge, tokens.purge_expired, quota.purge, model_allowance.purge)
+    cleanups = (service.recent_photos.purge, tokens.purge_expired, quota.purge, model_allowance.purge,
+                shop_allowance.purge)
     for cleanup in cleanups:
         try:
             cleanup()
@@ -735,8 +813,20 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         deps.photo_check = service.check_with_photo
     service.image_analyzer = analyzer
     service.deps = deps
+    # Shop offers: the goals agent's two provider tools; one daily limit per customer across both providers.
+    deps.offer_search = offers.OfferSearch((offer_settings or {}).get("TAVILY_API_KEY", ""), api_key, base_url, model)
+    deps.shop_allowance = shop_allowance
+    deps.country_of = service.country_of
     service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices
     return service
+
+
+def _goals(state: dict) -> dict:
+    """History texts and shop offers of the current list, by list number (shown on the cards; never regenerated
+    on a reload: they are kept with the chat)."""
+    if state.get("phase") not in AFTER_RESULTS:
+        return {"history": {}, "offers": {}}
+    return goal_agent.view(state, shown(state))
 
 
 def _usage_for_customer(turn: dict) -> dict:
@@ -750,6 +840,14 @@ def _mine(state: dict) -> list[int]:
     """The numbers in the latest list the customer marked as theirs (the "Yours" badge)."""
     marked = set(state.get("selected_item_ids") or [])
     return [n for n, ref in shown(state).items() if ref.id in marked] if state.get("phase") in AFTER_RESULTS else []
+
+
+def _not_mine(state: dict) -> list[int]:
+    """The numbers in the latest list the customer said are not theirs (the "Not yours" badge)."""
+    rejected = set(state.get("rejected_item_ids") or [])
+    # an item shown again after a correction (reconsidered) is not marked
+    return [n for n, ref in shown(state).items() if ref.id in rejected and not ref.reconsidered] \
+        if state.get("phase") in AFTER_RESULTS else []
 
 
 def _number(number: object) -> int:

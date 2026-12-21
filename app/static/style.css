@@ -221,7 +221,20 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
                transition: border-color .15s, background .15s; }
 .result-card:hover { border-color: var(--gold); }
 .result-card.is-mine { border-color: var(--green-mid); background: var(--green-soft); }
-.result-about { flex: 1; min-width: 0; }
+.result-card.is-not-mine { opacity: .7; }
+.result-card .not-mine-badge { background: var(--muted); }
+/* The text goes under the pictures when there is no room beside them (a phone), never into a narrow column. */
+.result-about { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+/* The catalog record on Numista: a button, not a small grey link (easy to miss, hard to tap). */
+/* The attribution and the button beside it, apart (side by side when there is room, else the button below). */
+.source-line { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; margin-top: .55rem; }
+.numista-button { display: inline-flex; align-items: center; gap: .35rem; margin: 0;
+                  padding: .35rem .9rem; min-height: 2.4rem; border: 1px solid var(--gold);
+                  border-radius: 999px; background: var(--gold-pale); color: var(--green); font-weight: 600;
+                  font-size: .92rem; line-height: 1.2; text-decoration: none; position: relative; }
+.numista-button:hover { background: var(--gold-light); color: var(--green); }
+.numista-button:focus-visible { outline: 2px solid var(--green-mid); outline-offset: 2px; }
+@media (pointer: coarse) { .numista-button { min-height: 2.75rem; padding: .45rem 1.1rem; } }
 .result-card > .item-more, .result-card > .card-actions { flex: 0 0 100%; margin: 0; }
 .button.small { padding: .3rem .8rem; font-size: .86rem; }
 .result-status { color: var(--muted, #666); }
@@ -248,7 +261,7 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
                 padding-top: .1rem; }
 .item-rows dd { margin: 0; }
 .item-note { color: #8a5a00; font-size: .9rem; }
-.card-actions { display: flex; gap: .5rem; margin-top: .6rem; position: relative; }
+.card-actions { display: flex; gap: .5rem; margin-top: .6rem; position: relative; align-items: center; }
 @media (max-width: 36rem) { .item-rows { grid-template-columns: 1fr; } .item-rows dd { margin-bottom: .35rem; } }
 
 /* --- Found ------------------------------------------------------------------------------------------------------ */
@@ -380,3 +393,45 @@ details.settings-card summary { cursor: pointer; }
     .user button .icon { width: 1.25rem; height: 1.25rem; }
     .composer { bottom: var(--menu-h); }
 }
+
+/* The start choices above Banknote / Coin, and the shop offers under a result */
+.kind-wants { border: 0; margin: 1rem auto 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 1.25rem;
+  justify-content: center; }
+.kind-wants legend { width: 100%; text-align: center; margin-bottom: .35rem; color: var(--muted, #666); font-size: .95rem; }
+.kind-wants label { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.4rem; cursor: pointer; }
+.kind-wants input { width: 1.15rem; height: 1.15rem; }
+.offers { margin-top: .75rem; padding-top: .6rem; border-top: 1px solid var(--line, #ddd); flex-basis: 100%; }
+.offers h4 { margin: 0 0 .4rem; }
+/* Shop offers: a compact table; on a narrow screen each offer is a small card (label: value rows). */
+.offer-table { width: 100%; border-collapse: collapse; margin: 0 0 .5rem; font-size: .92rem; }
+.offer-table th { text-align: left; font-weight: 600; color: var(--muted, #666); font-size: .82rem;
+                  padding: .3rem .5rem; border-bottom: 1px solid var(--line, #ddd); }
+.offer-table td { padding: .45rem .5rem; border-bottom: 1px solid var(--line, #eee); vertical-align: top; }
+.offer-site { color: var(--muted, #666); white-space: nowrap; }
+.offer-title { overflow-wrap: anywhere; }
+.offer-price { font-weight: 600; white-space: nowrap; }
+.offer-no-price { font-weight: 400; color: var(--muted, #666); font-style: italic; }
+.offer-link { text-align: right; white-space: nowrap; }
+.offer-open { font-weight: 600; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);
+                   white-space: nowrap; }
+@media (max-width: 40rem) {
+  .offer-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .offer-table, .offer-table tbody, .offer-table tr, .offer-table td { display: block; width: auto; }
+  .offer-table tr { border: 1px solid var(--line, #ddd); border-radius: 6px; padding: .45rem .65rem;
+                    margin-bottom: .5rem; background: var(--card, #fffdf8); }
+  .offer-table td { border: 0; padding: .1rem 0; text-align: left; white-space: normal; }
+  .offer-table td[data-label="Seller"]::before, .offer-table td[data-label="Price"]::before {
+    content: attr(data-label) ": "; color: var(--muted, #666); font-weight: 400; }
+  .offer-title { font-weight: 600; }
+  .offer-link { padding-top: .3rem; }
+}
+/* History (our model's text) is kept apart from the catalog's details: its own tint and heading */
+.history-intro, .msg-history { background: #f6f1e4; border-left: 3px solid var(--gold, #b8902f); }
+.history-intro { margin-top: .6rem; padding: .5rem .75rem; border-radius: 6px; flex-basis: 100%; }
+.history-intro h4 { margin: 0 0 .25rem; font-size: .95rem; }
+.history-intro p { margin: 0; }
+.button.link-button { background: transparent; border: 1px solid var(--line, #ccc); color: inherit; }
+.offer-ended { font-size: .85rem; color: var(--muted, #666); font-style: italic; }
+.card-actions { flex-wrap: wrap; } /* several actions on a narrow phone: they wrap, none is squeezed */
+.result-card > .offers, .result-card > .history-intro { flex: 0 0 100%; }

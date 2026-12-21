@@ -33,11 +33,12 @@ Cost = Literal["local", "llm", "external", "catalog"]  # catalog: Numista reques
 
 
 class ToolRefused(RuntimeError):
-    """Not allowed in this run (switched off, wrong phase, unavailable, dependency off, budget)."""
+    """Not allowed in this run (switched off, wrong phase, unavailable, dependency off, budget). `reason`: words for
+    the model; `code`: a fixed reason code for the developer log (never the model's arguments or customer data)."""
 
-    def __init__(self, name: str, reason: str) -> None:
+    def __init__(self, name: str, reason: str, code: str = "refused") -> None:
         super().__init__(f"{name}: {reason}")
-        self.name, self.reason = name, reason
+        self.name, self.reason, self.code = name, reason, code
 
 
 @dataclass
@@ -162,11 +163,11 @@ class ToolRegistry:
     def check(self, name: str, context: ToolContext) -> ToolSpec:
         spec = self._specs.get(name)
         if spec is None or spec.tool is None:
-            raise ToolRefused(name, "unknown tool")
+            raise ToolRefused(name, "unknown tool", "unknown_tool")
         if name not in context.enabled:
-            raise ToolRefused(name, "switched off or not available")
+            raise ToolRefused(name, "switched off or not available", "switched_off")
         if spec.phases and context.phase not in spec.phases:
-            raise ToolRefused(name, f"not allowed in phase {context.phase}")
+            raise ToolRefused(name, f"not allowed in phase {context.phase}", "wrong_phase")
         return spec
 
     def call(self, name: str, arguments: dict, context: ToolContext,
@@ -180,13 +181,14 @@ class ToolRegistry:
             try:
                 turn.charge("tool_calls")
             except budget.BudgetExhausted as error:
-                raise ToolRefused(name, "tool budget of this message used up") from error
+                raise ToolRefused(name, "tool budget of this message used up", "tool_budget") from error
         if execute is None:  # the tool's own schema: the same check LangChain makes in `.invoke`, reported as ours
             try:
                 spec.tool.args_schema.model_validate(arguments or {})
             except ValidationError as error:
                 context.calls.append({"tool": name, "outcome": "refused", "ms": 0})
-                raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)") from error
+                raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)",
+                                  "invalid_arguments") from error
         started = time.monotonic()
         outcome = "ok"
         try:
