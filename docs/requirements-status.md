@@ -1,8 +1,8 @@
 # Sprint 3 project (135.md): what was done and what was not
 
-State of the `agentic-review-and-offers` branch (working tree) on 21 December 2026. The site
-https://banknote.lozhkin.dev runs the `main` branch; the review and goals agents, shop offers, the profile country and
-paging of this branch are not deployed until it is merged.
+What the code in this repository implements, task by task. The site https://banknote.lozhkin.dev is deployed from
+the `main` branch (see the README): a feature described here is live once the code that contains it is merged into
+`main` and deployed. Statements about production that have not been checked are marked as not verified.
 
 Status: **Done**, **Partly** (done in part, or done and later changed), **Not done**.
 
