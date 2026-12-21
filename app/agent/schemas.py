@@ -20,6 +20,7 @@ from decimal import Decimal
 from typing import Annotated, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.agent.periods import search_years
 from app.domain.denomination import face_value, unit_of
@@ -362,6 +363,9 @@ class Identification(_YearRange):
     reverse: str | None = Field(None, description="what is on the back, a few words")
     # model: our LLM's own knowledge (a hypothesis); reference: our sourced reference notes (app/knowledge)
     source: Literal["model", "reference"] = "model"
+    # The photo reader's country when the item showed a more specific related issuer (`vision.issuer`): searched
+    # only on "One more search" (`lookup.plan_searches`). Ours, never asked of the model.
+    country_read: SkipJsonSchema[str | None] = None
 
     def years(self) -> str | None:
         """"1961", "1935-1957", or "since 1963" (no last year: still issued)."""

@@ -265,6 +265,45 @@ _GENERIC = {"banknote", "banknotes", "note", "notes", "coin", "coins", "bill", "
             "front", "back", "issue", "state", "bank", "national", "republic", "of", "the", "and", "jpg", "png"}
 
 
+# A state's own name before its form in a file name: "Khorezm People's Soviet Republic", "Russian Empire".
+_STATE_NOUNS = {"republic", "kingdom", "empire", "emirate", "khanate", "sultanate", "principality", "duchy",
+                "confederation"}
+_STATE_FORMS = {"people's", "people’s", "peoples", "soviet", "socialist", "democratic", "federative", "federal",
+                "autonomous", "popular", "islamic", "arab"}
+
+
+def unknown_states(name: str, own_country: str = "") -> list[str]:
+    """States a file names that our country data does not know, so not our item's issuer: the capitalised words
+    before "Republic", "Kingdom", "Empire", ... and its forms ("People's Soviet"). "25 Rubles - Khorezm People's
+    Soviet Republic (1923)" -> ["Khorezm"]: its "Soviet" alone would name the Soviet Union. A known name
+    ("Ukrainian People's Republic", "Central African Republic") or our item's own country is not one."""
+    text = name.replace("_", " ")
+    spans = list(re.finditer(r"[^\W\d_][\w'’]*", text))
+    words = [m.group(0) for m in spans]
+
+    def joined(k: int) -> bool:  # words k-1 and k are one phrase: only spaces between them
+        return not text[spans[k - 1].end():spans[k].start()].strip()
+
+    ours = _words(own_country)
+    unknown = []
+    for i, word in enumerate(words):
+        if word.lower() not in _STATE_NOUNS or not word[0].isupper():
+            continue
+        end = i
+        while end > 0 and joined(end) and words[end - 1].lower() in _STATE_FORMS:
+            end -= 1
+        start = end
+        while start > 0 and joined(start) and words[start - 1][0].isupper() and not canonical_unit(
+                words[start - 1]) and words[start - 1].lower() not in _GENERIC | _STATE_NOUNS | _STATE_FORMS:
+            start -= 1
+        own = " ".join(words[start:end])
+        if not own or _words(own) & ours:
+            continue
+        if not (countries.find_places(own).countries or countries.find_places(f"{own} {word}").countries):
+            unknown.append(own)
+    return unknown
+
+
 def _name(file: str) -> str:
     return re.sub(r"^File:|\.[A-Za-z0-9]+$", "", file)
 
@@ -346,10 +385,13 @@ def fitting(item: ItemDetails, found: list[Picture]) -> list[Picture]:
             dated.add(picture.image)  # names a year of the item: before files without a year
         named_words = _stems(name)
         if not (money & named_words or names_meet(money_words, _words(name)) or codes & _codes(picture.file)
+                or unit and any(canonical_unit(w) == unit for w in _words(name))  # "roubles" for "ruble"
                 or place & named_words and _MONEY.search(name)):
             continue  # the currency, or the country and a word for money ("Ukraine-1992-Bill-100"), must be named
         named = countries.find_places(name.replace("_", " ").replace("-", " "))
         if issuer and named.countries and issuer not in named.countries:  # another country's note
+            continue
+        if unknown_states(name, item.country):  # a state we do not know: another issuer, whatever "Soviet" says
             continue
         kept.append(picture)
     return [p for p in kept if p.image in dated] + [p for p in kept if p.image not in dated]
