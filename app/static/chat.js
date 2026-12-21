@@ -15,11 +15,19 @@
   const photoFiles = document.getElementById("photo-files");
   const photoPreviews = document.getElementById("photo-previews");
   const photoProblem = document.getElementById("photo-problem");
-  const photoSend = document.getElementById("photo-send");
   const photoDescribe = document.getElementById("photo-describe");
+  // One primary action: the composer's Send button sends the text, or (in the upload step) the chosen photos.
+  const sendButton = document.getElementById("send");
+  let photos = []; // the photos chosen in the upload step (sent with the Send button)
   const placeholder = input.placeholder;
-  // The keys for pasting a photo, named in the text box while it waits for photos.
-  const PASTE_KEYS = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘+V" : "Ctrl+V";
+  // The keys for pasting a photo (shown as keycaps in the upload step); touch screens get no keyboard hints.
+  const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const PASTE_KEYS = MAC ? "⌘+V" : "Ctrl+V";
+  const TOUCH_ONLY = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  document.querySelectorAll("[data-paste-modifier]").forEach((key) => {
+    key.textContent = MAC ? "⌘" : "Ctrl";
+    if (MAC) key.setAttribute("title", "Command");
+  });
 
   const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const render = (text) =>
@@ -104,7 +112,7 @@
 
   // A result list: every item with its pictures and short facts; its "More details" are asked from the server when
   // opened (the full catalog data costs one request, the first time). The whole list is the answer (in Found);
-  // "This is mine" under an item narrows Found to it (not for a currency overview: the whole collection was asked).
+  // "Confirm match" under an item narrows Found to it (not for a currency overview: the whole collection was asked).
   // Only the latest list takes clicks; the text box stays open for questions and "not this one, it has ...".
   const pickers = [];
   function lockPickers() {
@@ -271,17 +279,19 @@
   }
 
   // The assistant asked before showing unclear results: they can be shown at once (kept, no new catalog request).
-  function addShowHeld(after) {
+  // The label says what is skipped: "Continue without another photo" or "Skip this question and show results".
+  function addShowHeld(after, label) {
     if (!after || !script.dataset.showHeldUrl) return;
+    label = label || "Skip this question and show results";
     const actions = document.createElement("div");
     actions.className = "card-actions";
     const show = document.createElement("button");
     show.type = "button";
     show.className = "button secondary small";
-    show.textContent = "Show the results now";
+    show.textContent = label;
     show.addEventListener("click", () => {
       actions.remove();
-      post(script.dataset.showHeldUrl, {}, "Show the results now", [show]);
+      post(script.dataset.showHeldUrl, {}, label, [show]);
     });
     actions.appendChild(show);
     after.appendChild(actions);
@@ -318,7 +328,7 @@
     });
   }
 
-  // "This is not mine" was pressed (or the chat is loaded again after it): the card says so, its button goes.
+  // "Not this one" was pressed (or the chat is loaded again after it): the card says so, its button goes.
   function markNotMine(div, numbers) {
     const rejected = [].concat(numbers).map(String);
     div.querySelectorAll(".result-card").forEach((card) => {
@@ -440,14 +450,15 @@
     div.querySelectorAll(".result-card").forEach((card) => {
       const number = card.dataset.number;
       const history = (goals.history || {})[number] || {};
-      if (history.intro && !card.querySelector(".history-intro")) {
+      // What the customer asked for is its own chat message (below): the card shows only the start-of-chat goals.
+      if (history.intro && !history.intro_in_chat && !card.querySelector(".history-intro")) {
         const box = document.createElement("div");
         box.className = "history-intro";
         box.innerHTML = `<h4>History</h4><p>${render(history.intro)}</p>`;
         card.appendChild(box);
       }
       const shop = (goals.offers || {})[number];
-      if (shop) showOffers(card, shop);
+      if (shop && !shop.in_chat) showOffers(card, shop);
       // The buttons follow what is already shown (from the saved chat: a reload asks nothing again). An
       // introduction is shown: "Full history"; the full story is in the chat: no button that would write it
       // again. Offers are shown: no Where to buy; a failed search or none found: it stays, to try again.
@@ -462,15 +473,28 @@
   }
 
   // Shop offers: links as found by a web search (untrusted pages, opened in a new tab), prices as the page wrote
-  // them. A table (seller, listing, price, link); on a narrow screen each row becomes a small card (CSS).
-  function showOffers(card, shop) {
+  // them. A table (seller, listing, price, link); on a narrow screen each row becomes a small card (CSS). On a card
+  // (the start-of-chat goal) with its heading; in the message that answers Where to buy, the message says it.
+  function showOffers(card, shop, inMessage = false) {
     card.querySelector(".offers")?.remove();
     const box = document.createElement("div");
     box.className = "offers";
-    const heading = document.createElement("h4");
-    heading.textContent = `Where to buy, in ${shop.country}`;
-    box.appendChild(heading);
+    if (shop.replaced) {
+      const note = document.createElement("p");
+      note.className = "source";
+      note.textContent = "A newer shop search for this item replaced these offers: see further down.";
+      box.appendChild(note);
+      card.appendChild(box);
+      return;
+    }
+    if (!inMessage) {
+      const heading = document.createElement("h4");
+      heading.textContent = `Where to buy, in ${shop.country}`;
+      box.appendChild(heading);
+    }
     if (!(shop.offers || []).length) {
+      if (inMessage) return; // the message's own text says why
+
       const none = document.createElement("p");
       none.textContent = shop.outcome === "no_relevant_results"
         ? `I found no suitable offer for it in ${shop.country}. You can try again with Where to buy.`
@@ -488,7 +512,10 @@
           `rel="noopener noreferrer nofollow">Open listing <span aria-hidden="true">↗</span></a>`;
         row.innerHTML = `<td class="offer-site" data-label="Seller">${escape(offer.site)}</td>` +
           `<td class="offer-title" data-label="Listing">${escape(offer.title)}` +
-          (offer.completed ? ' <span class="offer-ended">completed auction</span>' : "") + "</td>" +
+          (offer.completed ? ' <span class="offer-ended">completed auction</span>' : "") +
+          (MARKET_TAGS[offer.market] ? ` <span class="offer-market">${MARKET_TAGS[offer.market]}</span>` : "") +
+          (offer.fit === "same_type" ? ' <span class="offer-market">variant not confirmed</span>' : "") +
+          "</td>" +
           `<td class="offer-price" data-label="Price">${offer.price ? escape(offer.price)
             : '<span class="offer-no-price">see listing</span>'}</td>` +
           `<td class="offer-link">${link}</td>`;
@@ -630,11 +657,19 @@
     return div;
   }
 
+  // Where a seller is, as the server assessed it: local sellers need no tag;
+  // those not serving the country are never shown.
+  const MARKET_TAGS = { ships_here: "ships to your country", unknown: "location not confirmed" };
+
   function addMessage(m, active = false) {
     if (m.picker) return addPicker(m.picker, active);
     if (m.card) return addCards(m.card);
     const div = add(m.role, m.text);
     if (m.history) div.classList.add("msg-history"); // our model's history text: apart from the catalog details
+    if (m.offers) { // the answer to Where to buy: its own message, the offers kept with the chat
+      div.classList.add("msg-offers");
+      showOffers(div, m.offers, true);
+    }
     if (m.photos?.length) div.appendChild(savedPhotos(m.photos));
     return div;
   }
@@ -662,11 +697,58 @@
 
   // The chat's name in the list: it changes with the first description.
   function showTitle(title) {
+    if (title) document.getElementById("delete-chat").dataset.title = title;
     const link = document.querySelector(".chat-list li[data-current] a");
     if (!title || !link || link.title === title) return;
     link.title = title;
     link.firstChild.textContent = `${title} `;
   }
+
+  // The chat list: the server sends the 10 latest chats; the next 10 come when the list is scrolled near its end
+  // (or with "Load more chats"), one request at a time, until there are no more. Entries already shown are never
+  // added twice. Scrolling the conversation itself loads nothing.
+  const chatList = document.querySelector(".chat-list");
+  const chatItems = document.getElementById("chat-items");
+  const chatsMore = document.getElementById("chats-more");
+  const chatsLoading = document.getElementById("chats-loading");
+  let chatsNext = chatItems.dataset.next || null;
+  let loadingChats = false;
+  async function moreChats() {
+    if (!chatsNext || loadingChats) return;
+    loadingChats = true;
+    chatsLoading.hidden = false;
+    chatsMore.disabled = true;
+    try {
+      const url = `${chatItems.dataset.pageUrl}&before=${encodeURIComponent(chatsNext)}`;
+      const response = await fetch(url, { headers: { Accept: "application/json" } });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || response.statusText);
+      const box = document.createElement("template");
+      box.innerHTML = data.html;
+      box.content.querySelectorAll("li[data-id]").forEach((li) => {
+        if (!chatItems.querySelector(`li[data-id="${CSS.escape(li.dataset.id)}"]`)) chatItems.appendChild(li);
+      });
+      chatsNext = data.next || null;
+    } catch (error) {
+      chatsLoading.textContent = `Could not load more chats: ${error.message}`;
+      chatsLoading.hidden = false;
+      loadingChats = false;
+      chatsMore.disabled = false;
+      return;
+    }
+    loadingChats = false;
+    chatsLoading.hidden = true;
+    chatsMore.disabled = false;
+    chatsMore.hidden = !chatsNext;
+  }
+  function fillChats() { // a short list (or one an entry just left) gets the next page while there is room
+    if (chatsNext && chatList.scrollHeight <= chatList.clientHeight + 120) moreChats();
+  }
+  chatsMore.addEventListener("click", moreChats);
+  fillChats();
+  chatList.addEventListener("scroll", () => {
+    if (chatList.scrollTop + chatList.clientHeight >= chatList.scrollHeight - 120) moreChats();
+  }, { passive: true });
 
   // Kind: only its buttons. Period: its buttons, and the text box for typing the years instead. Before the first
   // description: By photo / By description, and the text box. The upload step: the photo panel; the text box
@@ -682,12 +764,25 @@
     periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
     photoPanel.hidden = phase !== "await_photos";
     const awaiting = phase === "await_photos";
-    input.disabled = awaiting;
-    form.querySelector("button").disabled = awaiting;
-    input.placeholder = awaiting ? `You can paste a photo right now: press ${PASTE_KEYS}` : placeholder;
+    input.disabled = awaiting; // the upload step takes photos only (or "Describe instead")
+    form.classList.toggle("photo-mode", awaiting);
+    input.placeholder = !awaiting ? placeholder
+      : TOUCH_ONLY ? "Add a photo above, then press Send photo"
+        : `Add a photo above (or paste it: ${PASTE_KEYS}), then press Send photo`;
+    updateSend();
     const picker = phase === "choose_kind" ? kindPicker : phase === "choose_method" ? methodPicker : null;
     form.hidden = picker !== null;
     if (!picker && !awaiting) input.focus({ preventScroll: true });
+  }
+
+  // The Send button: "Send" for text; in the upload step "Send photo" / "Send 2 photos", active (green) only once a
+  // photo is chosen, disabled while a message is on its way.
+  function updateSend(label = null) {
+    const photoMode = phaseNow === "await_photos";
+    const ready = photoMode && photos.length > 0;
+    sendButton.textContent = label || (!photoMode ? "Send" : photos.length === 2 ? "Send 2 photos" : "Send photo");
+    sendButton.classList.toggle("confirm", ready);
+    sendButton.disabled = waiting || (photoMode && !ready);
   }
 
   // Following the conversation. While the customer waits, the page stays at the bottom: the waiting steps grow,
@@ -745,10 +840,12 @@
       wants = data.wants || wants;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
       if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
-      if (data.held) addShowHeld(added[added.length - 1]);
+      if (data.held) addShowHeld(added[added.length - 1], data.held_label);
       applyGoals(data.goals);
       if (data.usage) addUsage(added[added.length - 1], data.usage.message);
-      first = following ? added[0] : null;
+      // What the customer asked for with a button (offers, history) is always brought into view.
+      const asked = added.find((div, i) => data.messages[i].offers || data.messages[i].history);
+      first = asked || (following ? added[0] : null);
       if (done) done();
       if (pickers.length) markMine(pickers[pickers.length - 1], data.mine || []);
       if (pickers.length && data.not_mine) markNotMine(pickers[pickers.length - 1], data.not_mine);
@@ -766,6 +863,7 @@
     } finally {
       waiting = false;
       controls.forEach((c) => (c.disabled = false));
+      updateSend(); // the Send button follows the phase, not the request that just ended
     }
   }
 
@@ -775,7 +873,7 @@
   wants = view.wants || {};
   const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
   const shown = view.messages.map((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
-  if (view.held) addShowHeld(shown[shown.length - 1]);
+  if (view.held) addShowHeld(shown[shown.length - 1], view.held_label);
   applyGoals(view.goals);
   if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);
   if (pickers.length && view.not_mine) markNotMine(pickers[pickers.length - 1], view.not_mine);
@@ -810,7 +908,6 @@
   // Checked here for a quick answer, and again on the server. Never sent anywhere but our server.
   const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
   const PHOTO_BYTES = 8 * 1024 * 1024;
-  let photos = [];
   function showPhotos(problem = "") {
     photoPreviews.replaceChildren(...photos.map((file, index) => {
       const figure = document.createElement("figure");
@@ -831,7 +928,7 @@
     }));
     photoProblem.textContent = problem;
     photoProblem.hidden = !problem;
-    photoSend.disabled = photos.length === 0;
+    updateSend();
   }
   function addPhotos(files) {
     let problem = "";
@@ -870,8 +967,8 @@
     event.preventDefault();
     addPhotos(images);
   });
-  photoSend.addEventListener("click", () => {
-    if (!photos.length) return;
+  function sendPhotos() {
+    if (!photos.length || waiting) return;
     const body = new FormData();
     photos.forEach((file) => body.append("photos", file));
     const thumbs = document.createElement("div");
@@ -883,11 +980,13 @@
       thumbs.appendChild(img);
     });
     const text = photos.length === 1 ? "1 photo" : `${photos.length} photos`;
-    post(script.dataset.photoUrl, body, text, [photoSend, photoDescribe], () => { photos = []; showPhotos(); },
-         thumbs);
-  });
+    const sending = post(script.dataset.photoUrl, body, text, [sendButton, photoDescribe],
+                         () => { photos = []; showPhotos(); }, thumbs);
+    updateSend("Sending…");
+    return sending;
+  }
   photoDescribe.addEventListener("click", () =>
-    post(script.dataset.methodUrl, { method: "description" }, "By description", [photoSend, photoDescribe]));
+    post(script.dataset.methodUrl, { method: "description" }, "By description", [sendButton, photoDescribe]));
 
   const periodButtons = [...periodPicker.querySelectorAll("button")];
   periodButtons.forEach((button) =>
@@ -904,7 +1003,7 @@
     const current = item.hasAttribute("data-current");
     const count = current ? foundCount : Number(item.dataset.found || 0);
     deleting = { item, current, url: item.dataset.deleteUrl };
-    document.getElementById("delete-name").textContent = item.querySelector("a").title;
+    document.getElementById("delete-name").textContent = item.querySelector("a")?.title || item.dataset.title || "";
     document.getElementById("delete-found").hidden = count === 0;
     document.getElementById("delete-count").textContent = count === 1 ? "1 item" : `${count} items`;
     document.getElementById("delete-keep").hidden = count === 0;
@@ -912,11 +1011,14 @@
     dialog.returnValue = "cancel";
     dialog.showModal();
   }
-  const currentItem = document.querySelector(".chat-list li[data-current]");
-  document.getElementById("delete-chat").addEventListener("click", () => confirmDelete(currentItem));
-  document.querySelectorAll(".chat-delete").forEach((button) =>
-    button.addEventListener("click", () => confirmDelete(button.closest("li"))),
-  );
+  // The button above the chat: the open chat, also when its entry is not loaded in the list (yet).
+  const deleteCurrent = document.getElementById("delete-chat");
+  deleteCurrent.toggleAttribute("data-current", true);
+  deleteCurrent.addEventListener("click", () => confirmDelete(deleteCurrent));
+  chatItems.addEventListener("click", (event) => { // also for entries loaded later
+    const button = event.target.closest(".chat-delete");
+    if (button) confirmDelete(button.closest("li"));
+  });
   dialog.addEventListener("close", async () => {
     if (!deleting || (dialog.returnValue !== "all" && dialog.returnValue !== "keep")) return;
     const { item, current, url } = deleting;
@@ -931,6 +1033,7 @@
       if (!response.ok) throw new Error(data.error || response.statusText);
       if (current) window.location.assign(data.redirect);
       else item.remove();
+      if (!current) fillChats(); // keep the list filled when an entry goes
     } catch (error) {
       add("assistant", `Could not delete the chat: ${error.message}`, "error");
     }
@@ -938,10 +1041,11 @@
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (phaseNow === "await_photos") return sendPhotos();
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
-    post(script.dataset.url, { text }, text, [form.querySelector("button")]);
+    post(script.dataset.url, { text }, text, [sendButton]);
   });
 
   input.addEventListener("keydown", (event) => {
