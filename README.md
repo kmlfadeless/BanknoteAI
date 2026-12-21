@@ -44,8 +44,10 @@ Worked examples: [docs/examples.md](docs/examples.md).
 ## Website and Android app
 
 - **Website:** https://banknote.lozhkin.dev is deployed from the `main` branch: GitHub Actions
-  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Work on another branch reaches the
-  site only once it is merged into `main` and that deployment has succeeded.
+  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Publishing the image and
+  deploying run only in this repository (`kmlfadeless/BanknoteAI`); a copy elsewhere, such as the course submission
+  repository, builds, tests and checks the start-up only. Work on another branch reaches the site only once it is
+  merged into `main` and that deployment has succeeded.
 - **Android app:** a separate Kivy repository (`BanknoteAI-mobile`). It has no logic of its own: it calls this
   backend's `/api/` routes with a Bearer token, so search, limits and data rules stay on the server. The APK is
   offered on `/mobile-app`. API contract and sign-in: [docs/mobile-app.md](docs/mobile-app.md).
