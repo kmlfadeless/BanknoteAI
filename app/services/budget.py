@@ -78,18 +78,32 @@ class TurnBudget:
     responses: dict[tuple, object] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)  # our own accounting log: family, outcome, ms
     user_id: str | None = None  # whose turn: the per-customer daily limit
+    # One-time additions to a limit, made by program logic for a stated reason (`grant`): e.g. the follow-up search
+    # the review step may run after an empty or near-miss first search. Never asked by a model directly.
+    granted: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self):
         self.started = self.clock()
         self._lock = threading.Lock()
 
+    def limit(self, resource: str) -> int:
+        return getattr(self.limits, resource) + self.granted.get(resource, 0)
+
     def remaining(self, resource: str) -> int:
-        return getattr(self.limits, resource) - self.used.get(resource, 0)
+        return self.limit(resource) - self.used.get(resource, 0)
+
+    def grant(self, resource: str, amount: int, reason: str) -> None:
+        """Raise this turn's limit of one resource once per reason (recorded in the accounting log)."""
+        with self._lock:
+            if any(e.get("granted") == reason for e in self.events):
+                return
+            self.granted[resource] = self.granted.get(resource, 0) + amount
+            self.events.append({"granted": reason, "resource": resource, "amount": amount})
 
     def charge(self, resource: str, amount: int = 1) -> None:
         """Reserve before spending. Raises BudgetExhausted (nothing is charged then)."""
         with self._lock:
-            if resource != "seconds" and self.used.get(resource, 0) + amount > getattr(self.limits, resource):
+            if resource != "seconds" and self.used.get(resource, 0) + amount > self.limit(resource):
                 raise BudgetExhausted(resource)
             if self.elapsed() > self.limits.seconds:
                 raise BudgetExhausted("seconds")

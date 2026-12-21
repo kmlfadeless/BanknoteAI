@@ -41,7 +41,7 @@ STATE_FIELDS = (
     "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
-    "photo_readings", "photo_hypotheses", "ranking",
+    "photo_readings", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked",
 )
 REF_FIELDS = ("number", "numista_id", "url", "found_by", "confidence", "verification", "theme_status",
               "shared_hypothesis", "identification", "revision", "pictures", "open_sources", "ai_reasons")
@@ -71,6 +71,8 @@ NESTED: dict[str, dict] = {
     | {"tool_calls": frozenset({"tool", "outcome", "ms"})},
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
+    "review": dict.fromkeys(("outcome", "model_calls", "steps", "selected_by"))
+    | {"decision": dict.fromkeys(("action", "option", "plan", "field"))},
 }
 
 

@@ -25,7 +25,7 @@ from app.domain.denomination import face_value, same_unit, unit_of
 from app.domain.ranking import Code, shows
 from app.knowledge import themes as theme_data
 from app.services import budget, dialogue, evaluation, presentation
-from app.agent import ranking_agent, search_agent
+from app.agent import ranking_agent, review_agent, search_agent
 from app.tools.registry import ToolContext, ToolRefused
 from app.agent.search_agent import SearchJob
 
@@ -227,7 +227,8 @@ def still_rejected(state: dict, criteria: SearchCriteria, item_of=None) -> set[s
 
 
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
-               objective: SearchObjective) -> dict:
+               objective: SearchObjective, plan_index: int | None = None) -> dict:
+    """plan_index: the plan the review step chose (`follow_up_search`): run as the turn's automatic follow-up."""
     criteria = SearchCriteria(**state.get("criteria", {}))
     if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
         return {"search_failed": True, "search_error": local_only_reply(deps, criteria, objective, enabled),
@@ -307,10 +308,20 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     ordered = [plans[i] for i in left]
     job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, ordered, trace,
                     SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys),
-                    observed_countries={*criteria.countries, *criteria.related_countries}, automatic=not more)
+                    observed_countries={*criteria.countries, *criteria.related_countries},
+                    automatic=not more or plan_index is not None)
     decision = {"by": "deterministic", "outcome": "", "code": ""}
     fast = None if more else _fast_path(ordered, criteria, objective)
-    if more:
+    if plan_index is not None:  # chosen by the review step; refused when it became an equivalent of a done one
+        decision = {"by": "model", "outcome": "searched", "code": "review_search_again"}
+        if plan_index not in left:
+            return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision | {
+                "outcome": "finished", "code": "review_plan_not_left"}, "last_search": last_search | {"requests": 0}}
+        try:
+            job.run_option(left.index(plan_index))
+        except ToolRefused:
+            pass
+    elif more:
         decision["code"] = "customer_asked_one_more_search"
     elif deps.search_model is not None and fast is None:
         context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe",
@@ -342,7 +353,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
             return base | {"search_failed": False, "catalog_hits": [],
                            "search_decision": decision | {"outcome": "finished", "reason": "no_plausible_candidates"},
                            "last_search": last_search | {"requests": 0}}
-    if not job.searched:
+    if not job.searched and plan_index is None:
         try:
             job.run_option(job.first_option())
         except ToolRefused:
@@ -382,6 +393,95 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                                                  "plans": len(plans_all), "plan": done[-1] if done else None,
                                                  "found_by": found_by, "left_out": len(job.hits) - len(kept),
                                                  "page_coverage": coverage}}
+
+
+# --- The review step: after an automatic search that was not clear, our model chooses the next step ----------------
+def should_review(deps, state: dict, objective: SearchObjective) -> bool:
+    """Once per message, after its automatic search only (not "One more search", not the follow-up), when the
+    identification is not clear: app/agent/review_agent.py."""
+    code = (state.get("search_decision") or {}).get("code")
+    return (deps.search_model is not None and not state.get("follow_up_done")
+            and code not in ("customer_asked_one_more_search", "review_search_again")
+            and objective.mode != SearchMode.THEMATIC_SEARCH and not state.get("overview")
+            and state.get("search_outcome") in review_agent.REVIEWED_OUTCOMES)
+
+
+def _review_results(state: dict) -> list[dict]:
+    """The listed results for the review model: list number, our own name and numbers, our labels (D27)."""
+    if state.get("search_outcome") in ("empty", "unconfirmed"):
+        return []  # nothing presented: the list on screen (if any) is an earlier one
+    out = []
+    for r in (ResultRef(**r) for r in state.get("results") or []):
+        known = r.identification
+        out.append({k: v for k, v in {
+            "number": r.number, "our_name": known.title if known else "a catalog item no hypothesis named",
+            "pick": known.pick if known else None, "km": known.km if known else None,
+            "our_suggestion_only": r.ai_only, "confidence": r.confidence, "verification": r.verification,
+            "checked": r.checked, "does_not_fit": r.conflicts,
+            "same_hypothesis_as_others": r.shared_hypothesis > 1}.items() if v not in (None, [], "")})
+    return out
+
+
+def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str],
+           objective: SearchObjective) -> dict:
+    """The review step's decision as a state update. search: the plan to run (`follow_up_search`); ask: the
+    question (results held when there are any); show (or any failure): nothing changes."""
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    plans = [lookup.Plan(**p) for p in state.get("search_plans") or []]
+    done = set(state.get("plans_done") or [])
+    left = [i for i in range(len(plans)) if i not in done]
+    candidates = [Identification(**i) for i in state.get("identifications", [])]
+    options_job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, criteria,
+                            [plans[i] for i in left], [], objective=objective.summary(),
+                            observed_countries={*criteria.countries, *criteria.related_countries})
+    options = options_job.options() if "search_catalog" in enabled else []
+    ours = {"denomination": "value", "period": "years", "colors": "colours", "catalog_number": "catalogue_number",
+            "country": "country"}  # the dialogue's field names -> the review's
+    asked = {ours[f] for a in objective.history for f in a.fields if f in ours}
+    asked |= set(state.get("review_asked") or [])
+    job = review_agent.ReviewJob(
+        kind=state["item_kind"], outcome=state.get("search_outcome", ""), objective=objective.summary(),
+        customer_said=review_agent.customer_said(criteria), sides_known=review_agent.sides_known(criteria),
+        results=_review_results(state), options=options, asked_fields=asked,
+        photos="analyze_photo" in enabled)
+    context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
+                          revision=state.get("result_revision", 0), services={})
+    run = review_agent.run(deps.search_model, deps.registry, context, job)
+    decision = dict(job.decision or {"action": "show"})
+    if decision["action"] == "search":
+        decision["plan"] = left[decision["option"]]
+    update = {"follow_up_done": True, "review": run.to_dict() | {"decision": {k: v for k, v in decision.items()
+                                                                              if k != "question"}},
+              "review_next": decision["action"] if decision["action"] in ("search", "ask") else None}
+    if decision["action"] == "ask":
+        dialogue_field = {v: k for k, v in ours.items()}.get(decision["field"], "other")  # the analyzer's names
+        update |= {"agent_question": {"field": dialogue_field, "question": decision["question"]},
+                   "review_asked": sorted({*asked, decision["field"]} - {None})}
+        if state.get("catalog_hits") and state.get("search_outcome") not in ("empty",):
+            # ranked again with the answer, against the same hypotheses (new details clear them): no new request
+            update |= {"held_hits": list(state["catalog_hits"]),
+                       "held_identifications": list(state.get("identifications") or [])}
+        if decision["field"] == "other_side" and job.photos and state.get("method") == "photo":
+            update["phase"] = "await_photos"  # the upload step for the other side (or "Describe instead")
+    return update
+
+
+def follow_up_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str],
+                     objective: SearchObjective) -> dict:
+    """The review step's search: the turn gets ONE more catalog search for it (at most two automatic requests per
+    message). What the first search found stays in the ranking with the new records."""
+    turn = budget.current()
+    if turn is not None:
+        turn.grant("catalog_search", 1, "review_search_again")
+    plan = ((state.get("review") or {}).get("decision") or {}).get("plan")
+    result = run_search(deps, state, user_id, chat_id, enabled, more=True, objective=objective, plan_index=plan)
+    first = [h for h in state.get("catalog_hits") or [] if deps.memory.get(chat_id, h["id"]) is not None]
+    new = result.get("catalog_hits") or []
+    seen = {h["id"] for h in new}
+    merged = new + [h for h in first if h["id"] not in seen]
+    if result.get("search_failed"):  # the follow-up failed: the first search's records are still shown
+        result = {k: v for k, v in result.items() if k not in ("search_failed", "search_error")}
+    return result | {"catalog_hits": merged, "search_failed": False, "follow_up_done": True, "review_next": None}
 
 
 KEPT_PAGES = 6  # pages with records kept by id for re-ranking; empty pages are kept too (they cost nothing)

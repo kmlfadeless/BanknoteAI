@@ -64,6 +64,11 @@ flowchart TD
     search & more -->|catalog unavailable| searcherr[report_search_error]
     search & more -->|nothing| none[report_no_results]
     search & more --> compare[compare_results<br/><i>local ranking and presentation policy</i>]
+    compare -->|unclear: empty, weak, ambiguous,<br/>AI only, nothing linked| review[review_search<br/><i>review agent: one more search,<br/>one question, or show</i>]
+    review -->|search again| followup[search_follow_up<br/><i>one more request, allowed once per message</i>] --> compare
+    review -->|ask, results kept| clarify
+    review -->|show| unconfirmed & names
+    first -->|answer or Show the results now| held[rerank_held<br/><i>kept results, no new request</i>] --> compare
     compare -->|nothing linked| unconfirmed[report_unconfirmed]
     compare -->|identification, too many| clarify
     compare -->|nothing / no request| none & without
@@ -243,6 +248,34 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
   an empty N#. Found shows "Source: our AI's suggestion, not verified in the catalog", and removes it by its id.
 - **Pictures**: Commons files whose names fit the suggestion's claim (value, years, currency or country), with
   author and licence. With no catalog picture to compare, they stay "unverified" and verify nothing.
+
+### The review step after an unclear search (`app/agent/review_agent.py`, `search_flow.review`)
+
+When a search ends empty, weak, ambiguous, with AI suggestions only, or with nothing linked to our hypotheses, the
+review agent (one LLM step, at most two rounds) decides what happens next, with tools checked by the server:
+
+- `search_again(option)`: one more catalog request from the options the search step did not try. The turn budget
+  is raised once (`TurnBudget.grant`, reason `review_search_again`), so a message makes **at most two** catalog
+  requests. Refused when the results are equal records (another page cannot tell them apart). The new hits come
+  first, then the first search's, and the outcome is not reviewed again.
+- `ask_before_showing(field, question)`: one question first (other side, years, value, country, colours, an
+  inscription, a catalogue number; never a serial number, which catalogues do not list). Not a field asked before,
+  not the other side when both are known. The results are **kept** (`held_hits`, with the hypotheses they were
+  linked to); the answer ranks them again without a new request, and **Show the results now** shows them at once.
+- `show_results`: the list as it is. A failed or undecided review shows it too.
+
+It sees our own data only (D27): list numbers, our names, Pick/KM, our scores and labels, the customer's details.
+One more search asked by the customer (**One more search**) is not reviewed.
+
+### What the customer wants: history, buying (`ChatService.choose_kind`, `app/services/offers.py`)
+
+Above Banknote / Coin the customer may tick **Tell me about its history** and **I want to buy one** (both off).
+The choice is kept in the chat (`wants`). With history, the first result's **More details** opens by itself (one
+Numista details request). With buying, where to buy the first result is shown at once and the others get a
+**Where to buy** button: a web search (Tavily, then OpenRouter's web search when Tavily's credits are used up)
+for **our own name** of the item and its kind, in the country chosen in the settings (Germany by default). Never
+Numista's title or data; nothing saved; prices only as the pages' snippets state them; 20 searches per customer
+and day; answers cached for an hour.
 
 ### Ranking and presentation (`app/domain/ranking.py`, `app/services/presentation.py`)
 

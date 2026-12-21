@@ -50,6 +50,11 @@ class Config:
     # Museum pictures and records after Commons (app/integrations/open_sources.py), used only when the key is set.
     SMITHSONIAN_API_KEY = os.environ.get("SMITHSONIAN_API_KEY", "")  # Smithsonian Open Access (api.data.gov key)
 
+    # "Where to buy" (app/services/offers.py), only when the customer said they want to buy the item: Tavily web
+    # search first, OpenRouter's web search (the key above) when Tavily is not set or its credits are used up.
+    TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
+    OFFERS_USER_DAILY_LIMIT = os.environ.get("OFFERS_USER_DAILY_LIMIT", "20")  # shop searches per customer a day
+
     # Accounts that may download a chat's developer log (comma separated emails).
     DEVELOPER_EMAILS = {e.strip().lower() for e in os.environ.get("DEVELOPER_EMAILS", "").split(",") if e.strip()}
 

@@ -73,6 +73,17 @@
       timezone.value = zone;
     }
   });
+  // The country whose shops "Where to buy" searches.
+  const country = document.querySelector("[data-offers-country]");
+  let code = country?.value;
+  country?.addEventListener("change", async () => {
+    if (await save(script.dataset.offersCountryUrl, { offers_country: country.value },
+                   "Saved. Shop offers are searched in this country.")) {
+      code = country.value;
+    } else {
+      country.value = code;
+    }
+  });
 
   const photos = document.querySelector("[data-store-photos]");
   photos?.addEventListener("change", async () => {

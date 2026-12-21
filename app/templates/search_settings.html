@@ -38,6 +38,16 @@
     </select>
 </section>
 <section class="settings-card">
+    <h2><label for="offers-country">Country for shop offers</label></h2>
+    <p><small>When you tick <strong>I want to buy one</strong> at the start of a chat, I look for shops in this
+    country (only the item's name and the country are searched; nothing about you).</small></p>
+    <select id="offers-country" data-offers-country>
+        {% for country in offers_countries %}
+        <option value="{{ country.code }}" {% if country.code == offers_country %}selected{% endif %}>{{ country.name }}</option>
+        {% endfor %}
+    </select>
+</section>
+<section class="settings-card">
     <h2>Your account</h2>
     <p><small><strong>Clear all data in the account</strong> deletes all your chats, your Found list, your saved
     photos, your usage records and your settings. You stay signed in and can start again.<br>
@@ -61,5 +71,6 @@
 <p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
 <script src="{{ url_for('static', filename='settings.js') }}" data-model-url="{{ url_for('chat.save_model_choice') }}"
         data-photos-url="{{ url_for('chat.save_photo_setting') }}" data-timezone-url="{{ url_for('chat.save_timezone') }}"
+        data-offers-country-url="{{ url_for('chat.save_offers_country') }}"
         data-clear-url="{{ url_for('chat.clear_account') }}" data-remove-url="{{ url_for('chat.remove_account') }}"></script>
 {% endblock %}

@@ -504,13 +504,35 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def search_catalog(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """At most ONE catalog lookup per turn (app/services/search_flow.py): the search step decides (or a
         documented deterministic rule); asking or stopping without a request are legitimate outcomes."""
+        # A new message's search: reviewed once at most (the review step), nothing held from an earlier question.
         return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
-                                      tools_on(runtime), more=False, objective=objective_of(state))
+                                      tools_on(runtime), more=False, objective=objective_of(state)) | {
+            "follow_up_done": False, "held_hits": None, "review": None, "review_next": None}
 
     def search_more(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The customer asked for one more search: the next plan not tried yet (one request)."""
         return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
                                       tools_on(runtime), more=True, objective=objective_of(state)) | {"more_search": None}
+
+    def review_search(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """After an unclear automatic search, our model chooses: one more search, one question before showing the
+        results, or show them (app/agent/review_agent.py; the server checks and runs the choice)."""
+        return search_flow.review(deps, state, runtime.context.user_id, runtime.context.chat_id, tools_on(runtime),
+                                  objective_of(state))
+
+    def search_follow_up(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """The review step's one more search (the turn's second and last automatic catalog request)."""
+        return search_flow.follow_up_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
+                                            tools_on(runtime), objective_of(state))
+
+    def rerank_held(state: SearchState) -> dict:
+        """The results kept while the review step's question was open: ranked again with the answer (or shown on
+        "Show the results now"), without a new request."""
+        held = state.get("held_identifications")
+        return {"catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
+                **({"identifications": held} if held is not None else {}), "held_identifications": None,
+                "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
+                "review_next": None}
 
     def compare_results(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """Local ranking by independent evidence and the presentation policy (no LLM call)."""
@@ -874,6 +896,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "not_mine"  # "This is not mine" under the only item
         if state.get("phase") in AFTER_RESULTS and state.get("verify_number"):
             return "verify_candidate"  # the "Check in catalog" button: one targeted lookup
+        if state.get("show_held") and state.get("held_hits"):
+            return "rerank_held"  # "Show the results now" while the review step's question is open
         if state.get("more_search"):
             return "search_more"  # the "one more search" button: exactly one more lookup
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
@@ -925,6 +949,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def route_on_decision(state: SearchState) -> str:
         decision = decision_of(state)
+        if state.get("held_hits"):  # the answer to the review step's question: rank the kept results again
+            return "rerank_held"
         if decision.action == "ask_period" and _criteria(state).era == "old":
             return "ask_years"
         return {"ask": "ask_clarification", "ask_period": "ask_period", "overview": "name_currency",
@@ -934,6 +960,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def route_after_photos(state: SearchState) -> str:
         """Photos read: our hypotheses from them are searched at once (the photos are the full description); none
         (no country could be read): the clarification policy, as after a description. Unusable photos: done."""
+        if state.get("held_hits") and state.get("phase") != "await_photos":
+            return "rerank_held"  # a photo of the other side, asked by the review step: rank the kept results
         if state.get("photo_hypotheses"):
             return "identify_item"
         return END if state.get("phase") == "await_photos" else route_on_decision(state)
@@ -959,6 +987,16 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def route_after_compare(state: SearchState) -> str:
         """Nothing linked: say so (not a list of the country). Too many to show: more details first."""
+        if search_flow.should_review(deps, state, objective_of(state)):
+            return "review_search"  # unclear: our model chooses one more search, a question, or the list
+        return route_after_review(state)
+
+    def route_after_review(state: SearchState) -> str:
+        action = state.get("review_next")  # set by the review step, cleared when done
+        if action == "search":
+            return "search_follow_up"
+        if action == "ask" and state.get("agent_question"):
+            return "ask_clarification"
         if state.get("search_outcome") in ("unconfirmed", "empty"):
             if not state.get("catalog_hits"):  # no record and no suggestion to show
                 decision = state.get("search_decision") or {}
@@ -992,7 +1030,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     steps = (set_item_kind, set_era, set_method, read_photos, set_period, analyze_input, defect_notice, merge_criteria,
              note_details,
              reject_results,
-             identify_item, search_catalog, search_more, compare_results, name_items, rank_results, find_pictures,
+             identify_item, search_catalog, search_more, compare_results, review_search, search_follow_up, rerank_held,
+             name_items, rank_results, find_pictures,
              name_currency,
              browse_currency)
     for node in (*steps, *reply_nodes):
@@ -1004,7 +1043,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges(
         START, route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",
-         "not_mine",
+         "not_mine", "rerank_held",
          "search_more", "verify_candidate", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", END)
     graph.add_edge("set_era", "ask_description")
@@ -1012,7 +1051,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
     decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
-               "identify_item"]
+               "identify_item", "rerank_held"]
     graph.add_conditional_edges("note_details", route_after_note,
                                 ["mark_mine", "answer_question", "show_considered", "search_more", "merge_criteria",
                                  *decided])
@@ -1021,13 +1060,17 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("set_period", route_after_period, decided)
     graph.add_conditional_edges("read_photos", route_after_photos, [*decided, END])
     graph.add_edge("identify_item", "search_catalog")
-    for search_node in ("search_catalog", "search_more"):
+    for search_node in ("search_catalog", "search_more", "search_follow_up"):
         graph.add_conditional_edges(search_node, route_after_search,
                                     ["report_search_error", "report_no_results", "compare_results",
                                      "ask_clarification", "report_without_catalog"])
     graph.add_conditional_edges("compare_results", route_after_compare,
                                 ["ask_clarification", "name_items", "report_unconfirmed", "report_no_results",
-                                 "report_without_catalog"])
+                                 "report_without_catalog", "review_search"])
+    graph.add_conditional_edges("review_search", route_after_review,
+                                ["search_follow_up", "ask_clarification", "name_items", "report_unconfirmed",
+                                 "report_no_results", "report_without_catalog"])
+    graph.add_edge("rerank_held", "compare_results")
     # After the Numista lookup: our own names, then the Wikimedia Commons pictures (one after the other).
     graph.add_edge("name_items", "rank_results")  # then our model's ranking with tools
     graph.add_conditional_edges(

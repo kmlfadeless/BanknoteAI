@@ -7,7 +7,7 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
 
 from app.agent import devlog
 from app.auth import current_user
-from app.services import failures, timezones
+from app.services import failures, offers, timezones
 from app.agent.service import ChatStateError
 from app.domain.images import MAX_BYTES, MAX_IMAGES
 
@@ -133,7 +133,8 @@ def choose_kind(chat_id):
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(current_user()["id"], chat_id):
         abort(404)
-    return _run(lambda: service.choose_kind(current_user()["id"], chat_id, _json_field("kind")))
+    wants = (request.get_json(silent=True) or {}).get("wants") if request.is_json else None
+    return _run(lambda: service.choose_kind(current_user()["id"], chat_id, _json_field("kind"), wants))
 
 
 @bp.route("/api/chat/<chat_id>/method", methods=["POST"])
@@ -186,6 +187,18 @@ def not_mine(chat_id):
     return _run(lambda: service.not_mine(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
 
 
+@bp.route("/api/chat/<chat_id>/show-held", methods=["POST"])
+@login_required
+def show_held(chat_id):
+    """"Show the results now" while the assistant's question is open: the kept results, no new catalog request."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(current_user()["id"], chat_id):
+        abort(404)
+    return _run(lambda: service.show_held(current_user()["id"], chat_id))
+
+
 @bp.route("/api/chat/<chat_id>/verify", methods=["POST"])
 @login_required
 def verify_candidate(chat_id):
@@ -223,6 +236,19 @@ def item_details(chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
     return _run(lambda: service.details(chat_id, body.get("number"), current_user()["id"], body.get("revision")))
+
+
+@bp.route("/api/chat/<chat_id>/offers", methods=["POST"])
+@login_required
+def item_offers(chat_id):
+    """"Where to buy" a listed item ({"number": 1, "revision": 3}): shop pages in the customer's country."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(current_user()["id"], chat_id):
+        abort(404)
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.offers(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/pictures", methods=["POST"])
@@ -316,7 +342,8 @@ def search_settings():
     user_id = current_user()["id"]
     return render_template("search_settings.html", models=service.model_view(user_id),
                            store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id),
-                           timezone=service.timezone_of(user_id), timezones=timezones.names())
+                           timezone=service.timezone_of(user_id), timezones=timezones.names(),
+                           offers_country=service.offers_country_of(user_id), offers_countries=offers.choices())
 
 
 def _confirmed(word: str) -> bool:
@@ -380,6 +407,20 @@ def save_timezone():
     zone = (request.get_json(silent=True) or {}).get("timezone") if request.is_json else None
     try:
         return jsonify(service.set_timezone(current_user()["id"], zone))
+    except ChatStateError as error:
+        return jsonify(error=str(error)), 400
+
+
+@bp.route("/api/settings/offers-country", methods=["POST"])
+@login_required
+def save_offers_country():
+    """{"offers_country": "DE"}: the country whose shops "Where to buy" searches (Germany by default)."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    code = (request.get_json(silent=True) or {}).get("offers_country") if request.is_json else None
+    try:
+        return jsonify(service.set_offers_country(current_user()["id"], code))
     except ChatStateError as error:
         return jsonify(error=str(error)), 400
 
@@ -522,7 +563,8 @@ def api_settings():
     user_id = current_user()["id"]
     return jsonify(models=service.model_view(user_id), store_photos=service.stores_photos(user_id),
                    photos=service.photos_available(user_id), has_photos=service.has_photos(user_id),
-                   timezone=service.timezone_of(user_id))
+                   timezone=service.timezone_of(user_id), offers_country=service.offers_country_of(user_id),
+                   offers_countries=offers.choices())
 
 
 @bp.route("/help")

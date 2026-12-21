@@ -213,7 +213,8 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
                  "note": "A feature you described is on the other side."
                  if item is not None and item.match.side_mismatch else "", "status": status_label(ref),
                  "source": source(ref), "ai": ref.source == "ai",
-                 "checkable": ref.ai_only and ref.catalog_check == ""}  # "Check in catalog"
+                 "checkable": ref.ai_only and ref.catalog_check == "",  # "Check in catalog"
+                 "buyable": ref.identification is not None}  # our own name: "Where to buy" can search it
         if item is not None:
             entry |= {"title": item.title, "country": item.country, "years": item.years,
                       "images": item.image_urls[:2],  # Numista's, while the memory has them (replaced below)
