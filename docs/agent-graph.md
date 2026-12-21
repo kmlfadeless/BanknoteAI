@@ -264,6 +264,13 @@ review agent (one LLM step, at most two rounds) decides what happens next, with 
   inscription, a catalogue number; never a serial number, which catalogues do not list). Not a field asked before,
   not the other side when both are known. The results are **kept** (`held_hits`, with the hypotheses they were
   linked to); the answer ranks them again without a new request, and **Show the results now** shows them at once.
+  The answer, a photo of the other side or typed words, is merged into those hypotheses by one rule
+  (`app/agent/evidence.py`): compatible facts are added (years inside a range narrow it); a photo reading never
+  replaces an established fact; a field the customer is unsure of (or approximate years) is not applied; the
+  customer's certain statement, an explicit correction included, replaces our model's inference, as in the
+  criteria. Another face value or country, or typed years outside those the results were looked up for, starts a
+  new search instead. A photo of the other side is kept with the first for the photo comparison. The state's
+  `clarification` records what was added, replaced or left out as uncertain (field names only).
 - `show_results`: the list as it is. A failed or undecided review shows it too.
 
 It sees our own data only (D27): list numbers, our names, Pick/KM, our scores and labels, the customer's details.

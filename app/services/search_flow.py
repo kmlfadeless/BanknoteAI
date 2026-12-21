@@ -649,14 +649,16 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
     from app.agent.schemas import Picture
 
     photos = deps.customer_photos(chat_id) if deps.customer_photos is not None else []
+    # Whether the photo tool is offered, and why not (a reason code for the developer log; no photo data).
+    comparison = ("no_customer_photo" if not photos else "off" if deps.picture_similarity is None
+                  else "unavailable" if not picture_check.available() else "available")
     tools = getattr(deps, "tools", {}) or {}
     pictures_on = "find_pictures" in enabled and "find_pictures" in tools
     job = ranking_agent.RankJob(
         kind=state["item_kind"], chat_id=chat_id, refs=[r for r in shown if r.number in items], items=items,
         criteria=SearchCriteria(**state.get("criteria", {})),
         candidates=[Identification(**i) for i in state.get("identifications", [])],
-        photos=(lambda: picture_check.photo_designs(photos))
-        if photos and deps.picture_similarity is not None else None,
+        photos=(lambda: picture_check.photo_designs(photos)) if comparison == "available" else None,
         picture_score=deps.picture_similarity,
         find_pictures=(lambda queries, prefixes: [Picture(**p) for p in tools["find_pictures"].invoke(
             {"queries": queries, "prefixes": prefixes})])
@@ -673,7 +675,8 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         by_number[number].pictures = found
     report = run.to_dict() | {"tool_calls": context.calls,
                               "photo_checks": {n: _photo_check_log(s) for n, s in job.photo_scores.items()},
-                              "pictures_found": {n: len(p) for n, p in job.found_pictures.items()}}
+                              "pictures_found": {n: len(p) for n, p in job.found_pictures.items()},
+                              "photo_comparison": comparison, "photos_kept": len(photos)}
     if job.order is not None:
         for number, reasons in job.reasons.items():
             by_number[number].ai_reasons = reasons

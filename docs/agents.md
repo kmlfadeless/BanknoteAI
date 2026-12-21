@@ -54,6 +54,14 @@ conditional routing.
   snippets as untrusted data (single offer? same item? still for sale?). An HTTP 200 is not a success. Prices only
   when the page states one price for the offer (not shipping, not other items). The agents see only sites, matched
   facts and reason codes, never page text, so instructions on a page cannot reach them.
+- **The ranking's order**: the model's order stands, within two guards from our own evidence: a result that breaks
+  more of the customer's facts (country, face value, currency, years) never goes before one that breaks fewer, and,
+  with a photo comparison, a result of another design never goes before one of the photo's design. Without a
+  comparison only the facts guard applies (it used to fall back to the local order and discard the model's).
+- **The list when identifying one item**: a record that contradicts one of the customer's facts is not shown or
+  saved next to a clear match (every fact fits and is verified) for the same hypothesis; it stays under "Show the
+  others". Several equally good records, near misses without a clear match, discovery lists and a second item's
+  records are not affected.
 - **Scope**: every tool call names list numbers of the current list; anything else is refused.
 - **Limits**: one catalog request per message, raised once (to two) only when the review agent chooses
   `search_again`; Numista's daily and monthly quotas; AI calls per customer and day; 20 shop searches per customer
@@ -96,7 +104,9 @@ one already made is refused before any request; at most three provider requests 
 ## Observability
 
 Each agent's run is kept in the chat state (`search_decision`, `ranking`, `review`, `goals`): outcome, model calls
-and the tool steps with their outcome codes (for a shop search also `search`: provider, country, strategy,
+and the tool steps with their outcome codes (a refusal also with a fixed reason code, e.g. `no_customer_photo`,
+`photo_unreadable`, `photo_comparison_unavailable`, `invalid_arguments`, `not_in_list`; the ranking also records
+`photo_comparison` and `photos_kept`; for a shop search also `search`: provider, country, strategy,
 the facts used by name, candidates, accepted, partial, rejected, reason counts, whether the semantic check ran),
 exported in the developer log (`app/agent/devlog.py`, allowlisted
 fields only). With `LANGSMITH_TRACING` on, LangSmith shows every graph node, model call and tool call (redacted:
