@@ -419,15 +419,30 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         alone = [ref.id for ref in screen.values()] if len(screen) == 1 else []  # "not this one": the only result
         everything = [ref.id for ref in screen.values()] if analysis.refers_to_all else []
         rejected = named or everything or list(state.get("selected_item_ids", [])) or alone
+        overview = bool(everything) and objective_of(state).mode == SearchMode.CURRENCY_OVERVIEW
+        return {**_rejected(state, runtime, rejected, overview), "pending_question": None}
+
+    def _rejected(state: SearchState, runtime: Runtime[ChatContext], rejected: list[str],
+                  overview: bool = False) -> dict:
+        """Hidden from Found and left out of later searches, each with the facts it was rejected under."""
         deps.store.hide(runtime.context.chat_id, rejected)
         basis = search_flow.rejection_basis(_criteria(state))
-        if everything and objective_of(state).mode == SearchMode.CURRENCY_OVERVIEW:
+        if overview:
             # A whole overview rejected: its summaries showed no design. A design clue named later may bring back the
             # one record that shows it (search_flow.reconsidered), never the others.
             basis = {**basis, search_flow.OVERVIEW_DESIGN: search_flow.design_terms(_criteria(state))}
         return {"rejected_item_ids": list(dict.fromkeys([*state.get("rejected_item_ids", []), *rejected])),
                 "rejected_under": {**(state.get("rejected_under") or {}), **{i: basis for i in rejected}},
-                "selected_item_ids": [], "pending_question": None}
+                "selected_item_ids": []}
+
+    def not_mine(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+        """"This is not mine" under the only item of a list (a button: program logic, no LLM): it leaves Found and
+        later searches, and the reply says how to search again (what to tell, or One more search)."""
+        listed = shown(state)
+        ref = listed.get(state["not_mine_number"])
+        update = _rejected(state, runtime, [ref.id]) if ref is not None else {}
+        text = replies.NOT_MINE + ("\n\n" + replies.NOT_MINE_MORE if plans_left(state) else "")
+        return {**update, **_say(text), "not_mine_number": None}
 
     def ask_more_details(state: SearchState) -> dict:
         return _say(deps.brain.clarification_question(state["item_kind"], _criteria(state), prompts.REASON_REJECTED))
@@ -855,6 +870,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             return "set_period"
         if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
             return "mark_mine"  # the "This is mine" button
+        if state.get("phase") in AFTER_RESULTS and state.get("not_mine_number"):
+            return "not_mine"  # "This is not mine" under the only item
         if state.get("phase") in AFTER_RESULTS and state.get("verify_number"):
             return "verify_candidate"  # the "Check in catalog" button: one targeted lookup
         if state.get("more_search"):
@@ -970,7 +987,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     reply_nodes = (ask_item_kind, ask_description, ask_period, ask_years, reply_not_english,
                reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
-               present_results, mark_mine, show_considered, verify_candidate,
+               present_results, mark_mine, not_mine, show_considered, verify_candidate,
                present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
     steps = (set_item_kind, set_era, set_method, read_photos, set_period, analyze_input, defect_notice, merge_criteria,
              note_details,
@@ -987,6 +1004,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges(
         START, route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",
+         "not_mine",
          "search_more", "verify_candidate", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", END)
     graph.add_edge("set_era", "ask_description")

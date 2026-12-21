@@ -37,6 +37,7 @@ API_ROUTES = {
     ("POST", "/api/chat/<chat_id>/delete"), ("POST", "/api/chat/<chat_id>/messages"),
     ("POST", "/api/chat/<chat_id>/kind"), ("POST", "/api/chat/<chat_id>/method"),
     ("POST", "/api/chat/<chat_id>/period"), ("POST", "/api/chat/<chat_id>/mine"),
+    ("POST", "/api/chat/<chat_id>/not-mine"),
     ("POST", "/api/chat/<chat_id>/verify"), ("POST", "/api/chat/<chat_id>/more"),
     ("POST", "/api/chat/<chat_id>/details"), ("POST", "/api/chat/<chat_id>/figures"),
     ("POST", "/api/chat/<chat_id>/pictures"), ("POST", "/api/chat/<chat_id>/photo"),

@@ -173,6 +173,19 @@ def mark_mine(chat_id):
     return _run(lambda: service.mark_mine(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
 
 
+@bp.route("/api/chat/<chat_id>/not-mine", methods=["POST"])
+@login_required
+def not_mine(chat_id):
+    """"This is not mine" under the only item of a list ({"number": 1, "revision": 3}): it leaves Found."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(current_user()["id"], chat_id):
+        abort(404)
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.not_mine(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+
+
 @bp.route("/api/chat/<chat_id>/verify", methods=["POST"])
 @login_required
 def verify_candidate(chat_id):

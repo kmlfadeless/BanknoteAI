@@ -139,6 +139,7 @@
       const source = item.url || !item.source ? `Source: Numista · ${item.numista_id}` : item.source;
       const saving = (picker.mine_label || "This is mine") !== "This is mine"; // a thematic list: "Save to Found"
       about.innerHTML = `<span class="mine-badge" hidden>${saving ? "Saved" : "Yours"}</span>` +
+        `<span class="mine-badge not-mine-badge" hidden>Not yours</span>` +
         render(`${item.number}. **${item.title}**`) +
         (facts ? `<br>${escape(facts)}` : "") +
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
@@ -159,6 +160,21 @@
             () => markMine(div, [item.number], saving)));
         actions.appendChild(mine);
         buttons.push(mine);
+        about.appendChild(actions);
+      }
+      // The only result is the answer: nothing to choose, the customer can say it is not theirs.
+      if (active && picker.not_mine_button && script.dataset.notMineUrl) {
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        const notMine = document.createElement("button");
+        notMine.type = "button";
+        notMine.className = "button secondary small";
+        notMine.textContent = picker.not_mine_label || "This is not mine";
+        notMine.addEventListener("click", () =>
+          post(script.dataset.notMineUrl, { number: item.number, revision: picker.revision },
+            `This is not my ${kind}`, buttons, () => markNotMine(div, [item.number])));
+        actions.appendChild(notMine);
+        buttons.push(notMine);
         about.appendChild(actions);
       }
       if (active && item.checkable && script.dataset.verifyUrl) { // one targeted catalog lookup, only on this click
@@ -284,7 +300,17 @@
     });
   }
 
-  // The item's pages in museum collections (Smithsonian; Europeana in older records), after its Numista link.
+  // "This is not mine" was pressed (or the chat is loaded again after it): the card says so, its button goes.
+  function markNotMine(div, numbers) {
+    const rejected = [].concat(numbers).map(String);
+    div.querySelectorAll(".result-card").forEach((card) => {
+      const not = rejected.includes(card.dataset.number);
+      card.classList.toggle("is-not-mine", not);
+      card.querySelector(".not-mine-badge").hidden = !not;
+      if (not) card.querySelectorAll(".card-actions").forEach((a) => (a.hidden = true));
+    });
+  }
+
   // The catalog record on Numista, as a button: easy to see and to tap.
   function numistaButton(url) {
     if (!url || !url.startsWith("https://")) return "";
@@ -292,6 +318,7 @@
       `Open on Numista <span aria-hidden="true">↗</span></a>`;
   }
 
+  // The item's pages in museum collections (Smithsonian; Europeana in older records), after its Numista link.
   function museumLinks(list) {
     if (!list || !list.length) return "";
     const links = list.map((m) =>
@@ -629,6 +656,7 @@
       first = following ? added[0] : null;
       if (done) done();
       if (pickers.length) markMine(pickers[pickers.length - 1], data.mine || []);
+      if (pickers.length && data.not_mine) markNotMine(pickers[pickers.length - 1], data.not_mine);
       foundCount = data.found_count ?? foundCount;
       showTitle(data.chat_title);
       showPhase(data.phase);
@@ -652,6 +680,7 @@
   const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
   view.messages.forEach((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
   if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);
+  if (pickers.length && view.not_mine) markNotMine(pickers[pickers.length - 1], view.not_mine);
   photoOffered = Boolean(view.photo_offered);
   showPhase(view.phase);
   toBottom(); // an open chat starts at its latest message

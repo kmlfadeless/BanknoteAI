@@ -17,7 +17,9 @@ LLM). Three nodes contain a model that chooses its own tools: `search_catalog` /
 ```mermaid
 flowchart TD
     START([run]) --> first{route_start<br/><i>what came in? program logic, no LLM</i>}
-    first -->|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
+    first -->|button This is mine| mine
+    first -->|button This is not mine<br/>under the only result| notmine[not_mine<br/><i>out of Found and later searches;<br/>how to search again</i>]
+|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
     first -->|button Banknote / Coin| setkind[set_item_kind<br/><i>buttons Modern / Historical / Unknown</i>]
     first -->|button Modern / Historical / Unknown| setera[set_era] --> askdesc[ask_description]
     first -->|button By photo / By description| setmethod[set_method<br/><i>the upload step or the description</i>]
@@ -608,6 +610,10 @@ Every item of the list, in the browser (`render.result_items`, built when shown,
   short-term memory has expired, opening it fetches the details again; if the catalog has nothing, our LLM's
   description
 - **This is mine** (green, not in a currency overview): Found keeps only that item, and a "Yours" badge marks it
+- **This is not mine** (instead of **This is mine** when a list has one item: it is the answer, there is nothing to
+  choose; `POST /api/chat/<id>/not-mine`, no LLM): the item leaves Found and later searches of the chat, a "Not
+  yours" badge marks it, and the reply says what to tell for a new search (and offers **One more search** while a
+  plan is left)
 
 Older chats may still show item cards (`render.card_view`): drawn as they were, without buttons.
 
