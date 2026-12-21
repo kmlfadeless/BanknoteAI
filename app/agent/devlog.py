@@ -73,7 +73,7 @@ NESTED: dict[str, dict] = {
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
     "goals": dict.fromkeys(("outcome", "model_calls", "event"))
-    | {"steps": frozenset({"tool", "outcome", "result", "provider"})},
+    | {"steps": frozenset({"tool", "outcome", "result", "provider", "search"})},
     "review": dict.fromkeys(("outcome", "model_calls", "steps", "selected_by"))
     | {"decision": dict.fromkeys(("action", "option", "plan", "field"))},
 }

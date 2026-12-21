@@ -722,14 +722,14 @@ def test_a_reject_whose_always_answered_fields_are_empty_still_asks_for_more(cha
 
 
 # --- One result: saved as the answer, with "Confirm match" and "Not this one" ----------------------------------------
-def test_one_result_offers_confirm_match_and_not_this_one(chat):
+def test_one_result_is_saved_without_confirm_match_and_offers_not_this_one(chat):
     chat.start()
     reply = chat.say(intent="describe", criteria_update=DETAILED)  # one result: 20 Demo Dollars
     picker = reply["messages"][-1]["picker"]
-    assert len(picker["items"]) == 1 and picker["mine_buttons"] and picker["not_mine_button"]
-    assert picker["mine_label"] == "Confirm match" and picker["not_mine_label"] == "Not this one"
-    assert "Confirm match" in picker["footer"] and "Not this one" in picker["footer"]
+    assert len(picker["items"]) == 1 and not picker["mine_buttons"] and picker["not_mine_button"]
+    assert picker["not_mine_label"] == "Not this one" and "Confirm match" not in picker["footer"]
     assert replies.RESULTS_FOOTER_ONE in picker["footer"] and "whole list" not in texts(reply)[0]
+    assert chat.service.found("user-1")  # saved to Found
 
 
 def test_a_list_of_several_still_offers_this_is_mine(chat):

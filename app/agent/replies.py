@@ -71,8 +71,8 @@ MINE_LABEL = "Confirm match"
 NOT_MINE_LABEL = "Not this one"
 
 RESULTS_FOOTER_ONE = (
-    "It is saved in your **Found** list. Is it yours? Press **Confirm match**. If not, press **Not this one** (or "
-    "tell me what is different), and I'll help you search again."
+    "It is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is "
+    "different), and I'll help you search again."
 )
 
 NOT_MINE = (
@@ -370,8 +370,8 @@ RECONSIDERED = ("Number{s} {numbers}: you ruled {it} out earlier. I'm showing {i
                 "corrected or added {fields}; tell me if {they} still {be} not yours.")
 
 RESULTS_FOOTER_POSSIBLE = (
-    "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is "
-    "mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
+    "They are saved in your **Found** list as possible matches. If you know which one is yours, press **Confirm "
+    "match** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
 )
 
 # The goals agent did nothing the customer can see after they pressed History or Where to buy.

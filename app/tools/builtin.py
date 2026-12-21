@@ -336,9 +336,20 @@ class HistoryIntroArgs(BaseModel):
 
 class ShopArgs(BaseModel):
     number: int = Field(description="the result's list number")
-    detail: Literal["exact", "broad"] = Field(
-        "exact", description="exact: face value, currency, issuer, years and a confirmed catalogue number; broad: "
-        "face value, currency and issuer only (when an exact search found nothing relevant)")
+    language: Literal["local", "english"] = Field(
+        "local", description="local: the words of the customer's market (\"kaufen\" in Germany); english: \"for sale\"")
+    currency_spelling: str = Field(
+        "", description="one of the result's search_options.currency_spellings (empty: the usual one for the language)")
+    include_year: bool = Field(True, description="false: any date of the issue (when the year found nothing)")
+    include_catalogue_reference: bool = Field(
+        True, description="the verified Pick / KM number, when the result has one (search_options)")
+
+
+def _shop(provider: str, config: RunnableConfig, number: int, language: str, currency_spelling: str,
+          include_year: bool, include_catalogue_reference: bool) -> dict:
+    return _goals(config).search_shops(provider, number, {
+        "language": language, "currency_spelling": currency_spelling, "include_year": include_year,
+        "include_catalogue_reference": include_catalogue_reference})
 
 
 def _goals(config: RunnableConfig):
@@ -365,20 +376,24 @@ if it exists."""
 
 
 @tool(args_schema=ShopArgs)
-def search_tavily_offers(number: int, detail: str = "exact", *, config: RunnableConfig) -> dict:
-    """Search shops for one listed result with Tavily web search in the customer's profile country. Preferred \
-first: it has its own free allowance. Returns an outcome (success, no_relevant_results, quota_exhausted, \
-provider_unavailable, temporary_failure, insufficient_identification, already_searched, daily_limit_reached) and \
-counts; the offers themselves are shown to the customer."""
-    return _goals(config).search_shops("tavily", number, detail)
+def search_tavily_offers(number: int, language: str = "local", currency_spelling: str = "", include_year: bool = True,
+                         include_catalogue_reference: bool = True, *, config: RunnableConfig) -> dict:
+    """Search shops for one listed result with Tavily web search in the customer's profile country: fast (about 1 s),
+its own credit allowance; more international pages, more articles and category pages. The server builds the query from our verified facts and your options and checks
+every page it returns. Outcome: relevant_offers_found, partial_matches_only, no_relevant_offers,
+provider_quota_exhausted, provider_unavailable, temporary_failure, insufficient_identification, already_searched or
+daily_limit_reached, with the sites and what matched (the offers themselves are shown to the customer)."""
+    return _shop("tavily", config, number, language, currency_spelling, include_year, include_catalogue_reference)
 
 
 @tool(args_schema=ShopArgs)
-def search_openrouter_offers(number: int, detail: str = "exact", *, config: RunnableConfig) -> dict:
-    """Search shops for one listed result with OpenRouter's web search (Exa) in the customer's profile country. \
-Costs a little more than Tavily; useful when Tavily is unavailable, used up or found nothing relevant. Same \
-outcomes and counts as search_tavily_offers."""
-    return _goals(config).search_shops("openrouter", number, detail)
+def search_openrouter_offers(number: int, language: str = "local", currency_spelling: str = "",
+                             include_year: bool = True, include_catalogue_reference: bool = True, *,
+                             config: RunnableConfig) -> dict:
+    """Search shops for one listed result with OpenRouter's web search (the Exa search engine): slower (4-15 s), paid
+from the AI balance; in some markets more single listings from shops in the customer's country. Same query building, checks and outcomes as
+search_tavily_offers."""
+    return _shop("openrouter", config, number, language, currency_spelling, include_year, include_catalogue_reference)
 
 
 # --- Registration: what the server decides about each tool -----------------------------------------------------------
