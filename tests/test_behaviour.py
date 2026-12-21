@@ -223,7 +223,7 @@ def test_a_full_record_that_contradicts_the_summary_is_never_shown_as_a_verified
     by_id = {r["id"]: r for r in state.get("results", [])}
     assert "bx-1000" not in by_id or by_id["bx-1000"]["verification"] == "contradicted"
     reply = texts(bx.service.history(bx.id))[-1]
-    assert "matches what you described" not in reply
+    assert "fits what you described" not in reply
     assert bx.memory.get(bx.id, "bx-1000").years == "1965"  # the memory holds the full record, not the summary
     assert bx.fixture.calls["details"] == 1
 

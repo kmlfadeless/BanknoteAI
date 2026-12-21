@@ -782,9 +782,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             numbers=tuple(screen),
             selected_numbers=tuple(n for n, r in screen.items() if r.id in selected),
             facts={n: {"catalog_record": bool(r.numista_id), "found_by": r.found_by, "confidence": r.confidence,
-                       "verification": r.verification, "theme_status": r.theme_status,
-                       "our_identification": r.identification.model_dump(exclude_none=True) if r.identification
-                       else None, "provenance": "our sourced reference notes" if r.identification and
+                       "verification": r.verification, "verification_means": evaluation.VERIFICATION_MEANS,
+                       "theme_status": r.theme_status,
+                       "our_identification": evaluation.stated_identification(
+                           r, deps.memory.get(runtime.context.chat_id, r.catalog_key) if r.catalog_key else None),
+                       "provenance": "our sourced reference notes" if r.identification and
                        r.identification.source == "reference" else "our model's hypothesis, not verified by the "
                                                                    "catalog"}
                    for n, r in screen.items()},

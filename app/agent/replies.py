@@ -55,9 +55,10 @@ NO_RESULTS = (
     "different, for example another year or what is shown on the other side?"
 )
 
-RESULTS_INTRO = "I found {count} {kind}s that match. Open **More details** on any of them to read more:"
+RESULTS_INTRO = ("I found {count} {kind}s that fit what you described. Open **More details** on any of them to read "
+                 "more:")
 
-RESULTS_INTRO_ONE = "I found one {kind} that matches. Open **More details** to read more:"
+RESULTS_INTRO_ONE = "I found one {kind} that fits what you described. Open **More details** to read more:"
 
 RESULTS_FOOTER = (
     "The whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell "

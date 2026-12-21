@@ -51,18 +51,18 @@ def test_parameters_say_which_result_fits_in_our_own_labels():
     assert found[2]["design_words_found"] is None  # a catalog summary has no sides: unknown, not a mismatch
 
 
-def test_the_photo_score_is_only_a_number_and_the_catalog_picture_is_not_returned():
+def test_the_photo_verdict_is_all_the_model_gets_and_the_catalog_picture_is_not_returned():
     asked = []
 
     def score(photos, links):
         asked.append(links)
-        points = 97 if "2a" in links[0] else 4
-        return {"score": round(points / 120, 2), "points": points, "same_design": points >= 20}
+        return picture_check.judge([97 if "2a" in links[0] else 4], [800])
 
     ranked = job(photos=lambda: ["keypoints"], picture_score=score)
     answer = ranked.compare_with_photo([])
-    assert [r["photo_similarity"] for r in answer["results"]] == [0.03, 0.81, 0.03]
-    assert [r["same_design"] for r in answer["results"]] == [False, True, False]
+    assert [r["photo"] for r in answer["results"]] == ["different_design", "same_design", "different_design"]
+    assert [r.get("matched_points") for r in answer["results"]] == [None, 97, None]  # points only for the same design
+    assert "score" not in json.dumps(answer["results"]) and "photo_similarity" not in json.dumps(answer)
     assert "img.example" not in json.dumps(answer)  # the model never gets the catalog's picture links
     ranked.compare_with_photo([2])
     assert len(asked) == 3  # compared once per result
@@ -90,9 +90,9 @@ def test_the_models_picture_search_puts_checked_free_pictures_on_the_card():
     assert shown.check == "verified" and shown.licence == "CC BY-SA 4.0"
 
 
-def design_score(points):
-    return lambda photos, links: {"score": round(min(1, points(links) / 120), 2), "points": points(links),
-                                  "same_design": points(links) >= 20}
+def design_score(points, side=800):
+    """A fake comparison through the real verdict: `points` matched on catalog pictures `side` pixels long."""
+    return lambda photos, links: picture_check.judge([points(links)], [side])
 
 
 def test_the_order_keeps_every_result_and_only_supported_reasons():
