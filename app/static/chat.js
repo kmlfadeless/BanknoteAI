@@ -135,8 +135,8 @@
       about.className = "result-about";
       const facts = [item.country, item.years, item.ids].filter(Boolean).join(" · ");
       // The server's source line: "Source: Numista · N#…" for a catalog record, or our AI's unverified suggestion.
-      const link = item.url ? `[Numista · ${item.numista_id}](${item.url})` : `Numista · ${item.numista_id}`;
-      const source = item.source || `Source: ${link}`;
+      // A catalog record: the attribution as text, and a button to open it (a small text link was easy to miss).
+      const source = item.url || !item.source ? `Source: Numista · ${item.numista_id}` : item.source;
       const saving = (picker.mine_label || "This is mine") !== "This is mine"; // a thematic list: "Save to Found"
       about.innerHTML = `<span class="mine-badge" hidden>${saving ? "Saved" : "Yours"}</span>` +
         render(`${item.number}. **${item.title}**`) +
@@ -144,7 +144,7 @@
         (item.note ? `<br><small>${escape(item.note)}</small>` : "") +
         (item.status ? `<br><small class="result-status">${escape(item.status)}</small>` : "") +
         (item.credits ? `<br>${credits(item.credits).outerHTML}` : "") +
-        `<br><span class="source">${render(source)}${museumLinks(item.museum)}</span>`;
+        `<br><span class="source">${render(source)}${museumLinks(item.museum)}</span>` + numistaButton(item.url);
       if (active) about.appendChild(moreDetails(item.number, null, picker.revision));
       if (active && picker.mine_buttons) {
         const actions = document.createElement("div");
@@ -285,6 +285,13 @@
   }
 
   // The item's pages in museum collections (Smithsonian; Europeana in older records), after its Numista link.
+  // The catalog record on Numista, as a button: easy to see and to tap.
+  function numistaButton(url) {
+    if (!url || !url.startsWith("https://")) return "";
+    return `<a class="numista-button" href="${escape(url)}" target="_blank" rel="noopener noreferrer">` +
+      `Open on Numista <span aria-hidden="true">↗</span></a>`;
+  }
+
   function museumLinks(list) {
     if (!list || !list.length) return "";
     const links = list.map((m) =>
@@ -494,9 +501,9 @@
       }
       const source = document.createElement("p");
       source.className = "source";
-      source.innerHTML = render(card.url ? `Source: [Numista · ${card.numista_id}](${card.url})`
-                                        : `Source: Numista · ${card.numista_id}`) + museumLinks(card.museum);
+      source.innerHTML = render(`Source: Numista · ${card.numista_id}`) + museumLinks(card.museum);
       article.appendChild(source);
+      if (card.url) article.insertAdjacentHTML("beforeend", numistaButton(card.url));
       div.appendChild(article);
     });
     const footer = document.createElement("p");
