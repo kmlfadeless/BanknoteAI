@@ -87,8 +87,9 @@ class SearchJob:
                         "years": [plan.year_from, plan.year_to], "source": plan.source,
                         "covers_hypotheses": [self.candidates[i].title for i in plan.members
                                               if i < len(self.candidates)],
-                        **({"not_now": f"option {stronger} covers the same hypotheses with the country and face "
-                                          "value the customer gave or the photo showed"}
+                        **({"not_now": f"option {stronger} covers the same hypotheses with "
+                                          + ("the issuer the item itself shows" if plan.fallback else
+                                             "the country and face value the customer gave or the photo showed")}
                            if stronger is not None else {})})
         return out
 
@@ -109,6 +110,9 @@ class SearchJob:
 
     def _refuse_guess(self, tool: str, plan: lookup.Plan) -> None:
         stronger = self._stronger(plan)
+        if stronger is not None and plan.fallback:
+            raise ToolRefused(tool, f"the photo reader's country is kept for a later search; option {stronger} looks "
+                                    f"up the issuer the item itself shows, covering the same hypotheses: use it")
         if stronger is not None:
             raise ToolRefused(tool, f"catalogue number {plan.number} is our model's guess (catalogue numbers are not "
                                     f"printed on the item); option {stronger} looks up the country's items with the "

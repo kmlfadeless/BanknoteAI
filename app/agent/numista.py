@@ -246,6 +246,12 @@ class NumistaCatalog:
         own = best(exact.get(code, []))
         if own and fit(own[0]) < 2:
             return own[0]["code"]
+        # The catalog's name gives other years, but our country data says the country existed in the period: its
+        # own issuer still, not a related one ("Russian Socialist Federative Soviet Republic (1917-1922)" for a 1923
+        # note of the RSFSR, which existed until 1923; the related Soviet Union's page did not list it, live 21 Dec
+        # 2026). Years outside our data's still go to the related issuer.
+        if own and entry is not None and (year_from or year_to) and entry.active_in(year_from, year_to):
+            return own[0]["code"]
         related = [i for other in (entry.related if entry else ()) for i in exact.get(other, [])]
         for wanted_fit in (0, 1):
             fitting = best(i for i in related if fit(i) == wanted_fit)

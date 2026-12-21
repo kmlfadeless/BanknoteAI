@@ -372,9 +372,10 @@ class ChatService:
                         update = attach_pictures(self.deps, state, chat_id, enabled)
                 finally:
                     _PHOTO_CHECK.reset(checking)
-                if recorder.calls:  # the photo check's model call: in the chat's usage and the daily allowance
-                    spent = recorder.summary(turn.summary()) | {"after_reply": True}
+                spent = recorder.summary(turn.summary()) | {"after_reply": True}
+                if recorder.calls:  # the photo check's model call: in the daily allowance
                     self._count_model_calls(user_id, spent)
+                if recorder.calls or spent.get("picture_queries"):  # and with the picture searches, in its usage
                     self.usage.record(user_id, chat_id, spent)
                 node = "present_overview" if state.get("overview") else "present_results"
                 self._graph.update_state(self._config(chat_id), update | {"pictures_revision": published},

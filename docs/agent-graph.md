@@ -460,11 +460,15 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
 - Queries come from OUR data only: the items' names from our LLM ("karbovanets 1995", "Ukraine banknote 1995"), the
   overview's currency names, or the customer's words. At most 3 queries, one at a time, and only what is left of the
   message's 6 picture queries after the ranking step's own searches (Commons answers parallel
-  searches "too busy" sooner), cached for a day. A search reads 200 file names and asks the pictures of up to 50
+  searches "too busy" sooner), cached for a day. After the reply (the page asks for the pictures), the searches
+  have their own budget and are added to the chat's usage (`picture_queries`; a cached answer counts too). A search reads 200 file names and asks the pictures of up to 50
   that name the face value.
 - Matching by file name is local: the item's face value, years within the item's years, the currency (any form of
   its name: "hryvnia" / "hryven", or its ISO code: "10UAH2015avers.jpg"; or the country and a word for money); a
-  Pick number decides alone; another country's file never fits, nor a coin's file for a banknote (or the reverse).
+  Pick number decides alone (not our model's guessed number for an AI suggestion); another country's file never fits, nor a coin's file for a banknote (or the reverse),
+  nor a file naming a state our country data does not know ("Khorezm People's Soviet Republic": its "Soviet" alone
+  would name the Soviet Union; `pictures.unknown_states`). The currency may be any spelling in the unit table
+  ("roubles"). An item without a fitting file shows no Commons picture: none rather than a misleading one.
   Files naming one of the item's years come before files without a year.
 - Then the picture itself (`app/agent/picture_check.py`): the Commons picture and Numista's are downloaded into memory,
   trimmed, reduced to a difference hash (64 bits) and a colour layout, and compared; a Commons picture that looks
