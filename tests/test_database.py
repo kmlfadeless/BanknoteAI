@@ -353,3 +353,78 @@ def test_app_tokens_on_postgres_keep_only_a_hash_and_go_with_the_account(pool):
     assert tokens.user_for(first) is None and tokens.user_for(second) is not None
     tokens.revoke_user("pg-ann")
     assert tokens.user_for(second) is None and tokens.user_for(other)["id"] == "pg-bob"
+
+
+def test_two_shop_searches_of_one_customer_at_once_take_the_last_one_only_once(pool):
+    """The shop limit is reserved in one statement: two simultaneous reservations of the same
+    customer's last search, through two allowances (two processes), give exactly one."""
+    import threading
+    from datetime import UTC, datetime
+
+    from app.services.quota import PostgresModelAllowance, QuotaRefused
+
+    now = lambda: datetime(2026, 12, 21, 12, tzinfo=UTC)  # noqa: E731
+    PostgresModelAllowance(pool, 3, now=now, provider="shop_search").add("pg-cat", 2)  # one left
+    start, outcomes = threading.Barrier(2), []
+
+    def reserve():
+        allowance = PostgresModelAllowance(pool, 3, now=now, provider="shop_search")
+        start.wait()
+        try:
+            allowance.reserve("pg-cat")
+            outcomes.append("reserved")
+        except QuotaRefused:
+            outcomes.append("refused")
+    threads = [threading.Thread(target=reserve) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(outcomes) == ["refused", "reserved"]
+    allowance = PostgresModelAllowance(pool, 3, now=now, provider="shop_search")
+    allowance.release("pg-cat")  # a reserved search that was not sent
+    allowance.reserve("pg-cat")
+    with pytest.raises(QuotaRefused):
+        allowance.reserve("pg-cat")
+    with pytest.raises(QuotaRefused):
+        PostgresModelAllowance(pool, 3, now=now, provider="shop_search").check("pg-cat")
+
+
+def test_paged_lists_on_postgres_are_stable_complete_and_per_owner(pool):
+    """Chats by cursor (identical times are ordered by id), Found and saved photos by offset: no repeats, no gaps,
+    nothing of another customer."""
+    from datetime import UTC, datetime
+
+    from app.agent.schemas import ResultRef
+    from app.db import PostgresChatStore
+    from app.services.photos import PostgresPhotoStore, StoredPhoto
+
+    chats, results, photos = PostgresChatStore(pool), PostgresResultsStore(pool), PostgresPhotoStore(pool)
+    same = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    for user, count in (("user-1", 23), ("user-2", 4)):
+        for n in range(count):
+            chats.create(f"{user}-c{n:02d}", user)
+    with pool.connection() as conn:
+        conn.execute("UPDATE chats SET updated_at = %s", (same,))
+    shown, before = [], None
+    while True:
+        page = chats.chats_of("user-1", 10, before)
+        shown += [c["id"] for c in page]
+        if len(page) < 10:
+            break
+        before = (page[-1]["updated_at"], page[-1]["id"])
+    assert shown == sorted((f"user-1-c{n:02d}" for n in range(23)), reverse=True)
+    assert [c["id"] for c in chats.chats_of("user-1")] == shown  # without a limit: all, in the same order
+    refs = [ResultRef(id=f"i{n}", number=n, kind="banknote", numista_id=f"N#{n}") for n in range(1, 26)]
+    results.add("user-1-c00", "user-1", "banknote", refs)
+    results.add("user-2-c00", "user-2", "banknote", refs[:5])
+    pages = [results.list_for_user("user-1", offset, 20) for offset in (0, 20)]
+    items = [i.item_id for entries in pages for e in entries for i in e.items]
+    assert len(items) == len(set(items)) == 25 and results.found_counts("user-1") == {"user-1-c00": 25}
+    for n in range(22):
+        photos.save(StoredPhoto(f"ph_{n:02d}", "user-1-c01", "user-1", b"\xff\xd8", created_at=same))
+    photos.save(StoredPhoto("ph_other", "user-2-c01", "user-2", b"\xff\xd8"))
+    with pool.connection() as conn:  # saved at the same moment: ordered by id
+        conn.execute("UPDATE chat_photos SET created_at = %s", (same,))
+    second = photos.of_user("user-1", 20, 20)
+    assert [p["id"] for p in second] == ["ph_20", "ph_21"] and photos.count_of_user("user-1") == 22

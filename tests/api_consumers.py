@@ -73,7 +73,7 @@ def website_calls(app) -> list[tuple[str, str, str]]:
             rule = rules[endpoint]
             for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
                 found.add((method, rule.rule, template.name))
-        if re.search(r"<img[^>]+src=\"\{\{ ?photo\.url", text):
+        if re.search(r"<img[^>]+src=\"\{\{ ?photo\.(?:thumb_)?url", text):  # a saved photo, or its small version
             found.add(("GET", "/api/chat/<chat_id>/photos/<photo_id>", template.name))
     for script in sorted((ROOT / "app" / "static").glob("*.js")):
         text = script.read_text(encoding="utf-8")

@@ -163,7 +163,8 @@ def test_the_app_reads_its_chats_a_chat_found_photos_and_settings(app, chat):
     assert {"photos", "store_photos", "title", "found_count", "mine", "photo_offered"} <= view.keys()
     entries = phone.get("/api/found", headers=bearer(token)).get_json()["entries"]
     assert entries and entries[0]["chat_id"] == chat.id and "user_id" not in entries[0]
-    assert phone.get("/api/photos", headers=bearer(token)).get_json() == {"photos": []}
+    assert phone.get("/api/photos", headers=bearer(token)).get_json() == {"photos": [], "page": 1, "pages": 1,
+                                                                          "per_page": 20, "total": 0}
     settings = phone.get("/api/settings", headers=bearer(token)).get_json()
     assert {"models", "store_photos", "photos", "has_photos"} <= settings.keys()
 

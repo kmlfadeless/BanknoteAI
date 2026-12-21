@@ -1,0 +1,21 @@
+{# Page navigation for a paginated list (Found, My photos): Previous / numbers / Next and "Page X of Y". Small
+   screens show only Previous, "Page X of Y" and Next (style.css). #}
+{% macro pager(endpoint, page, pages) %}
+{% if pages is defined and page is defined and pages > 1 %}
+<nav class="pager" aria-label="Pages">
+    {% if page > 1 %}<a class="button secondary small" rel="prev" href="{{ url_for(endpoint, page=page - 1) }}">‹ Previous</a>
+    {% else %}<span class="button secondary small disabled" aria-disabled="true">‹ Previous</span>{% endif %}
+    <ol class="pager-numbers">
+    {% set shown = [1, pages, page - 1, page, page + 1] | select('>=', 1) | select('<=', pages) | unique | sort | list %}
+    {% for number in shown %}
+        {% if not loop.first and number - shown[loop.index0 - 1] > 1 %}<li class="pager-gap" aria-hidden="true">…</li>{% endif %}
+        <li>{% if number == page %}<span class="pager-current" aria-current="page">{{ number }}</span>
+        {% else %}<a href="{{ url_for(endpoint, page=number) }}" aria-label="Page {{ number }}">{{ number }}</a>{% endif %}</li>
+    {% endfor %}
+    </ol>
+    <span class="pager-status">Page {{ page }} of {{ pages }}</span>
+    {% if page < pages %}<a class="button secondary small" rel="next" href="{{ url_for(endpoint, page=page + 1) }}">Next ›</a>
+    {% else %}<span class="button secondary small disabled" aria-disabled="true">Next ›</span>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

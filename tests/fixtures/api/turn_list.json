@@ -1,17 +1,25 @@
 {
  "chat_title": "Demo Republic dollars",
  "found_count": 3,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
    "picker": {
-    "footer": "They are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again.",
+    "footer": "They are saved in your **Found** list as possible matches. If you know which one is yours, press **Confirm match** (or tell me), and only that one stays there. Tell me what is different and I'll search again.",
     "intro": "I found 3 possible banknotes. Open **More details** to compare them with yours:",
     "items": [
      {
       "ai": false,
+      "buyable": false,
       "checkable": false,
       "country": "Demo Republic",
+      "history_available": false,
       "ids": "P-D1",
       "images": [],
       "note": "",
@@ -25,6 +33,7 @@
      },
      {
       "ai": false,
+      "buyable": false,
       "checkable": false,
       "country": "Demo Republic",
       "credits": [
@@ -42,6 +51,7 @@
        }
       ],
       "fallbacks": [],
+      "history_available": false,
       "ids": "P-D2",
       "images": [
        "https://upload.wikimedia.org/thumb/Demo Republic 20 dollars 2003 obverse.jpg",
@@ -62,8 +72,10 @@
      },
      {
       "ai": false,
+      "buyable": false,
       "checkable": false,
       "country": "Demo Republic",
+      "history_available": false,
       "ids": "P-D3",
       "images": [],
       "note": "",
@@ -77,16 +89,20 @@
      }
     ],
     "mine_buttons": true,
-    "mine_label": "This is mine",
+    "mine_label": "Confirm match",
     "more_search": false,
-    "revision": 1
+    "not_mine_button": false,
+    "not_mine_label": "Not this one",
+    "revision": 1,
+    "saving": false
    },
    "role": "assistant",
-   "text": "I found 3 possible banknotes. Open **More details** to compare them with yours:\n1. **10 Demo Dollars (Demo Republic)**, 2001, 2005 (P-D1)\n   Source: Numista · N#D1\n2. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n3. **50 Demo Dollars (Demo Republic)**, 2010 (P-D3)\n   Source: Numista · N#D3\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
+   "text": "I found 3 possible banknotes. Open **More details** to compare them with yours:\n1. **10 Demo Dollars (Demo Republic)**, 2001, 2005 (P-D1)\n   Source: Numista · N#D1\n2. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n3. **50 Demo Dollars (Demo Republic)**, 2010 (P-D3)\n   Source: Numista · N#D3\n\nThey are saved in your **Found** list as possible matches. If you know which one is yours, press **Confirm match** (or tell me), and only that one stays there. Tell me what is different and I'll search again."
   }
  ],
  "mine": [],
  "more_search": false,
+ "not_mine": [],
  "phase": "results",
  "photo_offered": false,
  "usage": {
@@ -113,5 +129,9 @@
   }
  },
  "user_photos": null,
- "user_text": null
+ "user_text": null,
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }

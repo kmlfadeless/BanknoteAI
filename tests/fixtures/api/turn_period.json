@@ -1,6 +1,12 @@
 {
  "chat_title": "Banknote, not described yet",
  "found_count": 0,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
@@ -10,6 +16,7 @@
  ],
  "mine": [],
  "more_search": false,
+ "not_mine": [],
  "phase": "describe",
  "photo_offered": true,
  "usage": {
@@ -36,5 +43,9 @@
   }
  },
  "user_photos": null,
- "user_text": null
+ "user_text": null,
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }

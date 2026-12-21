@@ -1,17 +1,25 @@
 {
  "chat_title": "20 Demo Dollars 2003, Demo Republic",
  "found_count": 1,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
    "picker": {
-    "footer": "I could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
+    "footer": "I could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nIt is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is different), and I'll help you search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**.",
     "intro": "I found one banknote that fits what you described. Open **More details** to read more:",
     "items": [
      {
       "ai": false,
+      "buyable": true,
       "checkable": false,
       "country": "Demo Republic",
+      "history_available": true,
       "ids": "P-D2",
       "images": [],
       "note": "",
@@ -24,17 +32,21 @@
       "years": "2003"
      }
     ],
-    "mine_buttons": true,
-    "mine_label": "This is mine",
+    "mine_buttons": false,
+    "mine_label": "Confirm match",
     "more_search": true,
-    "revision": 1
+    "not_mine_button": true,
+    "not_mine_label": "Not this one",
+    "revision": 1,
+    "saving": false
    },
    "role": "assistant",
-   "text": "I found one banknote that fits what you described. Open **More details** to read more:\n1. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n\nI could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nThe whole list is saved in your **Found** list. If you know which one is yours, press **This is mine** (or tell me), and only that one stays there. Ask me anything about them, or tell me what is different and I'll search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
+   "text": "I found one banknote that fits what you described. Open **More details** to read more:\n1. **20 Demo Dollars (Demo Republic)**, 2003 (P-D2)\n   Source: Numista · N#D2\n\nI could not verify the eagle and parliament building: the catalog summaries have no design descriptions. Open **More details** to check.\n\nIt is saved in your **Found** list. If it is not yours, press **Not this one** (or tell me what is different), and I'll help you search again.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
   }
  ],
  "mine": [],
  "more_search": true,
+ "not_mine": [],
  "phase": "results",
  "photo_offered": false,
  "usage": {
@@ -64,5 +76,9 @@
   "/api/chat/chat-1/photos/photo-1",
   "/api/chat/chat-1/photos/photo-2"
  ],
- "user_text": "Photo 1 (front): 20 dollars, Demo Republic, 2003. Shows: eagle. Text: TWENTY.\nPhoto 2 (back): 20, Demo Republic. Shows: parliament building."
+ "user_text": "Photo 1 (front): 20 dollars, Demo Republic, 2003. Shows: eagle. Text: TWENTY.\nPhoto 2 (back): 20, Demo Republic. Shows: parliament building.",
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }

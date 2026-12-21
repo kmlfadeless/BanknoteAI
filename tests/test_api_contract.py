@@ -248,7 +248,10 @@ def test_the_app_calls_listed_are_those_of_its_source():
 def test_every_url_of_the_website_pages_is_a_route(app):
     calls = api_consumers.website_calls(app)
     pairs = {(m, p) for m, p, _ in calls}
-    assert pairs <= api_routes(app)
+    page_routes = {(m, r.rule) for r in app.url_map.iter_rules() for m in r.methods - {"HEAD", "OPTIONS"}}
+    assert {c for c in pairs if c[1].startswith("/api/")} <= api_routes(app)
+    # Website-only: the chat list's next entries as HTML (the app uses GET /api/chats?limit&before instead).
+    assert {c for c in pairs if not c[1].startswith("/api/")} == {("GET", "/chat/list")} <= page_routes
     assert API_ROUTES - pairs == NOT_IN_WEBSITE_SCRIPTS  # of the baseline routes
 
 
@@ -413,7 +416,7 @@ def test_a_list_with_pictures_details_figures_mine_and_found(chat, phone, export
     export("found", found, names)
     removed = phone.post("/api/found/remove", json={"chat_id": chat.id, "numista_id": "N#D2", "item_id": ""})
     assert removed.get_json() == {"ok": True}
-    assert phone.get("/api/found").get_json() == {"entries": []}
+    assert phone.get("/api/found").get_json() == {"entries": [], "page": 1, "pages": 1, "per_page": 20, "total": 0}
 
 
 
