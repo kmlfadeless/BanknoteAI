@@ -33,6 +33,26 @@ def _service():
     return current_app.extensions.get("chat_service")
 
 
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+@bp.before_app_request
+def _same_origin():
+    """Cross-site request forgery: a state-changing request signed in by the session cookie must come from this
+    site's own pages. SameSite=Lax already keeps the cookie off cross-site requests, but other *.lozhkin.dev sites
+    count as the same "site"; the browser's Origin and Sec-Fetch-Site headers tell them apart. Requests without
+    these headers (the Android app, which signs in with a Bearer token, never the cookie) are not affected."""
+    if request.method in SAFE_METHODS or request.headers.get("Authorization") is not None:
+        return None
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    origin = request.headers.get("Origin")
+    if fetch_site in ("cross-site", "same-site") or (origin is not None and origin != request.host_url.rstrip("/")):
+        if request.path.startswith("/api/"):
+            return jsonify(error="This request did not come from this website."), 403
+        abort(403)
+    return None
+
+
 @bp.before_app_request
 def _app_token():
     """A request with an Authorization header comes from the app: it must carry a valid token and may only reach

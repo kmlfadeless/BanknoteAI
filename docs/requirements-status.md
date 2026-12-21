@@ -71,7 +71,7 @@ review, and what became of them:
 | Usability | Photo results: a result not compared with the photo could move in the order | Fixed: only compared results move, within their own places |
 | Usability | Result cards should look the same in the web page and the app | Partly: the page and the app get the same card data from the server (`render.result_items`, `render.card_view`); the app's layout is in its own repository |
 | Usability | Possible stale replies when switching chats quickly in the Android app | Open (Android repository) |
-| Security, privacy | OAuth codes in the query string end up in the nginx access log | Open: needs the change in [nginx-logging.md](nginx-logging.md) (infrastructure) |
+| Security, privacy | OAuth codes in the query string end up in the nginx access log | Fixed: logged without query strings or referrers ([nginx-logging.md](nginx-logging.md)) |
 | Security, privacy | Malformed tool arguments could reach tracing metadata | Fixed: only whole list numbers and known tool names are recorded |
 | Security, privacy | Internal catalog identifiers sent to models without need | Fixed: no N# or record link reaches a model (D27) |
 | Prompt engineering | Keep model instructions apart from customer-facing replies | Done: `prompts.py` vs `replies.py` |
@@ -99,7 +99,5 @@ Gemini's review is not recorded here item by item. Not every recommendation of e
 
 - No evaluation report (Hard 3) and no measured accuracy: quality claims rest on tests and manual cases.
 - Production tracing is configured but not yet seen in LangSmith for the deployed app.
-- The nginx access log of the server still needs the change in [nginx-logging.md](nginx-logging.md) (infrastructure
-  repository).
 - Medium 6 is only partly done: no UI to switch tools.
 - From the reviews: stale replies on fast chat switching in the Android app are not handled yet.

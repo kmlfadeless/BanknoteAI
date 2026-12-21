@@ -73,4 +73,6 @@ def test_the_privacy_policy_is_honest_about_email_and_providers(client):
     assert "your chats, photos and other app data are not sent to Zoho" in page
     assert "names, years and catalogue numbers" in page  # what the ranking step sends to the model
     assert "does not delete them" in page  # LangSmith records
+    assert "stored under a pseudonym" in page and "deleted automatically after the day (UTC) ends" in page
+    assert "The app itself keeps no request log" in page and "size limit" not in page
     assert "Data Privacy Framework provides an adequate level of protection only" in page

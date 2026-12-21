@@ -21,13 +21,16 @@ European Union, under a data processing agreement. When your browser or the Andr
 server (nginx) records each request in its access log: your full IP address, the date and time, the method and path
 of the request <strong>without its query string</strong>, the status code, the size of the response and your
 browser's or app's user agent. It records <strong>no referrer</strong> (the page you came from). Errors are written
-to an error log. The app itself also logs each request (IP address, time, path, status and duration).</p>
+to an error log. The app itself keeps no request log; its error log records what failed and where (for example
+which kind of request), without your IP address, chat identifiers or messages.</p>
 <p>We use these records to deliver the pages, to find errors and to protect the server against attacks and abuse
 (Art. 6(1)(f) GDPR: our legitimate interest in a secure, working service):</p>
 <ul>
     <li><strong>Security reports.</strong> Every hour, the self-hosted tool GoAccess builds traffic and error reports
         from the logs on the server itself. IP addresses in them are shortened, except in a report of suspicious
         requests (for example scans for known vulnerabilities), which keeps full IP addresses to analyse attacks.</li>
+    <li><strong>Request limits.</strong> The web server limits how many requests one IP address may send, with a
+        stricter limit on the Android app's sign-in.</li>
     <li><strong>Blocking attacks.</strong> The program fail2ban detects typical attack patterns in the logs and blocks
         the IP address concerned for a limited time (one hour to one day). Its record of blocked addresses is kept
         for about five weeks.</li>
@@ -36,9 +39,8 @@ to an error log. The app itself also logs each request (IP address, time, path, 
         is not sent to anyone for this.</li>
 </ul>
 <p>The access and error logs are rotated daily and deleted after 7 days (so an entry is kept for at most 8 days);
-the reports and blocks are based on that same period. The app's own request log is kept with a size limit, not for a
-fixed period: older entries are deleted when newer ones replace them. Nothing from these logs is used to build
-profiles of you.</p>
+the reports and blocks are based on that same period. Nothing from these logs is used to build profiles of
+you.</p>
 
 <h2>3. Audience measurement (Matomo, without cookies)</h2>
 <p>To see how many people visit the public pages and download the Android app, we evaluate a narrow part of the
@@ -79,7 +81,8 @@ store no identifier for you, please tell us roughly when and from where you visi
         sign-in proof is checked and then discarded, never stored. The app then keeps a sign-in token in its private
         storage on your phone; we store only a one-way hash of that token with your name and email, and when it was
         created and last used. The token stops working after 90 days without use, when you sign out in the app, or
-        when you remove your account. The app asks for no camera or storage permission.</li>
+        when you remove your account; an expired token is deleted automatically, with the name and email stored
+        with it. The app asks for no camera or storage permission.</li>
 </ul>
 <p>Legal basis: Art. 6(1)(b) GDPR, providing the service you signed up for under our
 <a href="{{ url_for('main.terms') }}">Terms of Service</a>. Without an account you cannot use the chat.</p>
@@ -152,7 +155,8 @@ companies may process the data outside the EU, in particular in the USA. Legal b
 <h2>10. Diagnostics (LangSmith)</h2>
 <p>To find errors and improve the answers, the app's AI processing steps are recorded in <strong>LangSmith</strong>
 (LangChain, Inc., USA; we use its EU region). A record contains your messages and the app's answers, the search
-details and the steps the app took, labelled with the chat's internal ID. Before anything is sent, email addresses,
+details and the steps the app took, labelled with the chat's internal ID (a random number; nothing in the record
+names your account). Before anything is sent, email addresses,
 account IDs and access keys are removed from it; other personal details you type into a message are not.
 <strong>Photos are never sent</strong>, and for the two steps that see the catalogue results or your photos
 (ranking and reading photos) only technical data such as duration and status is recorded, not their content.
@@ -162,9 +166,11 @@ basis: Art. 6(1)(f) GDPR, our legitimate interest in a working, improving servic
 
 <h2>11. Limits, abuse prevention and troubleshooting</h2>
 <p>To keep the free service available and its costs under control, the app counts per account and day how many AI
-calls and catalogue searches you cause (account ID, date and counts), and enforces daily limits (Art. 6(1)(f)
-GDPR). These counters are currently not deleted when you remove your account. Errors are logged on the server with
-email addresses and keys removed. For troubleshooting, the operator can produce a diagnostic view of a chat from the
+calls and catalogue searches you cause, enforces daily limits, and lets one account have at most two answers in
+preparation at a time (Art. 6(1)(f) GDPR). The counters are stored under a pseudonym (a code derived from your
+account ID with a secret key, not the ID itself), with the date and the counts, and are deleted automatically
+after the day (UTC) ends. They are not deleted when you remove your account, so that removing and re-creating an
+account does not reset the day's limits. Errors are logged on the server with email addresses and keys removed. For troubleshooting, the operator can produce a diagnostic view of a chat from the
 stored data, with you shown as “customer” and personal details removed.</p>
 
 <h2>12. Emails you send us (Zoho Mail)</h2>
@@ -186,8 +192,9 @@ emails only to answer you (Art. 6(1)(b) or (f) GDPR) and delete them when they a
     <li><strong>Clear all data in the account</strong> (Settings) deletes all your chats, your Found list, your saved
         photos, your usage records and your settings. <strong>Remove my account</strong> deletes all of that, your
         account and all sign-ins of the Android app.</li>
-    <li><strong>Not deleted with your account</strong>: the daily usage counters (section 11) and the LangSmith
-        records (section 10). The server logs and statistics follow their own periods (sections 2 and 3).</li>
+    <li><strong>Not deleted with your account</strong>: the day's usage counters (section 11; deleted after the day
+        ends) and the LangSmith records (section 10). The server logs and statistics follow their own periods
+        (sections 2 and 3). Expired Android app sign-ins are deleted automatically.</li>
     <li>The app keeps no backups of its database, so data you delete is removed from it immediately. Data still in
         the server's memory (for example a photo kept for comparison) is gone after at most one hour.</li>
     <li>Otherwise we keep your account data for as long as you use the app. Because this is an educational project,

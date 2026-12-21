@@ -44,6 +44,12 @@ from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresM
                                 QuotaPolicy, QuotaRefused)
 
 MAX_MESSAGE_LENGTH = 2000
+# Actions (each a graph run with its own budget of model calls) one customer may have running at once, over all
+# chats and devices. The daily AI allowance is checked before an action and counted after it, so without this cap
+# many parallel requests could each pass the check; with it, a customer can exceed the limit by at most this many
+# turns' budgets. Two: a second tab or the phone next to the browser still works.
+MAX_RUNNING_PER_USER = 2
+BUSY_MESSAGE = "Your other answers are still being prepared. Please wait for them to finish, then try again."
 ITEM_KINDS = ("banknote", "coin")
 METHODS = ("description", "photo")
 log = logging.getLogger(__name__)
@@ -78,6 +84,8 @@ class ChatService:
         self._chats = chats
         self.settings: dict = {}  # model and catalog, for the developer log
         self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._running: dict[str, int] = {}  # actions in progress per customer (MAX_RUNNING_PER_USER)
+        self._running_lock = threading.Lock()
         self.progress = Tracker()  # what a running request is doing: the waiting animation
         self.tool_settings: ToolSettings | None = None  # the deployment's tools (app/tools/settings.py)
         self.quota = None
@@ -551,6 +559,22 @@ class ChatService:
              prepare: Callable | None = None, metered: bool = True) -> dict:
         """prepare(state, turn, recorder) -> (payload, title): work before the graph within the same turn budget,
         model choice and usage (the photos' vision calls)."""
+        with self._running_lock:
+            if self._running.get(user_id, 0) >= MAX_RUNNING_PER_USER:
+                raise ChatStateError(BUSY_MESSAGE)
+            self._running[user_id] = self._running.get(user_id, 0) + 1
+        try:
+            return self._run_one(user_id, chat_id, payload, allowed, refusal, title, allowed_state, prepare, metered)
+        finally:
+            with self._running_lock:
+                if self._running[user_id] <= 1:
+                    del self._running[user_id]
+                else:
+                    self._running[user_id] -= 1
+
+    def _run_one(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
+                 refusal: str, title: str | None, allowed_state: Callable[[dict], bool] | None,
+                 prepare: Callable | None, metered: bool) -> dict:
         with self._chat_locks[chat_id]:  # one action per chat at a time
             state = self._state(chat_id)
             if not allowed(state.get("phase")) or (allowed_state is not None and not allowed_state(state)):
@@ -633,7 +657,8 @@ class ChatService:
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "", open_source_settings: dict | None = None,
-                        quota_settings: dict | None = None, model_choices: str | None = None) -> ChatService:
+                        quota_settings: dict | None = None, model_choices: str | None = None,
+                        counter_secret: str = "") -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
     # Every role uses the default model unless the customer chose another allowed one; reasoning "low" (measured:
@@ -644,13 +669,13 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     settings = quota_settings or {}
     policy = QuotaPolicy.from_settings(settings.get("NUMISTA_MONTHLY_LIMIT"), settings.get("NUMISTA_SAFETY_RESERVE"),
                                        settings.get("NUMISTA_USER_DAILY_LIMIT"), settings.get("NUMISTA_USAGE_OFFSET"))
-    quota: Quota = InMemoryQuota(policy)
+    # Per-customer daily counters are stored under a keyed pseudonym of the account (app/services/quota.py).
+    quota: Quota = InMemoryQuota(policy, secret=counter_secret)
     daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
-    model_allowance = InMemoryModelAllowance(daily_model_calls)
+    model_allowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
     tokens = app_tokens.InMemoryAppTokens()
     tools = make_graph_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
-    atexit.register(memory.start_janitor().set)  # scheduled expiry of catalog data
     if database_url:
         from langgraph.checkpoint.postgres import PostgresSaver
 
@@ -663,8 +688,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         checkpointer.setup()
         store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
         photos = photo_store.PostgresPhotoStore(pool)
-        quota = PostgresQuota(pool, policy)
-        model_allowance = PostgresModelAllowance(pool, daily_model_calls)
+        quota = PostgresQuota(pool, policy, secret=counter_secret)
+        model_allowance = PostgresModelAllowance(pool, daily_model_calls, secret=counter_secret)
         tokens = app_tokens.PostgresAppTokens(pool)
         settings_store = PostgresToolSettings(pool)
         preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
@@ -691,6 +716,16 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     service.quota = quota
     service.model_allowance = model_allowance
     service.app_tokens = tokens
+    # Scheduled expiry, also when nobody uses the app: catalog data and the photos kept for the picture check (one
+    # hour), expired app sign-ins, earlier days' usage counters. Once now (older rows from before an update), then
+    # every few minutes.
+    cleanups = (service.recent_photos.purge, tokens.purge_expired, quota.purge, model_allowance.purge)
+    for cleanup in cleanups:
+        try:
+            cleanup()
+        except Exception:
+            log.exception("cleanup at start failed")
+    atexit.register(memory.start_janitor(also=cleanups).set)
     # The deployment's defaults apply to everyone (switches saved by earlier versions are ignored).
     service.tool_settings = ToolSettings(registry, settings_store, deployment)
     service.photos = photos
