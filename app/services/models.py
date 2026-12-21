@@ -1,10 +1,10 @@
 """Model choice: an allowlist of OpenRouter models, role defaults, and the customer's choice per run.
 
 LLM_MODEL_CHOICES (config) lists the allowed models: "id|Label|capabilities" separated by ";", capabilities
-"tools" and/or "structured". The default model (LLM_MODEL) is always allowed and is every role's default. A customer
-may pick one allowed model for all roles; a role whose needs the chosen model does not meet (the search step needs
-tool calling) falls back to the role default. Budgets, the data policy and tool permissions do not depend on the
-model. Provider and prompt settings stay developer-only (config), never in the customer's settings.
+"tools", "structured" and/or "vision". The default model (LLM_MODEL) is always allowed and is every role's
+default. A customer may pick one allowed model for all roles; a role whose needs the chosen model does not meet
+(the search step needs tool calling) falls back to the role default. Budgets, the data policy and tool permissions
+do not depend on the model. Provider and prompt settings stay developer-only (config), never in the customer's settings.
 """
 
 from __future__ import annotations

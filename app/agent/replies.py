@@ -7,11 +7,10 @@ WELCOME = (
     "Please note: I only search for items as they were officially issued, not for misprints or other printing defects."
 )
 
-ASK_ERA = "A {kind}. Is it modern (still issued) or historical? Choose below, or choose Unknown."
+ASK_ERA = "A {kind}. Is it modern (issued in the last 25 years) or historical? Choose below, or choose Unknown."
 
 ASK_PHOTOS = (
-    "Please upload one or two photos of the {kind}: ideally the front and the back. Drop them on the chat, paste them "
-    "(Ctrl+V), or choose the files below."
+    "Please add one or two photos of the {kind} below: ideally the front and the back. Then press **Send photo**."
 )
 
 PHOTOS_UNREADABLE = (
@@ -199,9 +198,18 @@ INSUFFICIENT = ("I don't have enough to search the catalog usefully yet: a searc
                 "printed on the {kind} (a word, a number, a name) or what it shows. If you can read any text on it, "
                 "even in another script, tell me exactly what it says.")
 
-UNCONFIRMED = ("I looked in the catalog, but none of the {count} items it returned could be linked to what you "
-               "are looking for ({what}), so I'm not listing them as matches. Say **show the others** to see them "
-               "anyway (no extra lookup), or tell me more.")
+UNCONFIRMED = ("I looked in the catalog, but {returned} be linked to what you are looking for ({what}), so I'm "
+               "not listing {them} as {matches}. Say **show the others** to see {them} anyway (no extra lookup), or "
+               "tell me more.")
+
+
+def unconfirmed(count: int, what: str) -> str:
+    """UNCONFIRMED for one or several returned items."""
+    if count == 1:
+        return UNCONFIRMED.format(returned="the one item it returned could not", them="it", matches="a match",
+                                  what=what)
+    return UNCONFIRMED.format(returned=f"none of the {count} items it returned could", them="them",
+                              matches="matches", what=what)
 
 NOTHING_ELSE_ON_PAGE = "There are no other items from the last catalog lookup to show."
 
@@ -212,7 +220,7 @@ CONSIDERED_FOOTER = "Press **Save to Found** on any you want to keep, or tell me
 
 SAVE_LABEL = "Save to Found"
 
-SAVED_TO_FOUND = "Saved to your **Found** list: {names}. Ask me about it, or save others too."
+SAVED_TO_FOUND = "Saved to your **Found** list: {names}. Ask me about {them}, or save others too."
 
 WITHOUT_CATALOG = {
     "insufficient_information": "I haven't searched the catalog: there isn't enough yet to make a lookup useful.",
@@ -273,9 +281,10 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         place = ""
         if state.get("criteria", {}).get("countries"):
             place = " from " + ", ".join(name_of(c) for c in state["criteria"]["countries"])
+        on = "on any of them" if len(refs) > 1 else "on it"
         intro = (f"Possible {kind}s showing {' and '.join(themes)}{place} ({len(refs)}). "
-                 + ("Open **More details** on any of them to read more:" if any(r.ai_only for r in refs) else
-                    "Open **More details** on any of them to read the catalog's own description:"))
+                 + (f"Open **More details** {on} to read more:" if any(r.ai_only for r in refs) else
+                    f"Open **More details** {on} to read the catalog's own description:"))
         lines.append(theme_line([r.theme_status for r in refs], themes))
         last = state.get("last_search", {})
         considered = len(state.get("considered") or [])
@@ -302,12 +311,16 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
         if verified:
             intro = (RESULTS_INTRO_ONE if len(refs) == 1 else RESULTS_INTRO).format(count=len(refs), kind=kind)
         elif all(r.ai_only for r in refs):
-            intro = AI_ONLY_INTRO.format(count=len(refs), kind=kind, s="" if len(refs) == 1 else "s")
+            intro = AI_ONLY_INTRO.format(count=len(refs), kind=kind, s="" if len(refs) == 1 else "s",
+                                         them="it" if len(refs) == 1 else "them")
         else:
             intro = (f"I found one possible {kind}. Open **More details** to compare it with yours:" if len(refs) == 1
                      else f"I found {len(refs)} possible {kind}s. Open **More details** to compare them with yours:")
         if themes:
             lines.append(theme_line([r.theme_status for r in refs], themes))
+        typed = [t for side in (state.get("criteria") or {}).get("sides") or [] for t in side.get("inscriptions") or []]
+        if typed and state.get("method") != "photo" and not verified:
+            lines.append(INSCRIPTION_NOT_CHECKED.format(text=" / ".join(f'"{t}"' for t in typed[:3])))
         groups: dict[str, list[int]] = {}
         for r in refs:
             if r.shared_hypothesis > 1 and r.identification:
@@ -325,8 +338,9 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
     suggested = [r for r in refs if r.ai_only]
     if suggested:
         numbers = ", ".join(str(r.number) for r in suggested)
-        lines.insert(0, AI_SUGGESTIONS.format(numbers=numbers, s="s" if len(suggested) > 1 else "",
-                                              are="are" if len(suggested) > 1 else "is"))
+        many = len(suggested) > 1
+        lines.insert(0, AI_SUGGESTIONS.format(numbers=numbers, s="s" if many else "", are="are" if many else "is",
+                                              on_one=" on one" if many else ""))
     again = [r for r in refs if r.reconsidered]
     if again:
         fields = sorted({FIELD_NAMES.get(f, f) for r in again for f in r.reconsidered})
@@ -343,10 +357,10 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) 
 PLACE_OFFER = "Interested in one country or region? Tell me which, and I'll look there (optional)."
 
 AI_ONLY_INTRO = ("The catalog did not confirm a match, but our AI suggests {count} possible {kind}{s} (not verified). "
-                 "Open **More details** to read about them:")
+                 "Open **More details** to read about {them}:")
 
 AI_SUGGESTIONS = ("Number{s} {numbers} {are} our AI's suggestion{s}, **not verified** in the catalog (no catalog "
-                  "number or link yet). Press **Check in catalog** on one to look it up there (one catalog request).")
+                  "number or link yet). Press **Check in catalog**{on_one} to look it up there (one catalog request).")
 
 VERIFY_NOT_AI = "That item is not an unchecked AI suggestion; open its **More details** instead."
 
@@ -375,5 +389,38 @@ RESULTS_FOOTER_POSSIBLE = (
 )
 
 # The goals agent did nothing the customer can see after they pressed History or Where to buy.
+# Shop offers and history the customer asked for (app/agent/goal_agent.py): always these fixed English texts, never a
+# model's words. The search query may be in the shop country's language; what the customer reads is English.
+# The customer's own words about an inscription (typed, not read from a photo) that no catalog summary shows.
+INSCRIPTION_NOT_CHECKED = ("I could not check the inscription {text} you mentioned: the catalog summaries do not "
+                           "show inscriptions. Open **More details** on each result to see which ones carry it.")
+OFFERS_FOUND = "{count} offer{s} from a web search for sellers in or shipping to {country}:"
+OFFERS_MARKET_UNKNOWN = ("Offers marked \"location not confirmed\" may come from outside {country}: check the "
+                         "seller's location and shipping terms.")
+OFFERS_NONE = ("I found no suitable offer from sellers serving {country}. You can try **Where to buy** again later, "
+               "or look at coin and banknote dealers in {country} yourself.")
+OFFERS_FAILED = "The shop search did not work just now. You can try **Where to buy** again later."
+OFFERS_LEFT_OUT = "I left out {count} listing(s) whose seller does not sell or ship to {country}."
+OFFERS_SAME_SEARCH = ("The search for number {other} already covered this item (the same details), so I checked its "
+                      "offers again for this one instead of searching again.")
+OFFERS_ALREADY = "These are the offers found earlier in this chat; the same search was not repeated."
+OFFERS_NOT_TOLD_APART = ("Numbers {numbers} are separate catalog entries, and the details a shop search can use do "
+                         "not tell them apart: check the exact variant (year, signature) on each listing before you "
+                         "buy.")
+OFFERS_SAME_TYPE = ("Offers marked \"variant not confirmed\" show this face value, issuer and design, but the listing "
+                    "does not confirm the year or variant: check it on the listing before you buy.")
+SHOP_DAILY_LIMIT = ("You have used today's shop searches ({limit} a day). The limit resets at midnight UTC, in about "
+                    "{hours} hour{s}: you can press **Where to buy** again then.")
+SHOP_PROVIDER_QUOTA = ("The shop search service has used up its own allowance for now, so I could not search. "
+                       "Please try **Where to buy** again later.")
+SHOP_NEEDS_MORE = ("To search shops for number {number} I need to know more about it: {missing}. Tell me, then press "
+                   "**Where to buy** again.")
+OFFERS_NOT_CHECKED = ("Our check of the listings was not available this time: availability, design and the seller's "
+                      "location are not confirmed for every offer. Check them on the shop's page.")
+SHOP_DEFERRED_ALIKE = ("I have not searched shops yet: numbers {numbers} are separate catalog entries that fit your "
+                       "{kind}, and a shop search could not tell them apart. Open **More details** to find yours, then "
+                       "press **Where to buy** under it.")
+SHOP_DEFERRED_UNSURE = ("I have not searched shops yet: the identification is not certain enough to look for this "
+                        "exact {kind}. Press **Where to buy** under a result to search anyway.")
 GOAL_NOT_DONE = ("I could not do that for this item right now: I may not know it precisely enough. Ask me about it, "
                  "or tell me more about it.")

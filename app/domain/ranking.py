@@ -327,6 +327,10 @@ def rank(scored: list[Ranked], weights: Weights = WEIGHTS) -> tuple[list[Ranked]
         solid = sum(1 for c in r.evidence if c in (*GENERIC, *DISCRIMINATING)) >= 2
         discriminating = any(c in r.evidence for c in DISCRIMINATING)
         theme_open = r.theme_status in ("unverified", "hypothesis", "not_found")
+        # What the customer described on a side (an inscription, a motif) that no record text could check is open
+        # too: country and period alike never confirm it (e.g. "with USSR text" on 1992 Russian notes).
+        sides_open = Code.SIDES_UNKNOWN in r.evidence and Code.SIDE_FEATURE_MATCH not in r.evidence
+        theme_open = theme_open or (sides_open and not discriminating)
         # Two generic matches (country, period) are not enough while the defining theme is unchecked.
         strong = clean and solid and (discriminating or not theme_open)
         r.confidence = "strong" if strong else "tentative" if clean else "weak"

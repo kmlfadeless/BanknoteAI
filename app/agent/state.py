@@ -15,8 +15,9 @@ from langgraph.graph.message import add_messages
 
 from app.agent.schemas import ItemKind, Method
 
-# choose_kind -> choose_method -> describe (-> choose_period) -> results -> selected. Kind, method and period are
-# buttons (no LLM). More details after a result search again within the same chat; a DIFFERENT item needs a new chat.
+# choose_kind -> choose_era -> describe or await_photos (-> choose_period) -> results -> selected (choose_method:
+# chats saved while the start asked the method first). Kind, era, method and period are buttons (no LLM). More
+# details after a result search again within the same chat; a DIFFERENT item needs a new chat.
 Phase = Literal["choose_kind", "choose_era", "choose_method", "describe", "await_photos", "choose_period", "results",
                 "selected"]
 PeriodChoice = Literal["modern", "old", "unknown"]
@@ -33,6 +34,7 @@ class SearchState(TypedDict, total=False):
     method_choice: Method | None  # a click on "By photo" / "By description" (input of that run only)
     photo_offered: bool  # "By photo" is offered: after the era, until the first description
     photo_readings: list[dict] | None  # PhotoReading per photo (our model's words; input of that run only)
+    photo_failures: list[str] | None  # the last photos' failed readings: timeout / provider_error / invalid_output
     photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     not_mine_number: int | None  # "This is not mine" under the only item of a list (input of that run only)
@@ -40,7 +42,7 @@ class SearchState(TypedDict, total=False):
     goal_request: dict | None  # History / Where to buy pressed under a result: {"goal", "number"} (that run only)
     history: dict  # result id -> {"intro", "detail"}: our model's history texts (no catalog data), kept with the chat
     shop: dict  # result id -> {"provider", "country", "outcome", "offers"}: shop pages found (web content, shown only)
-    shop_searched: list  # [provider, result id, detail, country] already searched in this chat (never repeated)
+    shop_searched: list  # offers.query_key hashes (provider, country, query) of shop searches made (never repeated)
     goals: dict | None  # the goals agent's last run: outcome, model calls, steps (our own codes)
     goal_event: str | None  # "confirmed": the goals agent runs for a result the customer confirmed (that run only)
     review: dict | None  # the review step after an unclear search: its decision and model calls (developer log)
@@ -49,7 +51,7 @@ class SearchState(TypedDict, total=False):
     held_identifications: list[dict] | None  # our hypotheses those results were linked to (restored with them)
     clarification: dict | None  # what the answer to that question added or replaced (field names: developer log)
     review_asked: list[str]  # the review step's questions so far (never asked twice)
-    show_held: bool | None  # "Show the results now" while a question is open (input of that run only)
+    show_held: bool | None  # the skip button while a question is open (input of that run only)
     review_next: str | None  # what the review step chose to do next in this run: search | ask (cleared when done)
     verify_number: int | None  # the "Check in catalog" button under an AI suggestion (input of that run only)
     last_verify: dict  # the last such check: plan, reused or not, requests, outcome code (developer log)

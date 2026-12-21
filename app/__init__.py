@@ -45,7 +45,7 @@ def create_app(config_class: type = Config) -> Flask:
             offer_settings={k: app.config[k] for k in ("TAVILY_API_KEY",)},
             quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
                                                       "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET",
-                                                      "LLM_USER_DAILY_LIMIT")},
+                                                      "LLM_USER_DAILY_LIMIT", "OFFERS_USER_DAILY_LIMIT")},
             model_choices=app.config["LLM_MODEL_CHOICES"],
             counter_secret=app.config["SECRET_KEY"],
         )

@@ -1,10 +1,10 @@
-"""Front and back in separate turns (live, 21 Dec 2026, chat cc63e7da): the review step asked for the other side, the
-customer sent its photo, and the kept results were ranked again. The new side's years and design were lost, the
-photo comparison was refused, four issues of other years stayed next to the verified one (and in Found), and the
-model's order was replaced by the local one.
+"""Front and back in separate turns: the review step asks for the other side, the customer sends its photo, and the
+kept results are ranked again. Protects against: the new side's years and design being lost, the photo comparison
+being refused, issues of other years staying next to the verified one (and in Found), and the model's order being
+replaced by the local one.
 
 Offline: synthetic printed designs (real OpenCV keypoints), a scripted vision reader, a scripted tool-calling model,
-and made-up catalog records of one design issued in several years (as the 10 hryven of the live chat)."""
+and made-up catalog records of one design issued in several years (like the 10 hryven notes)."""
 
 import json
 
@@ -25,8 +25,8 @@ from app.tools.settings import InMemoryToolSettings, ToolSettings
 from tests.test_ranking_agent import CRITERIA, note, note_picture
 from tests.test_tools import ScriptedToolModel, call
 
-# One printed design issued in several years: separate catalog records (made up here, under a country our country
-# table knows, like the live Ukraine; no Numista data).
+# One printed design issued in several years: separate catalog records (made up here, under Ukraine, a country our
+# country table knows; no Numista data).
 ISSUES = {"ua-10-2004": "2004", "ua-10-2005": "2005", "ua-10-2011": "2011", "ua-10-2013": "2013", "ua-10-2015": "2015"}
 FRONT = PhotoReading(shows_item=True, kind="banknote", side="obverse", country="Ukraine", denomination="10 hryvnias",
                      currency="hryvnia", unit="hryvnia", confidence="high", title="10 Hryven, Ukraine",
@@ -117,7 +117,7 @@ def picker(reply):
     return next(m["picker"] for m in reply["messages"] if m.get("picker"))
 
 
-# --- The live case ---------------------------------------------------------------------------------------------------
+# --- The whole case --------------------------------------------------------------------------------------------------
 def test_the_other_side_completes_the_held_hypothesis_and_only_the_clear_match_is_shown_and_saved(issues):
     first, second, _ = photo_flow(issues)
     assert first["held"] and not any(m.get("picker") for m in first["messages"])  # asked before showing (kept)
@@ -154,7 +154,7 @@ def test_the_photo_tool_compares_both_sides_after_the_clarification(issues):
     _, _, compared = photo_flow(issues)
     ranking = issues.state()["ranking"]
     assert ranking["photo_comparison"] == "available" and ranking["photos_kept"] == 2
-    assert ranking["steps"][0] == {"tool": "compare_with_photo", "numbers": [], "outcome": "ok"}
+    assert ranking["steps"][0] == {"tool": "compare_with_photo", "numbers": [], "outcome": "ok", "by": "program"}
     assert compared == [2, 2]  # each result compared with both sides
     assert ranking["order"] == [2, 1]  # the model's order: nothing contradicts either
     assert sorted(r["numista_id"] for r in issues.state()["results"]) == ["N#U2013", "N#U2013R"]
@@ -223,7 +223,7 @@ def _job(**extra):
 
 
 def test_without_a_photo_comparison_the_models_order_stands_within_the_facts_guard():
-    # Live: the model's [1, 5, 4, 3, 2] became [1, 2, 3, 4, 5] because no photo verdict existed.
+    # Without a photo verdict the model's order (e.g. [1, 5, 4, 3, 2]) must not be replaced by [1, 2, 3, 4, 5].
     ranked = _job(photo_identification=True, identifying=True)
     ranked.finish([{"number": 2}, {"number": 3}, {"number": 1}])
     assert ranked.order == [2, 1, 3]  # the model's order, except the result of another year goes after
@@ -251,7 +251,7 @@ def test_photo_refusals_carry_a_reason_code_for_the_developer_log(monkeypatch):
     run = ranking_agent.run(ScriptedToolModel(lambda messages: script[len(messages)]), registry, context,
                             _job(photos=lambda: ["s"], picture_score=lambda photos, urls: {}))
     assert run.steps[0] == {"tool": "compare_with_photo", "numbers": [], "outcome": "refused",
-                            "reason": "photo_comparison_unavailable"}
+                            "reason": "photo_comparison_unavailable", "by": "program"}
 
 
 def _ranked(item_id, conflicts, confidence, verification, hypothesis=0):

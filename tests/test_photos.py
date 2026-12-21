@@ -103,7 +103,7 @@ def test_front_and_back_are_one_item_and_different_values_are_two():
     assert vision.groups([FRONT, BACK], "banknote") == [[FRONT, BACK]]
     assert vision.groups([FRONT, FIFTY], "banknote") == [[FRONT], [FIFTY]]
     assert vision.groups([FRONT, BLURRED], "banknote") == [[FRONT]]
-    # Seen live: a recognised side marked "other", with only its title: still an item of this chat.
+    # A recognised side marked "other", with only its title: still an item of this chat.
     sparse = PhotoReading(shows_item=True, kind="other", title="1000 Hryven 2019, Ukraine", year_from=2019)
     assert (sparse.country, sparse.denomination) == ("Ukraine", "1000 Hryven")  # taken from its own title
     assert vision.groups([sparse], "banknote") == [[sparse]] and vision.identification([sparse]).country == "Ukraine"
@@ -247,7 +247,7 @@ def test_saved_photos_are_shown_to_their_owner_only_and_go_with_the_chat(chat, c
     assert not chat.service.photos._photos  # deleted with the chat, even when its items stay in Found
 
 
-# --- Live, 19 Dec 2026 ("100 hryvnia, Ukraine, 1918") -----------------------------------------------------------
+# --- Scenario: "100 hryvnia, Ukraine, 1918" ---------------------------------------------------------------------
 def test_a_pick_number_the_model_guessed_is_a_hypothesis_never_the_customers_number(chat):
     from app.agent import lookup
     from app.agent.schemas import SearchCriteria

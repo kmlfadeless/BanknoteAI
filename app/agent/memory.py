@@ -7,10 +7,15 @@ and our own texts; asking about an item again fetches it from Numista again.
 
 It also saves Numista requests (the quota is small): an item fetched for a chat is not fetched again while the chat
 is active.
+
+`keep` / `recall`: other short-lived data of the chat under the same rules (this process only, dropped with the
+chat): a shop search's candidates, so another result with the same search facts is checked on all of them without a
+second provider request (app/agent/goal_agent.py).
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -21,6 +26,7 @@ from app.agent.schemas import ItemDetails
 DEFAULT_TTL_SECONDS = 60 * 60  # an hour of inactivity
 MAX_CHATS = 500  # bounded: the least recently used chat's data goes first
 MAX_ITEMS_PER_CHAT = 300
+MAX_KEPT_PER_CHAT = 20
 PURGE_INTERVAL = 5 * 60  # scheduled expiry, also when nobody uses the app
 
 
@@ -30,6 +36,7 @@ class ShortTermMemory:
         self._clock = clock
         self._chats: dict[str, tuple[float, dict[str, ItemDetails]]] = {}
         self._absent: dict[str, set[str]] = {}  # ids the catalog answered "no such record" for (our ids only)
+        self._kept: dict[str, dict[str, object]] = {}  # keep / recall: other short-lived data of the chat
         self._lock = threading.Lock()
 
     def put(self, chat_id: str, items: list[ItemDetails]) -> None:
@@ -67,10 +74,30 @@ class ShortTermMemory:
             self._expire()
             return chat_id in self._chats and item_id in self._absent.get(chat_id, set())
 
+    def keep(self, chat_id: str, key: str, value: object) -> None:
+        with self._lock:
+            self._expire()
+            _, stored = self._chats.get(chat_id, (0.0, {}))
+            self._chats[chat_id] = (self._clock(), stored)
+            kept = self._kept.setdefault(chat_id, {})
+            kept[key] = copy.deepcopy(value)
+            while len(kept) > MAX_KEPT_PER_CHAT:
+                kept.pop(next(iter(kept)))
+
+    def recall(self, chat_id: str, key: str) -> object | None:
+        with self._lock:
+            self._expire()
+            if chat_id not in self._chats:
+                return None
+            self._chats[chat_id] = (self._clock(), self._chats[chat_id][1])
+            value = self._kept.get(chat_id, {}).get(key)
+            return copy.deepcopy(value) if value is not None else None
+
     def forget(self, chat_id: str) -> None:
         with self._lock:
             self._chats.pop(chat_id, None)
             self._absent.pop(chat_id, None)
+            self._kept.pop(chat_id, None)
 
     def purge(self) -> int:
         """Drop expired chats now; returns how many chats are kept."""
@@ -110,3 +137,5 @@ class ShortTermMemory:
             del self._chats[chat_id]
         for chat_id in [c for c in self._absent if c not in self._chats]:
             del self._absent[chat_id]
+        for chat_id in [c for c in self._kept if c not in self._chats]:
+            del self._kept[chat_id]

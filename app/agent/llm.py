@@ -1,12 +1,14 @@
 """The LLM calls of the graph's own nodes, behind one small interface so tests can replace them.
 
 Nothing from the catalog (Numista) is ever passed in here: the LLM provider only gets the customer's messages, our
-own texts and the criteria collected from the customer.
+own texts and data (the criteria collected from the customer, our identification facts) and, for the offer check,
+web search results as untrusted data.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 import logging
 from typing import Literal, Protocol
 
@@ -33,7 +35,8 @@ class Brain(Protocol):
                 objective: dict | None = None) -> InputAnalysis:
         """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked)."""
 
-    def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str: ...
+    def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str,
+                               settled: Collection[str] = ()) -> str: ...
 
     def history(self, kind: str, items: list[dict], detail: bool) -> dict[int, str]: ...
 
@@ -127,8 +130,9 @@ class HistoryNotes(BaseModel):
 class OfferVerdict(BaseModel):
     id: int
     page: Literal["single_offer", "category_or_search", "article_or_reference", "other"]
-    same_item: Literal["yes", "partial", "no", "unclear"]
+    same_item: Literal["exact", "same_type", "other_issue", "no", "unclear"]
     status: Literal["for_sale", "sold_or_ended", "unclear"] = "unclear"
+    market: Literal["seller_in_country", "ships_to_country", "not_available_to_country", "unknown"] = "unknown"
 
 
 class OfferVerdicts(BaseModel):
@@ -193,7 +197,8 @@ class LlmBrain:
         identification facts only (app/agent/goal_agent.py). Errors reach the caller (the tool reports them)."""
         system = prompts.HISTORY_SYSTEM.format(length=prompts.HISTORY_DETAIL if detail else prompts.HISTORY_INTRO)
         answer = self._for("history", HistoryNotes).invoke(
-            [SystemMessage(system), HumanMessage(json.dumps({"kind": kind, "items": items}, ensure_ascii=False))])
+            [SystemMessage(system), HumanMessage(json.dumps({"kind": kind, "items": items}, ensure_ascii=False))],
+            config={"metadata": {"usage_role": "history_writer"}})
         wanted = {item["number"] for item in items}
         return {n.number: n.text.strip() for n in (answer.notes if answer else [])
                 if n.number in wanted and n.text.strip()}
@@ -203,14 +208,17 @@ class LlmBrain:
         snippets are untrusted data, sent as JSON in the user message; the answer is labels only."""
         answer = self._for("offers", OfferVerdicts).invoke(
             [SystemMessage(prompts.OFFER_CHECK),
-             HumanMessage(json.dumps({"item": facts, "pages": candidates}, ensure_ascii=False))])
+             HumanMessage(json.dumps({"item": facts, "pages": candidates}, ensure_ascii=False))],
+            config={"metadata": {"usage_role": "offer_check"}})
         wanted = {c["id"] for c in candidates}
         return {v.id: v.model_dump() for v in (answer.verdicts if answer else []) if v.id in wanted}
 
-    def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str:
+    def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str,
+                               settled: Collection[str] = ()) -> str:
+        """settled: fields the customer cannot answer or does not care about (never asked again)."""
         system = SystemMessage(prompts.CLARIFY_SYSTEM.format(
             kind=kind, reason=reason, criteria=describe_criteria(criteria),
-            missing=", ".join(criteria.missing()) or "anything that makes it more specific",
+            missing=", ".join(criteria.missing(settled)) or "anything that makes it more specific",
         ))
         return str(self._model.invoke([system, HumanMessage("Write the question.")]).content)
 
@@ -258,16 +266,16 @@ class LlmBrain:
         return None
 
 
-# The most output tokens one call may produce (hidden reasoning included). Without a limit a runaway answer ran to the
-# provider's own maximum (65,521 tokens, $0.25 for one call, live run of 2026-12-18). In the extended live reports of
-# 2026-12-18 the longest normal answer was 961 tokens (50-950 typical); every answer near the former 8,000 limit was a
-# model looping in JSON mode, which a lower limit only cuts off sooner (then one shorter retry, LlmBrain).
+# The most output tokens one call may produce (hidden reasoning included). Without a limit a runaway answer can run to
+# the provider's own maximum (65,521 tokens, about $0.25 for one call). In the extended live test reports the longest
+# normal answer was 961 tokens (50-950 typical); every answer near a higher limit (8,000) was a model looping in JSON
+# mode, which a lower limit only cuts off sooner (then one shorter retry, LlmBrain).
 MAX_OUTPUT_TOKENS = 2000
 
 
 def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int = 2,
                       callbacks: list | None = None, reasoning_effort: str = "low") -> BaseChatModel:
-    """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (here: Gemini).
+    """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (by default Gemini).
     reasoning_effort: OpenRouter's hidden reasoning budget (measured: most output tokens of the structured calls
     were reasoning); empty = the provider's default. Live tests pass max_retries=0 and their request budget."""
     from langchain_openai import ChatOpenAI

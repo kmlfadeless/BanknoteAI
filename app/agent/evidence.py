@@ -1,8 +1,9 @@
 """New evidence about the item the kept results were found for: one merge for every answer to the review step's
-question, a photo of the other side or the customer's typed answer (live 21 Dec 2026, chat cc63e7da: the back's
-year was lost, so ranking, history and the shop search had none).
+question, a photo of the other side or the customer's typed answer, so that a fact only the answer shows (e.g. the
+year on the back) reaches ranking, history and the shop search.
 
-The answer's facts become a claim about the item (`photo_claim` / `text_claim`) and are merged into the held
+The answer's facts become a claim about the item (the photo reading as it is, or `text_claim` for a typed answer)
+and are merged into the held
 hypotheses (`merge`), with one precedence rule:
 - compatible evidence (a fact the hypothesis lacks, or years inside its range) is added;
 - a reading of our model (a photo) never replaces a fact already established;
@@ -34,14 +35,41 @@ def _places(country: str | None) -> set[str]:
 
 
 def compatible(value_a: str | None, country_a: str | None, value_b: str | None, country_b: str | None) -> bool:
-    """One item unless the two clearly disagree: another face value or another country."""
+    """One item unless the two clearly disagree: another face value or another country. A place that is no country
+    we know ("Spitsbergen (Arktikugol)": a territory, an organization, a local use area) does not disagree with a
+    country: it may be where an item of that country was used (unknown, not a conflict)."""
     value_a, value_b = value_digits(value_a), value_digits(value_b)
     if value_a and value_b and value_a != value_b:
         return False
     places_a, places_b = _places(country_a), _places(country_b)
     if places_a and places_b:
         return bool(places_a & places_b)
+    if (country_a and not places_a) or (country_b and not places_b):
+        return True
     return not (country_a and country_b and country_a.lower() != country_b.lower())
+
+
+def keep_specific(earlier: list[Identification], found: list[Identification]) -> list[Identification]:
+    """New hypotheses from a photo, with the earlier ones of the same item kept: an earlier hypothesis that agrees
+    with the new reading (another side, a typed detail) is kept first, completed with the new facts, so a broader
+    reading ("25 Rubles 1993, Russia") does not replace a more specific one ("25 Rubles 1993, Spitsbergen
+    (Arktikugol)"). Our sourced reference notes are not hypotheses of this kind. No model call."""
+    kept = [combine(old, found[0]) for old in still_held(earlier, found)]
+    return [*kept, *(n for n in found if all(n.title != k.title for k in kept))]
+
+
+def still_held(earlier: list[Identification], found: list[Identification]) -> list[Identification]:
+    """The earlier hypotheses (ours, not reference notes) a new photo reading continues: same face value and country
+    (an unresolved place does not disagree) and, when both state years, overlapping years. Another face value,
+    country or issue period is another item: its hypothesis is dropped."""
+    if not found:
+        return []
+    new = found[0]
+
+    def years_agree(old: Identification) -> bool:
+        ours, theirs = _years(old), _years(new)
+        return not (ours and theirs and (theirs[1] < ours[0] or theirs[0] > ours[1]))
+    return [old for old in earlier if old.source != "reference" and same_claim(old, new) and years_agree(old)]
 
 
 def same_claim(a: Identification, b: Identification) -> bool:

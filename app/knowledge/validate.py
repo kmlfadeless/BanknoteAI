@@ -1,8 +1,8 @@
 """Validation of the reference data in app/knowledge/data (run: `python -m app.knowledge.validate`).
 
 countries.json: unique codes, known statuses and regions, sane periods, related codes that exist, and no keyword
-claimed by two countries (a keyword must point to one place; "manchukuo" used to be both Manchukuo and the Republic
-of China). issuers.json: knowledge records with a source for every record, places that exist, sane years.
+claimed by two countries (a keyword must point to one place, e.g. "manchukuo" only to Manchukuo, not also to the
+Republic of China). issuers.json: knowledge records with a source for every record, places that exist, sane years.
 Fails loudly (ValueError with every problem) so a bad edit never reaches the app.
 """
 

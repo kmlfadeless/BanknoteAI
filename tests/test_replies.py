@@ -1,9 +1,9 @@
 """Interpretation of user messages before any catalog lookup.
 
 The analyzer (one structured LLM call) reads what a message means; local code applies its typed reading
-(`app/services/dialogue.apply_turn`) with a few safeguards. These tests were rewritten when the regex reader
-`app/domain/replies.py` was removed: the reading itself is scripted here as the analyzer returns it, and the tests
-check what local code does with it. The exact-phrase safeguard for bare replies is still local and tested directly.
+(`app/services/dialogue.apply_turn`) with a few safeguards. The reading itself is scripted here as the
+analyzer returns it, and the tests check what local code does with it. The exact-phrase safeguard for bare replies
+is local and tested directly.
 """
 
 import pytest

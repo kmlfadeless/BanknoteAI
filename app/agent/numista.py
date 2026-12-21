@@ -95,7 +95,7 @@ class NumistaCatalog:
         return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,
-               trace: list[dict] | None = None) -> list[ItemDetails]:
+               trace: list[dict] | None = None, words: str = "") -> list[ItemDetails]:
         """ONE request: the best-ranked issuer and the period (matched locally), or, without a known issuer, the
         face value and currency as text. Further issuers are reported in the trace, not searched."""
         trace = trace if trace is not None else []
@@ -105,12 +105,16 @@ class NumistaCatalog:
         codes = [*criteria.countries, *criteria.related_countries]
         if ZERO_EURO_CODE in codes:  # zero euro notes (of a country): their issuer, else their face value as text
             codes, query = [ZERO_EURO_CODE], "0 euro"
+        if words:  # an agent's distinctive words from our evidence (lookup.title_words): the title search
+            query = words
         issuers = self._issuer_codes(codes, criteria.place_text, year_from, year_to)
         if issuers:
-            scoped = params | {"issuer": issuers[0]}
+            scoped = params | {"issuer": issuers[0]} | ({"q": words} if words else {})
             if len(issuers) > 1:
                 trace.append({"deferred_issuers": len(issuers) - 1})
         else:
+            if criteria.place_text and query and not words:  # a place that is no issuer we know: its words narrow
+                query = " ".join([query, *criteria.place_text.split()[:3]])  # the title search
             scoped = params | ({"q": query, "order": "relevance"} if query else {})
         hits = {hit["id"]: hit for hit in self._search_types(scoped, trace, codes[:1])}
         if criteria.regions and not criteria.countries:  # "somewhere in Europe": filtered locally, one page only
@@ -224,8 +228,9 @@ class NumistaCatalog:
                    year_to: int | None = None) -> str | None:
         """The best Numista issuer for one of our countries, for the search period:
         1. an exact name match whose years fit the period (the most specific: a parent issuer includes its children);
-        2. an exact match of a related country whose years fit, e.g. Weimar Republic -> "Germany (1871-1948)";
-        3. a loose match ("... within the Russian Empire").
+        2. the exact match of other years when our country data says the country existed in the period;
+        3. an exact match of a related country whose years fit, e.g. Weimar Republic -> "Germany (1871-1948)";
+        4. the country's own exact match of other years, else a loose match ("... within the Russian Empire").
         Without a period, the issuer's years are compared with the country's own existence."""
         entry = countries.country(code)
 
@@ -248,8 +253,8 @@ class NumistaCatalog:
             return own[0]["code"]
         # The catalog's name gives other years, but our country data says the country existed in the period: its
         # own issuer still, not a related one ("Russian Socialist Federative Soviet Republic (1917-1922)" for a 1923
-        # note of the RSFSR, which existed until 1923; the related Soviet Union's page did not list it, live 21 Dec
-        # 2026). Years outside our data's still go to the related issuer.
+        # note of the RSFSR, which existed until 1923; the related Soviet Union's page does not list it). Years
+        # outside our data's still go to the related issuer.
         if own and entry is not None and (year_from or year_to) and entry.active_in(year_from, year_to):
             return own[0]["code"]
         related = [i for other in (entry.related if entry else ()) for i in exact.get(other, [])]
