@@ -216,7 +216,7 @@ GENUINE = Response(200, {"choices": [{"message": {"content": "ignored", "annotat
 
 
 def unsure_50(chat):
-    """Our identification without a Pick number, as in the incident (the catalog record has one: P-D3)."""
+    """Our identification without a Pick number (the catalog record has one: P-D3)."""
     chat.brain.identifications = [OUR_50.model_copy(update={"pick": None})]
 
 
@@ -233,19 +233,23 @@ def test_irrelevant_tavily_pages_are_no_success_and_the_agent_tries_another_prov
 
     agents, model = setup(chat, {"buy": True}, buyer, IRRELEVANT, GENUINE)
     unsure_50(chat)
+    # The semantic check (its prompt): a souvenir note is another item when ours is a regular issue.
     chat.brain.judge_offers = lambda facts, pages: judged.append((facts, pages)) or {
-        p["id"]: {"page": "single_offer", "same_item": "yes", "status": "for_sale"} for p in pages}
+        p["id"]: {"page": "single_offer", "same_item": "no" if "Souvenir" in p["title"] else "yes",
+                  "status": "for_sale"} for p in pages}
     reply = chat.say(intent="describe", criteria_update=FIFTY)
     options = agents.briefs[0]["results"][0]["search_options"]
     assert options == {"market_language": "German", "currency_spellings": ["Demo Dollar"],
-                       "catalogue_reference_verified": True, "year_known": True}
+                       "catalogue_reference_verified": True, "our_years": "since 2010",
+                       "year_strategies": ["none"], "identifying_features": ["castle"],
+                       "same_search_facts_as": []}
     (_, tavily), _ = provider_calls(chat)
-    assert tavily["query"] == "Demo Republic 50 Dollar 2010 Pick 3 Banknote kaufen"  # the record's verified Pick
+    # The record's verified Pick; no year: "since 2010" is an open range, never searched as the year 2010.
+    assert tavily["query"] == "Demo Republic 50 Dollar Pick 3 Banknote kaufen"
     first = observations(model.seen[-1])[0]
     assert first["outcome"] == "no_relevant_offers" and first["candidates_returned"] == 5
     assert first["rejected"] == {"no_matching_face_value": 1, "reference_site": 1, "informational_page": 1,
-                                 "other_denomination": 1,
-                                 "replica_or_souvenir": 1}
+                                 "other_denomination": 1, "other_item": 1}
     shop = reply["goals"]["offers"]["1"]
     assert shop["provider"] == "openrouter" and shop["outcome"] == "success"
     assert [(o["site"], o["price"]) for o in shop["offers"]] == [("notaphila.de", "149,00 €")]
@@ -253,12 +257,17 @@ def test_irrelevant_tavily_pages_are_no_success_and_the_agent_tries_another_prov
     steps = chat.state()["goals"]["steps"]
     assert [(s["tool"], s["result"]) for s in steps] == [("search_tavily_offers", "no_relevant_offers"),
                                                          ("search_openrouter_offers", "relevant_offers_found")]
-    assert steps[0]["search"] == {
+    search = steps[0]["search"]
+    assert {k: search[k] for k in ("provider", "country", "strategy", "parameters", "outcome", "candidates",
+                                   "accepted", "partial", "rejected", "reasons", "semantic_check")} == {
         "provider": "tavily", "country": "DE", "strategy": {"language": "local", "currency_spelling": "usual",
-                                                            "year": True, "catalogue_reference": True},
-        "parameters": ["issuer", "face_value", "currency", "year", "catalogue_reference"],
+                                                            "year_strategy": "none", "catalogue_reference": True,
+                                                            "feature": False},
+        "parameters": ["issuer", "face_value", "currency", "catalogue_reference"],
         "outcome": "no_relevant_offers", "candidates": 5, "accepted": 0, "partial": 0, "rejected": 5,
-        "reasons": first["rejected"], "semantic_check": "not_needed"}
+        "reasons": first["rejected"], "semantic_check": "used"}  # the souvenir page is read by it
+    assert search["year"] == {"strategy": "none", "ours": "range", "sent": False}
+    assert search["location_filter"] == "provider_country_boost" and search["duplicate"] is None
 
 
 def test_when_no_suitable_offer_exists_the_customer_is_told_honestly(chat):
@@ -268,7 +277,7 @@ def test_when_no_suitable_offer_exists_the_customer_is_told_honestly(chat):
             return call("search_openrouter_offers", number=1)
         if len(seen) == 1:  # another strategy: English words, without the year
             return call("search_tavily_offers", number=1, language="english", include_year=False)
-        return AIMessage("I found no shop offering this exact note in Germany.")
+        return AIMessage("Für diese Variante konnten leider keine passenden Angebote gefunden werden.")
 
     setup(chat, {"buy": True}, buyer, Response(200, {"choices": [{"message": {"annotations": []}}]}), IRRELEVANT)
     unsure_50(chat)
@@ -277,7 +286,9 @@ def test_when_no_suitable_offer_exists_the_customer_is_told_honestly(chat):
     assert tavily["query"] == "Demo Republic 50 Dollar P-3 banknote for sale"
     assert reply["goals"]["offers"]["1"]["offers"] == []
     assert reply["goals"]["offers"]["1"]["outcome"] == "no_relevant_results"
-    assert "I found no shop offering this exact note in Germany." in texts(reply)
+    # The model's own words are never shown (here: German): the card says it in our fixed English text.
+    assert not any("Angebote" in t for t in texts(reply))
+    assert chat.state()["goals"]["stop"]["reason"] == "no_finish_call"
 
 
 def test_the_agent_picks_options_never_words_and_cannot_repeat_a_search(chat):

@@ -27,7 +27,8 @@ import logging
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
@@ -77,6 +78,16 @@ def _cut(limit: int, length: int = 120):
     return clean
 
 
+def failure_code(error: BaseException) -> str:
+    """Why a photo reading call failed, as a code for the developer log (the type only, never its text)."""
+    name = type(error).__name__
+    if isinstance(error, ValidationError) or "OutputParser" in name or "LengthFinish" in name:
+        return "invalid_output"
+    if "Timeout" in name or isinstance(error, TimeoutError):
+        return "timeout"
+    return "provider_error"
+
+
 class PhotoReading(BaseModel):
     """What one photo shows. Only what is visible or recognised; leave a field empty when unsure."""
 
@@ -96,6 +107,8 @@ class PhotoReading(BaseModel):
     colors: list[str] = Field(default_factory=list, description="at most 4")
     confidence: Literal["high", "medium", "low"] = "low"
     problem: str | None = Field(None, description="why it cannot be read: blurred, too dark, cropped, ...")
+    # Ours, never the model's: why the call failed (provider_error, timeout, invalid_output, no_answer).
+    failure: SkipJsonSchema[str | None] = None
 
     _lists = field_validator("inscriptions", "features", mode="before")(_cut(6))
     _colors = field_validator("colors", mode="before")(_cut(4, 30))
@@ -107,8 +120,8 @@ class PhotoReading(BaseModel):
 
     @model_validator(mode="after")
     def _from_title(self):
-        """Seen live: about one answer in two names the item only in its title ("1000 Hryven 2019, Ukraine") and
-        leaves country and face value empty. They are taken from the title when it says them plainly: a known
+        """Observed in practice: about one answer in two names the item only in its title ("1000 Hryven 2019,
+        Ukraine") and leaves country and face value empty. They are taken from the title when it says them plainly: a known
         country after the last comma, a number and its unit at the start."""
         if not self.title:
             return self
@@ -159,7 +172,7 @@ class RecentPhotos:
 
     def keep(self, chat_id: str, photos: list[str], add: bool = False) -> None:
         """This turn's photos; `add`: they show the other side of the item already kept (the review step asked
-        for it), so both sides are compared, not only the last one (live 21 Dec 2026). Otherwise they replace the
+        for it), so both sides are compared, not only the last one. Otherwise they replace the
         earlier ones: a photo of another item is never compared as if it were the same."""
         with self._lock:
             self._expire()
@@ -284,9 +297,9 @@ def issuer(group: list[PhotoReading]) -> str | None:
     """The item's country: the reading's, or a more specific issuer the item itself shows. The reading's country is
     the model's summary; what it saw printed or shown (inscriptions, emblems: "Coat of arms of the RSFSR") is
     evidence. When that evidence names exactly one predecessor or successor of the reading's country that existed
-    in the item's years, and not that country itself, the item names its own issuer (live, 21 Dec 2026: a 1923 note
-    read as "Soviet Union" with the RSFSR's arms was searched under the Soviet Union and not found). Never without
-    a year: the related countries of a period only."""
+    in the item's years, and not that country itself, the item names its own issuer (e.g. a 1923 note
+    read as "Soviet Union" with the RSFSR's arms is searched under the RSFSR, where the catalog lists it). Never
+    without a year: the related countries of a period only."""
     country = _first(group, "country")
     year_from = _first(group, "year_from")
     if not country or not year_from:
@@ -311,8 +324,8 @@ def criteria_update(found: list[list[PhotoReading]]) -> CriteriaUpdate:
     own details are in its hypothesis, never mixed into one description). Never a catalogue number: a Pick or KM
     number is not printed on the item, so it is our model's guess, not the customer's number. It stays on the
     hypothesis (`identification`), where the lookup tries it only after the country-and-years page; as the
-    customer's number it would be searched first and alone (live, 19 Dec 2026: a wrong "P-21" for 100 hryvnia
-    1918)."""
+    customer's number it would be searched first and alone (a wrong guess such as "P-21" for 100 hryvnia 1918
+    would then hide the right results)."""
     if len(found) == 1:
         group = found[0]
         year_from, year_to = _first(group, "year_from"), _first(group, "year_to")

@@ -17,10 +17,11 @@ The period is the calendar month in UTC (an assumption: check the provider's res
 (provider, period), updated with a single conditional UPDATE, so concurrent threads, processes and restarts
 share one count. If the store cannot be reached, real traffic is refused (fail closed).
 
-Per-customer daily counters (catalog lookups, AI model calls) are kept under a keyed pseudonym of the account
-(`counter_key`: HMAC-SHA256 with the app's secret key), never the Google account id, and only for the current UTC
-day: `purge()` (the service's janitor, every few minutes) deletes earlier days. They are not deleted with the
-account, so removing an account and signing in again does not reset today's limits; by the next UTC day they are gone.
+Per-customer daily counters (catalog lookups, AI model calls, shop searches) are kept under a keyed pseudonym of
+the account (`counter_key`: HMAC-SHA256 with the app's secret key), never the Google account id, and only for the
+current UTC day: `purge()` (the service's janitor, every few minutes) deletes earlier days. They are not deleted
+with the account, so removing an account and signing in again does not reset today's limits; by the next UTC day
+they are gone.
 """
 
 from __future__ import annotations
@@ -249,6 +250,21 @@ class InMemoryModelAllowance:
             with self._lock:
                 self._used[key] = self._used.get(key, 0) + calls
 
+    def reserve(self, user_id: str, calls: int = 1) -> None:
+        """Check and count in one step, before the request (the shop searches: a hard limit, also for two searches
+        of the same customer at once). Raises QuotaRefused when the calls do not fit."""
+        key = (counter_key(self._secret, user_id), day_of(self._now()))
+        with self._lock:
+            if self._used.get(key, 0) + calls > self.daily_limit:
+                raise QuotaRefused(_reason(self.provider), self.message)
+            self._used[key] = self._used.get(key, 0) + calls
+
+    def release(self, user_id: str, calls: int = 1) -> None:
+        """A reserved request that was not sent (the provider not configured)."""
+        key = (counter_key(self._secret, user_id), day_of(self._now()))
+        with self._lock:
+            self._used[key] = max(0, self._used.get(key, 0) - calls)
+
     def purge(self) -> None:
         today = day_of(self._now())
         with self._lock:
@@ -285,3 +301,27 @@ class PostgresModelAllowance:
                 conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES (%s, %s, %s, %s) "
                              "ON CONFLICT (provider, user_id, day) DO UPDATE SET used = api_quota_user.used + %s",
                              (self.provider, counter_key(self._secret, user_id), day_of(self._now()), calls, calls))
+
+    def reserve(self, user_id: str, calls: int = 1) -> None:
+        """Check and count in one statement (the row is locked by the upsert): two searches of the same customer at
+        once cannot both take the last one. Fails closed when the counter is not available."""
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    "INSERT INTO api_quota_user (provider, user_id, day, used) SELECT %s, %s, %s, %s WHERE %s <= %s "
+                    "ON CONFLICT (provider, user_id, day) DO UPDATE SET used = api_quota_user.used + EXCLUDED.used "
+                    "WHERE api_quota_user.used + EXCLUDED.used <= %s RETURNING used",
+                    (self.provider, counter_key(self._secret, user_id), day_of(self._now()), calls, calls,
+                     self.daily_limit, self.daily_limit)).fetchone()
+        except Exception as error:
+            raise QuotaRefused("store_unavailable", "The assistant is paused: its usage counter is not available.") \
+                from error
+        if row is None:
+            raise QuotaRefused(_reason(self.provider), self.message)
+
+    def release(self, user_id: str, calls: int = 1) -> None:
+        """A reserved request that was not sent (the provider not configured)."""
+        with self._pool.connection() as conn:
+            conn.execute("UPDATE api_quota_user SET used = GREATEST(used - %s, 0) WHERE provider = %s "
+                         "AND user_id = %s AND day = %s",
+                         (calls, self.provider, counter_key(self._secret, user_id), day_of(self._now())))

@@ -42,12 +42,12 @@ def unavailable_reply(error: CatalogError) -> str:
     return replies.SEARCH_FAILED
 
 
-THEME_NOTES, ISSUER_NOTES = "search_theme_knowledge", "search_issuer_knowledge"  # the customer's switches
+THEME_NOTES, ISSUER_NOTES = "search_theme_knowledge", "search_issuer_knowledge"  # tools that may be off
 
 
 def ambiguous_issuer(deps, criteria: SearchCriteria, enabled: frozenset[str]) -> str | None:
     """Words that several issuers print ("Banco Nacional") and no country: ask before spending a request (a sourced
-    note: only while the customer's issuer knowledge is on)."""
+    note: only while the issuer knowledge tool is on)."""
     if criteria.countries or criteria.regions or ISSUER_NOTES not in enabled:
         return None
     words = " ".join(v for v in (criteria.place_text, criteria.currency, *criteria.other) if v)
@@ -63,7 +63,7 @@ def ambiguous_issuer(deps, criteria: SearchCriteria, enabled: frozenset[str]) ->
 def knowledge_notes(deps, criteria: SearchCriteria, objective: SearchObjective, enabled: frozenset[str]) -> list[dict]:
     """Our sourced notes for the objective, shown to the customer: motifs of the required themes first, then issuer
     notes. Only notes that fit the customer's place and period and none of their exclusions (an India elephant
-    search never answers with a Kenyan note). Each kind of note only while the customer's tool for it is on."""
+    search never answers with a Kenyan note). Each kind of note only while its tool is on."""
     notes = []
     ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
     if ids and all(ids) and THEME_NOTES in enabled:
@@ -227,8 +227,9 @@ def still_rejected(state: dict, criteria: SearchCriteria, item_of=None) -> set[s
 
 
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
-               objective: SearchObjective, plan_index: int | None = None) -> dict:
-    """plan_index: the plan the review step chose (`follow_up_search`): run as the turn's automatic follow-up."""
+               objective: SearchObjective, plan_index: int | None = None, plan_words: str = "") -> dict:
+    """plan_index: the plan the review step chose (`follow_up_search`): run as the turn's automatic follow-up;
+    plan_words: its title words for a text search (checked by the review step against our evidence)."""
     criteria = SearchCriteria(**state.get("criteria", {}))
     if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
         return {"search_failed": True, "search_error": local_only_reply(deps, criteria, objective, enabled),
@@ -264,6 +265,9 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     if more:
         plans = [lookup.Plan(**p) for p in state.get("search_plans", [])]
         done = list(state.get("plans_done") or [])
+        if plan_words and plan_index is not None and plan_index < len(plans) and plan_index not in done \
+                and plans[plan_index].method == lookup.BY_DESCRIPTION:
+            plans[plan_index] = dataclasses.replace(plans[plan_index], words=plan_words)
     else:
         def resolve(text, year_from, year_to):
             return deps.tools["find_country"].invoke({"text": text, "year_from": year_from,
@@ -361,6 +365,8 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         decision["outcome"] = decision.get("outcome") or "searched"
         if decision["by"] == "model":
             decision["outcome"] = "searched"
+    for i, index in enumerate(left):  # a text search the agent gave title words: kept with them (another key)
+        plans[index] = job.plans[i]
     executed = [left[i] for i in job.done if i < len(left)]
     extra = [p for p in job.plans[len(ordered):]]  # a number lookup the model added
     plans_all = plans + extra
@@ -443,7 +449,8 @@ def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str
         kind=state["item_kind"], outcome=state.get("search_outcome", ""), objective=objective.summary(),
         customer_said=review_agent.customer_said(criteria), sides_known=review_agent.sides_known(criteria),
         results=_review_results(state), options=options, asked_fields=asked,
-        photos="analyze_photo" in enabled, goals=state.get("wants") or {})
+        photos="analyze_photo" in enabled, goals=state.get("wants") or {},
+        evidence=lookup.evidence_words([Identification(**i) for i in state.get("identifications") or []], criteria))
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
                           revision=state.get("result_revision", 0), services={})
     run = review_agent.run(deps.search_model, deps.registry, context, job)
@@ -473,8 +480,9 @@ def follow_up_search(deps, state: dict, user_id: str, chat_id: str, enabled: fro
     turn = budget.current()
     if turn is not None:
         turn.grant("catalog_search", 1, "review_search_again")
-    plan = ((state.get("review") or {}).get("decision") or {}).get("plan")
-    result = run_search(deps, state, user_id, chat_id, enabled, more=True, objective=objective, plan_index=plan)
+    chosen = (state.get("review") or {}).get("decision") or {}
+    result = run_search(deps, state, user_id, chat_id, enabled, more=True, objective=objective,
+                        plan_index=chosen.get("plan"), plan_words=chosen.get("words") or "")
     first = [h for h in state.get("catalog_hits") or [] if deps.memory.get(chat_id, h["id"]) is not None]
     new = result.get("catalog_hits") or []
     seen = {h["id"] for h in new}
@@ -683,9 +691,46 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         ordered = [by_number[n] for n in job.order] + [r for r in shown if r.number not in items]
         refs = ordered + refs[len(shown):]
         report |= {"order": list(job.order), "reasons": {n: r for n, r in job.reasons.items() if r}}
+    refs, moved = _by_photo_design(refs, shown, job)
+    out = {}
+    if moved:
+        report["photo_other_design"] = len(moved)
+        out["considered"] = [{"id": r.catalog_key, "found_by": r.found_by} for r in moved] \
+            + list(state.get("considered") or [])
+    if job.order is not None or moved:
         for number, ref in enumerate(refs, 1):
             ref.number = number
-    return {"results": [r.model_dump() for r in refs], "ranking": report}
+    return out | {"results": [r.model_dump() for r in refs], "ranking": report}
+
+
+def _by_photo_design(refs: list, shown: list, job) -> tuple[list, list]:
+    """Identifying ONE item by photo: our local picture comparison is evidence, not only an order. Beside a result
+    of the photo's design, results of another design (a reliable verdict: a large enough catalog picture, few
+    matched points) are not presented as possible matches: they go to "Show the others" and are not saved in Found.
+    Inconclusive or uncompared results stay. Without a same-design result, results of another design make room for
+    the results not compared yet (beyond the shown ones), which might be the customer's (the right item can be
+    the 9th hit when the 8 shown are all another design). Thematic and discovery lists: unchanged."""
+    from app.agent import picture_check
+
+    if not (job.identifying and job.photo_scores):
+        return refs, []
+    old = {id(r): n for n, r in ((r.number, r) for r in shown)}
+    verdict = {id(r): ranking_agent._verdict(job.photo_scores[old[id(r)]]) for r in refs
+               if old.get(id(r)) in job.photo_scores}
+    other = [r for r in refs if verdict.get(id(r)) == picture_check.DIFFERENT]
+    if not other:
+        return refs, []
+    rest = [r for r in refs if r not in other]
+    if any(v == picture_check.SAME for v in verdict.values()):
+        titles = [r.identification.title for r in rest if r.identification]
+        for r in rest:
+            if r.identification:
+                count = titles.count(r.identification.title)
+                r.shared_hypothesis = count if count > 1 else 0
+        return rest, other
+    if len(refs) > len(shown):  # nothing of the photo's design: the unchecked ones first
+        return rest + other, []
+    return refs, []
 
 
 def _photo_check_log(result: dict) -> dict:

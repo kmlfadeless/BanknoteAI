@@ -46,12 +46,14 @@ class Config:
     NUMISTA_USAGE_OFFSET = os.environ.get("NUMISTA_USAGE_OFFSET", "")
     # AI model calls one customer may cause per UTC day (protects the OpenRouter key; one search is a few calls).
     LLM_USER_DAILY_LIMIT = os.environ.get("LLM_USER_DAILY_LIMIT", "150")
+    # Shop searches (Tavily and OpenRouter web search requests together) one customer may make per UTC day.
+    OFFERS_USER_DAILY_LIMIT = os.environ.get("OFFERS_USER_DAILY_LIMIT", "100")
 
     # Museum pictures and records after Commons (app/integrations/open_sources.py), used only when the key is set.
     SMITHSONIAN_API_KEY = os.environ.get("SMITHSONIAN_API_KEY", "")  # Smithsonian Open Access (api.data.gov key)
 
     # Shop offers (app/services/offers.py), optional: the goals agent's Tavily tool. Without it the agent still has
-    # OpenRouter's web search (the key above). The daily shop limit per customer is fixed in code (20).
+    # OpenRouter's web search (the key above). The daily shop limit per customer is OFFERS_USER_DAILY_LIMIT above.
     TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 
     # Accounts that may download a chat's developer log (comma separated emails).

@@ -134,6 +134,11 @@ def has_value(criteria: SearchCriteria, objective: SearchObjective, name: str) -
     return bool(getattr(criteria, name, None))
 
 
+def settled_fields(objective: SearchObjective) -> set[str]:
+    """Fields the customer cannot answer or does not care about: never asked again."""
+    return {f for f, s in objective.statuses.items() if s in (S.UNKNOWN, S.UNRESTRICTED)}
+
+
 def statuses(objective: SearchObjective, criteria: SearchCriteria) -> dict[str, str]:
     return {f: str(status_of(objective, f, has_value(criteria, objective, f))) for f in FIELDS}
 
@@ -318,6 +323,12 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     for name in dict.fromkeys(unknown):
         if name not in FIELDS or name in given or name in stated:
             continue
+        if name == "country" and not (criteria.countries or criteria.regions):
+            # "I don't know the country": place words read from the item ("Spitsbergen") are not the customer's
+            # claim to withdraw; they stay as evidence, the country is unknown.
+            obj.statuses[name] = S.UNKNOWN
+            changes["unknown"].append(name)
+            continue
         if has_value(criteria, obj, name):
             # "Actually I don't know the year": a fact withdrawn (never by a short reply, filtered above). Its value
             # goes; a theme stays as a hint (what is shown is still worth looking for).
@@ -354,8 +365,11 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
                                                                and obj.mode == SearchMode.THEMATIC_SEARCH)
     # A category ("tokens", "commemorative") is a theme only when it narrows a currency's overview.
     category = [update.category] if update.category and "material_narrows_overview" in changes["codes"] else []
+    # A discovery search defined by what is written on the items ("banknotes of 1992 with USSR printed on them"):
+    # the inscription is the requirement, so it stays a theme (never a currency overview that ignores it).
+    written = [i for s in update.sides for i in s.inscriptions] if discovery else []
     if discovery and not short and not obj.required_themes():
-        for trait in [*([criteria.material] if criteria.material else []), *category, *update.other]:
+        for trait in [*([criteria.material] if criteria.material else []), *category, *update.other, *written]:
             if trait.strip() and not any(_same_theme(trait, t.term) for t in obj.themes):
                 obj.themes.append(ThemeTerm(term=" ".join(trait.lower().split())))
                 changes["themes_added"].append(trait)

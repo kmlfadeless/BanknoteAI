@@ -30,7 +30,7 @@ def note(number, title, years, denomination="10", **extra):
 
 HRYVNIA = Identification(title="10 Hryven, Ukraine", country="Ukraine", denomination="10 hryven", currency="hryvnia",
                          unit="hryvnia", year_from=2004, year_to=2015, description="Read from the photo.")
-CRITERIA = SearchCriteria(countries=["ua"], denomination="10 hryven", currency="hryvnia",
+CRITERIA = SearchCriteria(countries=["ua"], denomination="10 hryven", currency="hryvnia", year_from=2004, year_to=2015,
                           sides=[SideDescription(claimed_side="obverse", features=["portrait of Ivan Mazepa"],
                                            colors=["red", "pink"])])
 
@@ -49,6 +49,18 @@ def test_parameters_say_which_result_fits_in_our_own_labels():
     assert found[1]["years"] == "outside"
     assert found[3]["currency"] == "different" and found[3]["face_value"] == "conflict"
     assert found[2]["design_words_found"] is None  # a catalog summary has no sides: unknown, not a mismatch
+
+
+def test_our_own_hypothesis_never_confirms_itself():
+    """Scenario: "Russian notes of 1992 with USSR text", no face value. Each record is linked to our model's own
+    hypothesis of it; the customer's facts alone decide face_value / currency / years (unknown here)."""
+    ranked = job()
+    ranked.criteria = SearchCriteria(countries=["ua"], sides=[SideDescription(inscriptions=["USSR"])])
+    found = {r["number"]: r for r in ranked.score_parameters([])["results"]}
+    assert {found[n]["face_value"] for n in found} == {"unknown"} and {found[n]["years"] for n in found} == {"unknown"}
+    assert found[2]["described_details"] == "not_checkable_in_summary"
+    ranked.finish([{"number": 2, "reasons": ["face_value_fits", "years_fit", "country_fits"]}])
+    assert ranked.reasons[2] == ["country_fits"]
 
 
 def test_the_photo_verdict_is_all_the_model_gets_and_the_catalog_picture_is_not_returned():
@@ -127,7 +139,7 @@ def test_one_item_by_photo_the_photos_design_is_not_put_after_another_design():
     assert ranked.order == [1, 2, 3] and ranked.reasons == {1: ["closest_to_photo"], 2: [], 3: []}
     assert ranked_by([3, 2, 1]).order == [3, 1, 2]  # 3 was not compared: it stays where the model put it
     assert ranked_by([2, 3, 1]).order == [1, 3, 2]  # also between them: only 1 and 2 swap their places
-    # No comparison: the model's order stands (live 21 Dec 2026 it was replaced by the local one), within the facts:
+    # No comparison: the model's order stands (the local one never replaces it), within the facts:
     assert ranked_by([2, 3, 1], compare=False).order == [2, 3, 1]
     same_facts[3] = note(3, "10 Hryven", "1918")  # years outside the customer's: never before results that fit
     assert ranked_by([3, 2, 1], compare=False).order == [2, 1, 3]
@@ -153,7 +165,7 @@ def test_the_card_says_why_the_ai_ranked_it_so():
 
 
 def test_closest_to_the_photo_needs_the_same_design_not_just_the_highest_low_score():
-    # The 1992 export: every result of another design, scores 0.14-0.28; "closest" was given to a 0.28.
+    # Every result of another design, scores 0.14-0.28: "closest" must not go to the highest low score.
     ranked = job(photos=lambda: ["s"], picture_score=design_score(lambda links: {"1a": 5, "2a": 7, "3a": 2}[
         links[0].rsplit("/", 1)[1][:2]]))
     ranked.compare_with_photo([])
@@ -233,8 +245,10 @@ def test_the_model_ranks_the_list_with_tools_and_sees_no_catalog_text(chat):
     chat.say(intent="describe", criteria_update=LIST)
     state = chat.state()
     ranking = state["ranking"]
-    assert ranking["outcome"] == "ranked" and [s["tool"] for s in ranking["steps"]] == ["score_parameters",
-                                                                                         "finish_ranking"]
+    # Our local checks run by the program before the model (no model round for them), then the model ranks.
+    assert ranking["outcome"] == "ranked" and [(s["tool"], s.get("by")) for s in ranking["steps"]] == [
+        ("score_parameters", "program"), ("score_parameters", None), ("finish_ranking", None)]
+    assert "local_checks" in json.dumps([str(m.content) for call_ in model.seen for m in call_])
     assert sorted(model.offered[-1]) == ["finish_ranking", "score_parameters", "search_free_pictures"]  # no photo
     assert ranking["order"] == list(reversed(before["order"]))
     # No photo, so "closest to your photo" is dropped; a reason the tools did not show is never kept.
@@ -256,10 +270,11 @@ def test_malformed_tool_calls_are_refused_and_leave_only_numbers_and_known_names
               8: call("finish_ranking", ranking=[{"number": 3, "reasons": []}])}
     model = ScriptedToolModel(lambda messages: script[len(messages)])
     run = ranking_agent.run(model, registry, context, ranked)
+    model_steps = [s for s in run.steps if s.get("by") != "program"]  # after our local checks
     assert run.outcome == "ranked" and ranked.order == [3, 1, 2]
-    assert [s["outcome"] for s in run.steps] == ["refused"] * 4 + ["ok"]
-    assert [s["tool"] for s in run.steps][2] == "unknown_tool"
-    assert [s["numbers"] for s in run.steps] == [[], [1], [], [], [3]]
+    assert [s["outcome"] for s in model_steps] == ["refused"] * 4 + ["ok"]
+    assert [s["tool"] for s in model_steps][2] == "unknown_tool"
+    assert [s["numbers"] for s in model_steps] == [[], [1], [], [], [3]]
     assert "SECRET" not in json.dumps(run.to_dict())
 
 
@@ -270,5 +285,6 @@ def test_a_tool_of_another_step_is_refused_in_the_ranking_step():
     model = ScriptedToolModel(lambda messages: call("search_catalog", option=0) if len(messages) == 2
                               else call("finish_ranking", ranking=[{"number": 3, "reasons": []}]))
     run = ranking_agent.run(model, registry, context, ranked)
-    assert run.steps[0] == {"tool": "search_catalog", "numbers": [], "outcome": "refused", "reason": "not_offered"}
+    assert run.steps[0]["by"] == "program"  # our local parameter check, before the model
+    assert run.steps[1] == {"tool": "search_catalog", "numbers": [], "outcome": "refused", "reason": "not_offered"}
     assert run.outcome == "ranked" and ranked.order == [3, 1, 2]

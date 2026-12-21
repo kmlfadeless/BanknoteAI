@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.agent import prompts, render, replies
+from app.agent import render, replies
 from app.agent.memory import ShortTermMemory
 from app.agent.schemas import Identification, ResultRef
 from app.agent.service import ChatStateError
@@ -71,7 +71,7 @@ def test_out_of_order_actions_are_refused(chat):
     with pytest.raises(ChatStateError):
         chat.choose("coin")
     with pytest.raises(ChatStateError):
-        chat.service.choose_method("user-1", chat.id, "description")  # the start no longer asks the method
+        chat.service.choose_method("user-1", chat.id, "description")  # the start does not ask for the method
     chat.era("modern")
     with pytest.raises(ChatStateError):
         chat.era("modern")
@@ -666,7 +666,7 @@ def test_every_reply_carries_the_chat_title(chat):
 
 
 def test_until_1996_browses_the_candidates_years_not_only_1996():
-    # The chat of 17 Dec: "Ukrainian Karbovanets, in use until 1996" searched only notes issued in 1996.
+    # "Ukrainian Karbovanets, in use until 1996" must not search only the notes issued in 1996.
     from app.agent.lookup import _years, fits_period
     from app.agent.schemas import SearchCriteria
 

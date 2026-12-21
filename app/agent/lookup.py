@@ -10,8 +10,10 @@ is likely to cover:
    the face value they named covers the same hypotheses: `stronger_page`);
 4. a search by the customer's description.
 Only the first plan is executed (one /types request; metadata lists are separate, cached, and budgeted). The others
-are kept as `deferred` plans: the customer can explicitly ask for "one more search" (exactly one more request).
-There is no automatic second query, per-candidate lookup, base-number retry, second country or pagination.
+are kept (state `search_plans`, those not in `plans_done`): the customer can explicitly ask for "one more search"
+(exactly one more request), and after an unclear search the review step may choose one of them
+(app/agent/review_agent.py: at most one extra request per message). There is no other second query, per-candidate
+lookup, base-number retry, second country or pagination.
 
 Items found are summaries. Local code links them to the hypotheses (app/agent/compare.py) and ranks them by
 independent evidence (app/services/evaluation.py).
@@ -61,10 +63,11 @@ class Plan:
     members: list[int] = field(default_factory=list)  # hypothesis indexes it covers
     value: str | None = None  # the face value its hypotheses share ("10"): the country's page is narrowed to it
     fallback: bool = False  # the photo reader's own country (`Identification.country_read`): "One more search" only
+    words: str = ""  # a text search's title words, chosen by an agent from our own evidence (title_words)
 
     def key(self) -> tuple:
         return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
-                self.year_to, self.number, self.value)
+                self.year_to, self.number, self.value, self.words.casefold())
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -158,6 +161,29 @@ def stronger_page(plan: Plan, plans: list[Plan], observed_countries: set[str]) -
                  and set(other.codes) <= observed_countries and set(plan.members) <= set(other.members)), None)
 
 
+_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def evidence_words(candidates: list[Identification], criteria: SearchCriteria) -> set[str]:
+    """The words a text search may use: our own hypotheses (names, issuers, what is shown, their summary) and the
+    customer's description (place, face value, currency, what is shown and written). Never catalog text."""
+    texts = [criteria.place_text, criteria.denomination, criteria.currency,
+             *(w for s in criteria.sides for w in (*s.features, *s.inscriptions))]
+    for c in candidates:
+        texts += [c.title, c.country, c.denomination, c.currency, c.obverse, c.reverse, c.description]
+    return {w.casefold() for t in texts if t for w in _TOKEN.findall(str(t))}
+
+
+def title_words(wanted: str, allowed: set[str]) -> str:
+    """An agent's words for the catalog's title search, when every word is in our evidence (evidence_words): at
+    most five words, 60 characters. "" when not allowed."""
+    words = " ".join(str(wanted or "").split())
+    tokens = _TOKEN.findall(words)
+    if not tokens or len(words) > 60 or len(tokens) > 5 or any(t.casefold() not in allowed for t in tokens):
+        return ""
+    return " ".join(tokens)
+
+
 def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind, candidates: list[Identification],
             criteria: SearchCriteria, trace: list[dict], limit: int = 24) -> list[Hit]:
     """Exactly one catalog lookup (the catalog adapter sends at most one /types request per call)."""
@@ -167,7 +193,8 @@ def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind
     indexes = [i for i in plan.members if i < len(candidates)]  # plans saved before the hypotheses changed
     members = [candidates[i] for i in indexes]
     if plan.method == BY_DESCRIPTION:
-        return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace)]
+        extra = {"words": plan.words} if plan.words else {}
+        return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace, **extra)]
     if plan.method == BY_NUMBER:
         found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
         return _linked(found, BY_NUMBER, indexes, members, comparator, criteria)

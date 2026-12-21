@@ -21,6 +21,7 @@ documented deterministic fallback; a decision (clarify, finished) is never overr
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from dataclasses import dataclass, field
@@ -39,6 +40,17 @@ log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
 DECISIONS = ("ask_customer", "finish_without_catalog")
 FAILURES = ("no_decision", "invalid", "provider_error", "budget_exhausted", "round_limit")
+
+
+def with_words(plan: lookup.Plan, wanted: str, candidates: list, criteria, tool: str) -> lookup.Plan:
+    """The text search with an agent's title words, refused unless all of them are our own evidence."""
+    if plan.method != lookup.BY_DESCRIPTION:
+        raise ToolRefused(tool, "title_words only go with the text search option", "invalid_arguments")
+    words = lookup.title_words(wanted, lookup.evidence_words(candidates, criteria))
+    if not words:
+        raise ToolRefused(tool, "title_words must be up to 5 words of our hypotheses or the customer's description",
+                          "invalid_arguments")
+    return dataclasses.replace(plan, words=words)
 
 
 @dataclass
@@ -80,11 +92,15 @@ class SearchJob:
                     lookup.BY_NUMBER: f"catalogue number {plan.number}" + (
                         " (the customer's)" if plan.source == "customer"
                         else " (our model's guess: catalogue numbers are not printed on the item; unverified)"),
-                    lookup.BY_DESCRIPTION: "text search with the customer's words"}[plan.method]
+                    lookup.BY_DESCRIPTION: "text search of catalog titles: the face value and currency, or "
+                                           "title_words you give (up to 5 distinctive words of our hypotheses or "
+                                           "the customer's description: an issuer, place, organisation, series "
+                                           "or monument a catalog title would name)"}[plan.method]
             stronger = self._stronger(plan)
             out.append({"option": index, "lookup": what, "countries": [countries.name_of(c) for c in plan.codes],
                         **({"face_value": plan.value} if plan.value else {}),
                         "years": [plan.year_from, plan.year_to], "source": plan.source,
+                        **({"text_search": True} if plan.method == lookup.BY_DESCRIPTION else {}),
                         "covers_hypotheses": [self.candidates[i].title for i in plan.members
                                               if i < len(self.candidates)],
                         **({"not_now": f"option {stronger} covers the same hypotheses with "
@@ -97,11 +113,14 @@ class SearchJob:
         """The deterministic choice (a fast path, a fallback after a model failure): the first plan allowed now."""
         return next((i for i, plan in enumerate(self.plans) if self._stronger(plan) is None), 0)
 
-    def run_option(self, option: int) -> dict:
+    def run_option(self, option: int, title_words: str = "") -> dict:
         self._open("search_catalog")
         if option >= len(self.plans):
             raise ToolRefused("search_catalog", f"no option {option}; options are 0-{len(self.plans) - 1}")
         self._refuse_guess("search_catalog", self.plans[option])
+        if title_words:
+            self.plans[option] = with_words(self.plans[option], title_words, self.candidates, self.criteria,
+                                            "search_catalog")
         return self._execute(option)
 
     def _stronger(self, plan: lookup.Plan) -> int | None:

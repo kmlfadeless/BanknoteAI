@@ -199,7 +199,7 @@ def queries(kind: ItemKind, identifications: list[Identification], criteria: Sea
             overview: CurrencyOverview | None = None) -> list[str]:
     """Short queries (Commons needs every word): "1000 hryvnia 2019", "1000 Ukraine banknote", "Karbovantsiv".
     The face value goes into every query of an identification that has one: without it, a currency and a year
-    find dozens of other notes of that year (live, 19 Dec 2026: "Hryvnia 2019" matched none of 50 files)."""
+    find dozens of other notes of that year (e.g. "Hryvnia 2019" matched none of 50 files)."""
     noun = "banknote" if kind == "banknote" else "coin"
     found: list[str] = []
     if overview is not None:
@@ -230,7 +230,7 @@ def queries(kind: ItemKind, identifications: list[Identification], criteria: Sea
 
 def _once(query: str) -> str:
     """Each word once, case ignored, in its first place: a face value that already names its unit plus the
-    currency gave "100 hryvnia hryvnia banknote", which Commons matched to nothing (live, 19 Dec 2026)."""
+    currency gave "100 hryvnia hryvnia banknote", which Commons matched to nothing."""
     seen: set[str] = set()
     words = []
     for word in query.split():
