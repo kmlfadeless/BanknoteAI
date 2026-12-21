@@ -117,7 +117,8 @@ COUNTRIES: dict[str, Country] = {
 # local (seller in the country), ships_here (a seller elsewhere that states it ships there), unknown (the page does
 # not say: shown, labelled). A page stating that the seller does not sell or ship there is left out.
 MARKETS = ("local", "ships_here", "unknown")
-# How well a shown offer fits the item. exact_issue: the listing states our year or our verified catalogue number;
+# How well a shown offer fits the item. exact_issue: we know the face value (0 counts) and the listing states our
+# year or our verified catalogue number;
 # same_type: the face value, issuer and currency fit and the semantic check found it the same design or type, but
 # the year or variant cannot be confirmed (no year of ours, or the listing does not state it): shown, labelled.
 FITS = ("exact_issue", "same_type")
@@ -930,7 +931,8 @@ def _check(c: Candidate, facts: ShopFacts) -> None:
         c.verdict, c.reason = "partial", "catalogue_variety_differs"
     elif "year" in c.matches or "catalogue_reference" in c.matches:
         # A year inside a range of several years is compatible, not the exact variant (2013 in 2006-2015).
-        exact = "catalogue_reference" in c.matches or one_year and bool(value)  # no face value: never exact
+        # No face value of ours ("" unknown; "0" is a known one): never exact, not even with our catalogue number.
+        exact = bool(value) and ("catalogue_reference" in c.matches or one_year)
         c.verdict, c.fit = "relevant", "exact_issue" if exact else "same_type"
     elif "catalogue_number_only" in c.matches:
         c.verdict, c.reason = "partial", "reference_less_specific"

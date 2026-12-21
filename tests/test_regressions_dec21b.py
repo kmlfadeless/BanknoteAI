@@ -14,6 +14,7 @@ from app.services import dialogue, offers
 from app.services.quota import InMemoryModelAllowance
 from app.tools.registry import ToolRefused
 from tests.test_goal_agent import FIFTY, observations, provider_calls, setup
+from tests.test_regressions_dec21 import GERMANY, judge_says
 from tests.test_offers import Session
 from tests.test_regressions_dec21 import GERMANY, judge_says, tavily_pages
 from tests.test_tools import call
@@ -220,3 +221,50 @@ def test_svalbard_token_listing_named_spitsbergen_arktikugol_reaches_the_semanti
     assert found["a.example.com"][0] == "relevant" and "issuer" in attempt.candidates[0].matches
     assert found["b.example.com"] == ("rejected", "no_matching_issuer")  # the currency alone is no issuer
     assert judged == ["Spitsbergen Arktikugol token 1993"]  # the semantic check decides about the token page
+
+
+# --- exact_issue needs a known face value (a zero face value is known); a catalogue reference alone is not enough ---
+
+NO_VALUE = offers.ShopFacts(kind="banknote", name="Hryven, Ukraine", issuer="Ukraine", denomination="",
+                            currency="Hryvnia", years="2013", number="P#119A")
+ZERO_COLOGNE = offers.ShopFacts(kind="banknote", name="0 Euro Cologne Cathedral", issuer="Germany",
+                                denomination="0 euro", currency="Euro", years="2019")
+TEN = offers.ShopFacts(kind="banknote", name="10 Hryven, Ukraine", issuer="Ukraine", denomination="10 hryven",
+                       currency="Hryvnia", years="2013", number="P#119A")
+REF_PAGE = ("Ukraine Hryvnia banknote Pick 119A UNC", "https://ref.example.com/products/ua-119a", "")
+YEAR_PAGE = ("Ukraine Hryvnia banknote 2013 UNC", "https://year.example.com/products/ua-2013", "")
+
+
+def fits(attempt):
+    return {c.site: (c.verdict, c.fit) for c in attempt.candidates}
+
+
+def test_without_a_face_value_a_matching_catalogue_reference_or_year_is_never_the_exact_issue():
+    judge = judge_says(**{"ref.example.com": "same_type", "year.example.com": "same_type"})
+    attempt = offers.assess("tavily", [REF_PAGE, YEAR_PAGE], NO_VALUE, GERMANY, judge)
+    assert fits(attempt) == {"ref.example.com": ("relevant", "same_type"), "year.example.com": ("relevant", "same_type")}
+    assert {o.fit for o in attempt.offers} == {"same_type"}  # still offered, as the unconfirmed variant
+    # The semantic check said "exact": still not exact without our face value.
+    exact = offers.assess("tavily", [REF_PAGE], NO_VALUE, GERMANY, judge_says(**{"ref.example.com": "exact"}))
+    assert fits(exact)["ref.example.com"] == ("relevant", "same_type")
+    # Cached verdicts (short-term memory) and offers kept with the chat, even if once stored as exact.
+    cached = offers.assess("tavily", [REF_PAGE, YEAR_PAGE], NO_VALUE, GERMANY, None, attempt.verdicts)
+    assert {c.fit for c in cached.candidates if c.verdict == "relevant"} == {"same_type"}
+    kept = [dict(o.to_dict(), fit="exact_issue") for o in attempt.offers]
+    again = offers.reassess("tavily", kept, NO_VALUE, GERMANY, offers.judge_key(NO_VALUE, GERMANY))
+    assert again.offers and {o.fit for o in again.offers} == {"same_type"}
+
+
+def test_a_known_face_value_with_our_catalogue_reference_or_one_year_is_the_exact_issue():
+    page = ("Ukraine 10 Hryven banknote Pick 119A UNC", "https://ten.example.com/products/ua-10-119a", "")
+    attempt = offers.assess("tavily", [page], TEN, GERMANY, judge_says(**{"ten.example.com": "same_type"}))
+    assert fits(attempt)["ten.example.com"] == ("relevant", "exact_issue")
+    kept = [o.to_dict() for o in attempt.offers]
+    again = offers.reassess("tavily", kept, TEN, GERMANY, offers.judge_key(TEN, GERMANY))
+    assert [o.fit for o in again.offers] == ["exact_issue"]
+
+
+def test_a_zero_face_value_is_a_known_face_value():
+    page = ("0 Euro Schein Deutschland 2019 Kölner Dom UNC", "https://zero.example.com/products/0-euro-koeln", "")
+    attempt = offers.assess("tavily", [page], ZERO_COLOGNE, GERMANY, judge_says(**{"zero.example.com": "yes"}))
+    assert fits(attempt)["zero.example.com"] == ("relevant", "exact_issue")
