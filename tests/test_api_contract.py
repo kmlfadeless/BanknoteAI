@@ -38,7 +38,7 @@ API_ROUTES = {
     ("POST", "/api/chat/<chat_id>/kind"), ("POST", "/api/chat/<chat_id>/method"),
     ("POST", "/api/chat/<chat_id>/period"), ("POST", "/api/chat/<chat_id>/mine"),
     ("POST", "/api/chat/<chat_id>/not-mine"), ("POST", "/api/chat/<chat_id>/show-held"),
-    ("POST", "/api/chat/<chat_id>/offers"), ("POST", "/api/settings/offers-country"),
+    ("POST", "/api/chat/<chat_id>/offers"), ("POST", "/api/chat/<chat_id>/history"), ("POST", "/api/settings/country"),
     ("POST", "/api/chat/<chat_id>/verify"), ("POST", "/api/chat/<chat_id>/more"),
     ("POST", "/api/chat/<chat_id>/details"), ("POST", "/api/chat/<chat_id>/figures"),
     ("POST", "/api/chat/<chat_id>/pictures"), ("POST", "/api/chat/<chat_id>/photo"),
@@ -354,7 +354,7 @@ def test_a_list_with_pictures_details_figures_mine_and_found(chat, phone, export
     export("turn_list", reply, names)
     [message] = [m for m in reply["messages"] if "picker" in m]
     picker = message["picker"]
-    assert reply["phase"] == "results" and picker["mine_label"] == "This is mine" and picker["mine_buttons"]
+    assert reply["phase"] == "results" and picker["mine_label"] == "Confirm match" and picker["mine_buttons"]
     assert [i["number"] for i in picker["items"]] == list(range(1, len(picker["items"]) + 1))  # the picker's order
     assert [i["numista_id"] for i in picker["items"]] == ["N#D1", "N#D2", "N#D3"]
     with_commons = next(i for i in picker["items"] if i.get("credits"))
@@ -606,3 +606,23 @@ def test_the_exported_fixtures_are_synthetic_and_meet_the_contract():
             check = fixture_check(file.stem)
             assert check is not None, f"{file.name}: no contract check for this fixture"
             check(json.loads(text))
+
+
+def test_android_apps_before_0_3_keep_the_label_they_read_saving_from():
+    """0.2.x apps treat any label but "This is mine" as "Save to Found": they get that label; others get the new one."""
+    from app import chat as chat_routes
+
+    reply = {"messages": [{"picker": {"mine_label": "Confirm match", "saving": False}},
+                          {"picker": {"mine_label": "Save to Found", "saving": True}}]}
+    with _request("BanknoteAI-Android/0.2.0 (+https://x)"):
+        old = chat_routes._for_client(json.loads(json.dumps(reply)))
+    with _request("BanknoteAI-Android/0.3.0 (+https://x)"):
+        new = chat_routes._for_client(json.loads(json.dumps(reply)))
+    assert [m["picker"]["mine_label"] for m in old["messages"]] == ["This is mine", "Save to Found"]
+    assert [m["picker"]["mine_label"] for m in new["messages"]] == ["Confirm match", "Save to Found"]
+
+
+def _request(agent):
+    from flask import Flask
+
+    return Flask(__name__).test_request_context(headers={"User-Agent": agent})

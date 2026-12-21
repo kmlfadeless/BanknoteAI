@@ -222,11 +222,11 @@ def test_question_naming_one_of_several_or_about_all_is_answered_directly(chat):
     assert chat.qa.contexts[-1].focus_numbers == ()
 
 
-def test_not_the_right_one_asks_for_more_and_leaves_it_out_of_the_next_search(chat):
+def test_not_the_only_result_says_how_to_search_again_and_leaves_it_out_of_the_next_search(chat):
     chat.start()
     chat.say(intent="describe", criteria_update=DETAILED)  # one result: 20 Demo Dollars
     reply = chat.say("no, that's not it", intent="reject")
-    assert texts(reply)[0].startswith("clarification") and chat.brain.last_reason == prompts.REASON_REJECTED
+    assert texts(reply)[0].startswith(replies.NOT_MINE) and chat.brain.clarifications == 0  # as the button
     reply = chat.say("it was purple", intent="describe", criteria_update={"sides": [{"colors": ["purple"]}]})
     assert "50 Demo Dollars" in texts(reply)[0] and "20 Demo Dollars" not in texts(reply)[0]
     assert chat.state()["rejected_item_ids"] == ["demo-bn-20"]
@@ -601,7 +601,7 @@ def test_the_list_has_mine_buttons_and_marking_needs_no_llm(chat):
     calls = len(chat.brain.seen)
     reply = chat.service.mark_mine("user-1", chat.id, 2)  # no analysis queued: an LLM call would fail
     assert len(chat.brain.seen) == calls and chat.state()["phase"] == "results"
-    assert chat.state()["selected_item_ids"] == ["demo-bn-20"] and texts(reply)[-1].startswith("Noted: number 2")
+    assert chat.state()["selected_item_ids"] == ["demo-bn-20"] and texts(reply)[-1].startswith("Confirmed: number 2")
     assert reply["mine"] == [2] and chat.service.view(chat.id)["mine"] == [2]
     assert chat.chats.messages[chat.id][-2] == ("user", "Number 2 is my banknote")
     assert numistas(chat.store.list_for_user("user-1")[0].items) == ["N#D2"]
@@ -718,16 +718,17 @@ def test_a_reject_whose_always_answered_fields_are_empty_still_asks_for_more(cha
     chat.say(intent="describe", criteria_update=DETAILED)
     reply = chat.say("no, that's not it", intent="reject",
                      criteria_update={"place": "", "denomination": "", "sides": []})
-    assert texts(reply)[0].startswith("clarification") and chat.brain.last_reason == prompts.REASON_REJECTED
+    assert texts(reply)[0].startswith(replies.NOT_MINE)  # nothing new: the same answer as Not this one
 
 
-# --- One result: the answer, "This is not mine" instead of "This is mine" -------------------------------------------
-def test_one_result_offers_this_is_not_mine_instead_of_a_choice(chat):
+# --- One result: saved as the answer, with "Confirm match" and "Not this one" ----------------------------------------
+def test_one_result_offers_confirm_match_and_not_this_one(chat):
     chat.start()
     reply = chat.say(intent="describe", criteria_update=DETAILED)  # one result: 20 Demo Dollars
     picker = reply["messages"][-1]["picker"]
-    assert len(picker["items"]) == 1 and not picker["mine_buttons"] and picker["not_mine_button"]
-    assert picker["not_mine_label"] == "This is not mine" and "This is mine" not in picker["footer"]
+    assert len(picker["items"]) == 1 and picker["mine_buttons"] and picker["not_mine_button"]
+    assert picker["mine_label"] == "Confirm match" and picker["not_mine_label"] == "Not this one"
+    assert "Confirm match" in picker["footer"] and "Not this one" in picker["footer"]
     assert replies.RESULTS_FOOTER_ONE in picker["footer"] and "whole list" not in texts(reply)[0]
 
 

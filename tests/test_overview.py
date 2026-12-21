@@ -40,7 +40,7 @@ def test_an_overview_is_one_catalog_request_without_the_period_question(chat):
     assert [i["number"] for i in picker["items"]] == [1, 2, 3]
     assert [r["id"] for r in state["results"]] == ["demo-bn-10", "demo-bn-20", "demo-bn-50"]  # by face value
     assert "Demo Dollar" in picker["intro"] and "2001–2015" in picker["intro"]
-    assert not picker["mine_buttons"]  # the whole collection was asked for: no "This is mine"
+    assert not picker["mine_buttons"]  # the whole collection was asked for: no "Confirm match"
     [entry] = chat.service.found("user-1")  # and it is all in Found
     assert [i.numista_id for i in entry.items] == ["N#D1", "N#D2", "N#D3"]
 

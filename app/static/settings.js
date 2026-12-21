@@ -73,11 +73,11 @@
       timezone.value = zone;
     }
   });
-  // The country whose shops "Where to buy" searches.
-  const country = document.querySelector("[data-offers-country]");
+  // The profile country: where "Where to buy" searches shops (shared with the app).
+  const country = document.querySelector("[data-country]");
   let code = country?.value;
   country?.addEventListener("change", async () => {
-    if (await save(script.dataset.offersCountryUrl, { offers_country: country.value },
+    if (await save(script.dataset.countryUrl, { country: country.value },
                    "Saved. Shop offers are searched in this country.")) {
       code = country.value;
     } else {

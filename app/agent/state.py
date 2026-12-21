@@ -36,7 +36,13 @@ class SearchState(TypedDict, total=False):
     photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     not_mine_number: int | None  # "This is not mine" under the only item of a list (input of that run only)
-    wants: dict  # ticked at the start: {"history": bool, "buy": bool} (More details opened, where to buy shown)
+    wants: dict  # ticked at the start: {"history": bool, "buy": bool}: the customer's goals, told to the agents
+    goal_request: dict | None  # History / Where to buy pressed under a result: {"goal", "number"} (that run only)
+    history: dict  # result id -> {"intro", "detail"}: our model's history texts (no catalog data), kept with the chat
+    shop: dict  # result id -> {"provider", "country", "outcome", "offers"}: shop pages found (web content, shown only)
+    shop_searched: list  # [provider, result id, detail, country] already searched in this chat (never repeated)
+    goals: dict | None  # the goals agent's last run: outcome, model calls, steps (our own codes)
+    goal_event: str | None  # "confirmed": the goals agent runs for a result the customer confirmed (that run only)
     review: dict | None  # the review step after an unclear search: its decision and model calls (developer log)
     follow_up_done: bool | None  # this message's search was reviewed (or followed up): never twice per message
     held_hits: list[dict] | None  # results kept while the review step's question is open (ranked with the answer)

@@ -57,6 +57,7 @@ class ReviewJob:
     options: list[dict]  # plans not tried yet, in our words (search_agent.SearchJob.options)
     asked_fields: set = field(default_factory=set)  # asked before in this chat: never again
     photos: bool = False  # the customer may send a photo of the other side
+    goals: dict = field(default_factory=dict)  # the customer's goals (history, buy): how precise it must be
     decision: dict | None = None
 
     def search_allowed(self) -> bool:
@@ -104,7 +105,8 @@ class ReviewJob:
                            "first_search_outcome": self.outcome, "results": self.results,
                            "search_options_not_tried": self.options if self.search_allowed() else [],
                            "questions_already_asked": sorted(self.asked_fields),
-                           "customer_can_send_a_photo": self.photos},
+                           "customer_can_send_a_photo": self.photos,
+                           "customer_goals": {g: bool(self.goals.get(g)) for g in ("history", "buy")}},
                           ensure_ascii=False, default=str)
 
 

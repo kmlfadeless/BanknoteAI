@@ -83,6 +83,11 @@
   ],
   [
    "POST",
+   "/api/chat/<chat_id>/history",
+   "item_history"
+  ],
+  [
+   "POST",
    "/api/chat/<chat_id>/kind",
    "choose_kind"
   ],
@@ -114,7 +119,7 @@
   [
    "POST",
    "/api/chat/<chat_id>/offers",
-   "offers"
+   "where_to_buy"
   ],
   [
    "POST",
@@ -158,13 +163,13 @@
   ],
   [
    "POST",
-   "/api/settings/model",
-   "choose_model"
+   "/api/settings/country",
+   "set_country"
   ],
   [
    "POST",
-   "/api/settings/offers-country",
-   "set_offers_country"
+   "/api/settings/model",
+   "choose_model"
   ],
   [
    "POST",

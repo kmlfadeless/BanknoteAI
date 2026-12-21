@@ -53,6 +53,10 @@ class QAContext:
     chat_id: str = ""
     phase: str = "results"
     enabled_tools: frozenset[str] | None = None
+    # The goals tools' job (app/agent/goal_agent.GoalJob: history and shop offers) and the customer's goals and
+    # profile country for the instructions. Server data, never from the model.
+    goals: Any = None
+    goal_note: str = ""
 
     def index(self) -> dict[int, dict[str, Any]]:
         """The short item index for the system prompt: number, catalog record yes/no and our title. Details: tools,
@@ -90,6 +94,8 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
             system += f"\nThe current question is about: {', '.join(map(str, context.focus_numbers))}."
         if context.question:
             system += f"\nThe customer's question (asked before they said which item): {context.question}"
+        if context.goal_note:
+            system += "\n" + context.goal_note
         started = time.monotonic()
         response = handler(request.override(system_prompt=system, messages=request.messages[-MAX_MESSAGES_TO_MODEL:]))
         log.info("qa model call took %.2fs", time.monotonic() - started)

@@ -443,7 +443,7 @@ def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str
         kind=state["item_kind"], outcome=state.get("search_outcome", ""), objective=objective.summary(),
         customer_said=review_agent.customer_said(criteria), sides_known=review_agent.sides_known(criteria),
         results=_review_results(state), options=options, asked_fields=asked,
-        photos="analyze_photo" in enabled)
+        photos="analyze_photo" in enabled, goals=state.get("wants") or {})
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
                           revision=state.get("result_revision", 0), services={})
     run = review_agent.run(deps.search_model, deps.registry, context, job)

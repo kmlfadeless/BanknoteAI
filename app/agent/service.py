@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import devlog, render, vision
+from app.agent import devlog, goal_agent, render, vision
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
@@ -43,7 +43,7 @@ from app.services import (app_tokens, budget, models, offers, photos as photo_st
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
-                                QuotaPolicy, QuotaRefused)
+                                QuotaPolicy, QuotaRefused, SHOP_LIMIT_MESSAGE, SHOP_PROVIDER)
 
 MAX_MESSAGE_LENGTH = 2000
 # Actions (each a graph run with its own budget of model calls) one customer may have running at once, over all
@@ -105,9 +105,6 @@ class ChatService:
         self.prices = usage.PriceTable("unset", {})
         self.recent_photos = vision.RecentPhotos()  # the reduced photos, in memory, for the picture check (1 hour)
         self.photo_checker: PhotoCheck | None = None  # our vision model vs open-licence pictures (None: no check)
-        self.offer_search: offers.OfferSearch | None = None  # "Where to buy" (create_chat_service)
-        self.offers_daily_limit = 20
-        self._offer_counts: dict[tuple[str, str], int] = {}  # shop searches per customer and UTC day (memory)
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         self._chats.remember_user(user_id, name, email)
@@ -196,7 +193,7 @@ class ChatService:
                     if isinstance(m, (HumanMessage, AIMessage))]
         return {"messages": messages, "phase": state.get("phase"), "kind": state.get("item_kind"),
                 "found_count": self.found_count(chat_id), "mine": _mine(state), "not_mine": _not_mine(state),
-                "held": bool(state.get("held_hits")), "wants": state.get("wants") or {},
+                "held": bool(state.get("held_hits")), "wants": state.get("wants") or {}, "goals": _goals(state),
                 "photo_offered": bool(state.get("photo_offered"))}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str, wants: object = None) -> dict:
@@ -211,41 +208,38 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(text)], "item_kind": kind, "wants": chosen},
                          lambda phase: phase == "choose_kind", "Banknote or coin was already chosen in this chat.")
 
-    def offers(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
-        """Where to buy a listed item (app/services/offers.py): only when the customer said they want to buy one.
-        Our own name of the item and the customer's country are searched; nothing is saved. No graph run."""
+    def item_history(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """**History** under a listed result: the customer's request goes to the goals agent, which decides how to
+        answer it (app/agent/goal_agent.py). An existing story is not written again."""
+        return self._goal(user_id, chat_id, "history", number, revision, "Tell me the history of number {n}")
+
+    def where_to_buy(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
+        """**Where to buy** under a listed result: the goals agent chooses the shop search (provider, detail) and
+        reacts to its outcome; the server enforces the profile country and the daily shop limit."""
+        return self._goal(user_id, chat_id, "buy", number, revision, "Where can I buy number {n}?")
+
+    def _goal(self, user_id: str, chat_id: str, goal: str, number: object, revision: object, said: str) -> dict:
+        number = _number(number)
         state = self._state(chat_id)
-        if not (state.get("wants") or {}).get("buy"):
-            raise ChatStateError("Shop offers are shown when you choose \"I want to buy one\" at the start of a chat.")
-        if self.offer_search is None or not self.offer_search.available():
-            raise ChatStateError("The shop search is not available right now.")
         self._check_revision(state, revision)
-        ref = self._listed(state, _number(number))
+        ref = self._listed(state, number)
         if ref is None:
             raise ChatStateError("That item is not in the list any more.")
-        if ref.identification is None:  # nothing of our own to search with (Numista's title never leaves the app)
-            raise ChatStateError("I have no name of my own for this item to search shops with.")
-        day = datetime.now(UTC).date().isoformat()
-        with self._running_lock:
-            key = (user_id, day)
-            if self._offer_counts.get(key, 0) >= self.offers_daily_limit:
-                raise ChatStateError("You have used today's shop searches. Try again tomorrow.")
-            self._offer_counts = {k: v for k, v in self._offer_counts.items() if k[1] == day}
-            self._offer_counts[key] = self._offer_counts.get(key, 0) + 1
-        found = self.offer_search.search(ref.identification.title, state.get("item_kind") or "banknote",
-                                         self.offers_country_of(user_id))
-        return {"number": ref.number, "name": ref.identification.title} | found
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(said.format(n=number))],
+                                            "goal_request": {"goal": goal, "number": number}},
+                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.")
 
-    def offers_country_of(self, user_id: str | None) -> str:
-        """The country whose shops "Where to buy" searches (Germany unless the customer chose another)."""
+    def country_of(self, user_id: str | None) -> str:
+        """The customer's profile country (Settings; shared by the website and the app): where shop searches
+        look. Germany for accounts that never chose one. Never inferred from the item, language or device."""
         chosen = self.preferences.get(user_id, offers.PREFERENCE) if user_id else None
         return chosen if offers.valid(chosen) else offers.DEFAULT
 
-    def set_offers_country(self, user_id: str, code: object) -> dict:
+    def set_country(self, user_id: str, code: object) -> dict:
         if not offers.valid(code):
             raise ChatStateError("Choose a country from the list.")
         self.preferences.set(user_id, offers.PREFERENCE, code)
-        return {"offers_country": code}
+        return {"country": code}
 
     def photos_available(self, user_id: str | None) -> bool:
         """Identification by photo: the vision analyzer is there (always, in the app; tests may use the disabled
@@ -688,7 +682,7 @@ class ChatService:
         return {"messages": [self._as_dict(chat_id, m) for m in new], "phase": result.get("phase"),
                 "kind": result.get("item_kind"), "found_count": self.found_count(chat_id), "mine": _mine(result),
                 "not_mine": _not_mine(result), "held": bool(result.get("held_hits")),
-                "wants": result.get("wants") or {},
+                "wants": result.get("wants") or {}, "goals": _goals(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
                 "user_text": str(payload["messages"][0].content) if prepare is not None else None,
@@ -713,6 +707,8 @@ class ChatService:
             reply["picker"] = picker
         if card := render.card_view(message, self._memory, chat_id):
             reply["card"] = card
+        if history := message.additional_kwargs.get(render.HISTORY_KEY):
+            reply["history"] = history  # a history message: shown apart from the catalog details
         return reply
 
     def _state(self, chat_id: str) -> dict:
@@ -746,6 +742,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     quota: Quota = InMemoryQuota(policy, secret=counter_secret)
     daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
     model_allowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
+    shop_allowance = InMemoryModelAllowance(offers.DAILY_LIMIT, secret=counter_secret, provider=SHOP_PROVIDER,
+                                            message=SHOP_LIMIT_MESSAGE)
     tokens = app_tokens.InMemoryAppTokens()
     tools = make_graph_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
@@ -763,6 +761,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy, secret=counter_secret)
         model_allowance = PostgresModelAllowance(pool, daily_model_calls, secret=counter_secret)
+        shop_allowance = PostgresModelAllowance(pool, offers.DAILY_LIMIT, secret=counter_secret,
+                                                provider=SHOP_PROVIDER, message=SHOP_LIMIT_MESSAGE)
         tokens = app_tokens.PostgresAppTokens(pool)
         settings_store = PostgresToolSettings(pool)
         preferences, usage_store = models.Preferences(pool), usage.PostgresUsageStore(pool)
@@ -792,7 +792,8 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     # Scheduled expiry, also when nobody uses the app: catalog data and the photos kept for the picture check (one
     # hour), expired app sign-ins, earlier days' usage counters. Once now (older rows from before an update), then
     # every few minutes.
-    cleanups = (service.recent_photos.purge, tokens.purge_expired, quota.purge, model_allowance.purge)
+    cleanups = (service.recent_photos.purge, tokens.purge_expired, quota.purge, model_allowance.purge,
+                shop_allowance.purge)
     for cleanup in cleanups:
         try:
             cleanup()
@@ -807,11 +808,20 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         deps.photo_check = service.check_with_photo
     service.image_analyzer = analyzer
     service.deps = deps
-    offer_settings = offer_settings or {}
-    service.offer_search = offers.OfferSearch(offer_settings.get("TAVILY_API_KEY", ""), api_key, base_url, model)
-    service.offers_daily_limit = int(offer_settings.get("OFFERS_USER_DAILY_LIMIT") or 20)
+    # Shop offers: the goals agent's two provider tools; one daily limit per customer across both providers.
+    deps.offer_search = offers.OfferSearch((offer_settings or {}).get("TAVILY_API_KEY", ""), api_key, base_url, model)
+    deps.shop_allowance = shop_allowance
+    deps.country_of = service.country_of
     service.models, service.preferences, service.usage, service.prices = chat_model, preferences, usage_store, prices
     return service
+
+
+def _goals(state: dict) -> dict:
+    """History texts and shop offers of the current list, by list number (shown on the cards; never regenerated
+    on a reload: they are kept with the chat)."""
+    if state.get("phase") not in AFTER_RESULTS:
+        return {"history": {}, "offers": {}}
+    return goal_agent.view(state, shown(state))
 
 
 def _usage_for_customer(turn: dict) -> dict:

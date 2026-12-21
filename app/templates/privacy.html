@@ -98,7 +98,8 @@ sets its own cookies on its own website.</p>
 <h2>6. Chats, results and Found</h2>
 <p>We store what you write in a chat, the app's answers, the details of the search (for example country, face value
 and years), the catalogue results shown to you and which of them you chose, your Found list, your settings (AI
-model, Save my photos, time zone) and usage records per chat (number of AI calls, their cost and the model used).
+model, Save my photos, time zone, your country for shop offers), the history texts our AI wrote and the shop offers
+found for the chat and usage records per chat (number of AI calls, their cost and the model used).
 The chat's working state (a “checkpoint” of the AI workflow, which includes your messages and what was read from
 your photos) is stored with it. Legal basis: Art. 6(1)(b) GDPR.</p>
 
@@ -125,7 +126,8 @@ between them in Settings; your choice applies to your own messages only. A step 
 reading a photo, is done by the default model.{% endif %}</p>
 <p>For each step, OpenRouter receives and passes to the model: your recent messages (older ones shortened), the
 search details, your photos for a search by photo, and, to rank the results, the names, years and catalogue numbers
-of the catalogue items found; to compare pictures, also freely licensed reference pictures. It does not receive your
+of the catalogue items found; to compare pictures, also freely licensed reference pictures; to write an item's
+history, our own identification of it (name, issuer, value, currency, years, what is shown), never catalogue data. It does not receive your
 name, email address or Google account. OpenRouter forwards each request to a company that runs the model, which can
 be the model's maker or a cloud provider hosting it; if one is unavailable, OpenRouter may send the request to
 another provider of the same model. We have not restricted which providers OpenRouter uses or how long they keep
@@ -142,11 +144,15 @@ companies may process the data outside the EU, in particular in the USA. Legal b
         (Smithsonian Institution, USA), the sources of the open-licence pictures and museum records shown with a
         result, receive from our server short search phrases built from the item's details, which can include words
         of your description (for example “1000 hryvnia 2019”), never your name, email, messages or photos.</li>
-    <li><strong>Shop search</strong>, only when you tick <strong>I want to buy one</strong> at the start of a chat:
-        <strong>Tavily</strong> (Tavily, USA) and, when Tavily is unavailable, OpenRouter's web search (run by
-        <strong>Exa</strong>, USA) receive from our server our assistant's name for the item and its kind (for example
-        “buy 10 Billion Dollars 2008, Zimbabwe banknote”) and the country chosen in your settings, never your name,
-        email, messages or photos. The shop pages found are shown to you and not saved. See the
+    <li><strong>Shop search</strong>, only when you tick <strong>I want to buy one</strong> at the start of a chat,
+        press <strong>Where to buy</strong> or ask where to buy an item. Our assistant chooses the provider:
+        <strong>Tavily</strong> (Tavily, USA) or OpenRouter's web search, which passes the search words to
+        <strong>Exa</strong> (USA) and, as part of the request, to the AI model of section 8. They receive from our
+        server only search words built from our identification of the item (face value, currency, issuer, years, a
+        catalogue number the catalogue confirmed, and “banknote” or “coin” and “buy” in your country's language, for
+        example “50 Mark Germany 1960 Banknote kaufen”) and the country chosen in your settings (Germany unless you chose
+        another), never your name, email, messages, photos or location. The shop pages found (title, link, a price
+        as the page states it) are shown to you and kept with the chat until you delete it. See the
         <a href="https://www.tavily.com/privacy">Tavily</a> and <a href="https://exa.ai/privacy-policy">Exa</a>
         privacy information.</li>
     <li><strong>Pictures in your browser.</strong> The pictures of Wikimedia Commons, the Smithsonian and Numista are
