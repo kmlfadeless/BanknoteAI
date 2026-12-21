@@ -15,7 +15,7 @@ and our labels of what fits and what does not (the site owner's decision, D27: n
 - `ask_before_showing(field, question)`: ONE question to the customer instead of showing the list now, when their
   answer would tell the results apart (typically the other side of the item, when only one side was described or
   photographed). The results are kept; the answer ranks them again without a new request, and the customer can
-  also show them at once ("Show the results now");
+  also show them at once (the skip button);
 - `show_results`: present them as they are (also the choice when nothing better can be done).
 
 The server checks the answer: an option must be one offered; a question needs a field it may ask about and is
@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from app.agent import countries, prompts
+from app.agent import countries, lookup, prompts
 from app.services import budget
 from app.tools.builtin import REVIEW_AGENT_TOOLS
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
@@ -58,12 +58,13 @@ class ReviewJob:
     asked_fields: set = field(default_factory=set)  # asked before in this chat: never again
     photos: bool = False  # the customer may send a photo of the other side
     goals: dict = field(default_factory=dict)  # the customer's goals (history, buy): how precise it must be
+    evidence: set = field(default_factory=set)  # words a text search may use (lookup.evidence_words)
     decision: dict | None = None
 
     def search_allowed(self) -> bool:
         return bool(self.options) and self.outcome != "ambiguous"
 
-    def search_again(self, option: int) -> dict:
+    def search_again(self, option: int, title_words: str = "") -> dict:
         self._open("search_again")
         if not self.search_allowed():
             raise ToolRefused("search_again", "no other search fits now: several results fit equally, or no plan "
@@ -71,7 +72,14 @@ class ReviewJob:
         offered = [o["option"] for o in self.options if "not_now" not in o]
         if option not in offered:
             raise ToolRefused("search_again", f"option {option} is not offered now; offered: {offered}")
-        self.decision = {"action": "search", "option": option}
+        words = ""
+        if title_words:
+            text_search = next((o for o in self.options if o["option"] == option), {}).get("text_search")
+            words = lookup.title_words(title_words, self.evidence)
+            if not text_search or not words:
+                raise ToolRefused("search_again", "title_words: only with the text search option, up to 5 words of "
+                                                  "our hypotheses or the customer's description", "invalid_arguments")
+        self.decision = {"action": "search", "option": option, **({"words": words} if words else {})}
         return {"outcome": "the search runs after this step; stop here"}
 
     def ask(self, field_name: str, question: str) -> dict:

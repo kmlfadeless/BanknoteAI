@@ -43,6 +43,7 @@ site owner's decision).
 | write_history | llm (one request) | goals, QA |
 | search_tavily_offers | external (Tavily, 1 credit; the customer's daily shop limit) | goals, QA (with TAVILY_API_KEY) |
 | search_openrouter_offers | external (OpenRouter web search / Exa; same daily limit) | goals, QA |
+| finish_goals | control: why the goals agent stops (a reason code; the customer reads our fixed reply) | goals |
 """
 
 from __future__ import annotations
@@ -74,6 +75,9 @@ class KnowledgeArgs(BaseModel):
 
 class CatalogPlanArgs(BaseModel):
     option: int = Field(0, ge=0, description="the number of one of the offered search options (0 = best)")
+    title_words: str = Field("", max_length=60, description="only with the text search option: up to 5 "
+                             "distinctive words of our hypotheses or the customer's description for the catalog's "
+                             "title search (empty: face value and currency)")
 
 
 class NumberArgs(BaseModel):
@@ -100,7 +104,7 @@ class ThemeArgs(BaseModel):
 class AskArgs(BaseModel):
     field: Literal["country", "denomination", "period", "theme", "colors", "currency", "catalog_number",
                    "other"] = Field(description="what you need to know")
-    question: str = Field(max_length=240, description="one short, friendly question for the customer")
+    question: str = Field(max_length=240, description="one short, friendly question for the customer, in English")
 
 
 class FinishArgs(BaseModel):
@@ -200,10 +204,10 @@ def _search(config: RunnableConfig):
 
 
 @tool(args_schema=CatalogPlanArgs)
-def search_catalog(option: int = 0, *, config: RunnableConfig) -> dict:
+def search_catalog(option: int = 0, title_words: str = "", *, config: RunnableConfig) -> dict:
     """Run ONE of the offered catalog search options (costs one catalog request; only one per message). Returns \
 how many items were found and which of our hypotheses they fit."""
-    return _search(config).run_option(option)  # our plan (country codes, years, numbers); the turn allows one
+    return _search(config).run_option(option, title_words)  # our plan (country codes, years, numbers); the turn allows one
 
 
 @tool(args_schema=NumberArgs)
@@ -216,12 +220,16 @@ of this message."""
 # --- The review step after a search that was not clear (they act on the run's ReviewJob, app/agent/review_agent.py) --
 class ReviewSearchArgs(BaseModel):
     option: int = Field(ge=0, description="the number of one of the offered search options not tried yet")
+    title_words: str = Field("", max_length=60, description="only with the text search option: up to 5 "
+                             "distinctive words of our hypotheses or the customer's description for the catalog's "
+                             "title search (empty: face value and currency)")
 
 
 class ReviewAskArgs(BaseModel):
     field: Literal["other_side", "years", "value", "country", "colours", "inscription", "catalogue_number"] = Field(
         description="what the answer would tell: other_side = the side the customer has not described or shown")
-    question: str = Field(max_length=300, description="one short, friendly question for the customer, ending with ?")
+    question: str = Field(max_length=300,
+                          description="one short, friendly question for the customer, in English, ending with ?")
 
 
 def _review(config: RunnableConfig):
@@ -232,10 +240,10 @@ def _review(config: RunnableConfig):
 
 
 @tool(args_schema=ReviewSearchArgs)
-def search_again(option: int, *, config: RunnableConfig) -> dict:
+def search_again(option: int, title_words: str = "", *, config: RunnableConfig) -> dict:
     """Run ONE more catalog search with an option not tried yet (another issuer, a catalogue number, a text \
 search), because the first search found nothing that clearly fits. Only once per message."""
-    return _review(config).search_again(option)
+    return _review(config).search_again(option, title_words)
 
 
 @tool(args_schema=ReviewAskArgs)
@@ -340,16 +348,35 @@ class ShopArgs(BaseModel):
         "local", description="local: the words of the customer's market (\"kaufen\" in Germany); english: \"for sale\"")
     currency_spelling: str = Field(
         "", description="one of the result's search_options.currency_spellings (empty: the usual one for the language)")
-    include_year: bool = Field(True, description="false: any date of the issue (when the year found nothing)")
+    year_strategy: Literal["auto", "exact", "range", "none"] = Field(
+        "auto", description="one of the result's search_options.year_strategies: exact (its one year), range (its "
+                            "years as a range), none (any year; the pages are still checked against its years); "
+                            "auto: exact when it has one year, else none. A range is never searched as one year.")
+    include_year: bool = Field(True, description="false: the same as year_strategy none")
     include_catalogue_reference: bool = Field(
         True, description="the verified Pick / KM number, when the result has one (search_options)")
+    feature: str = Field("", max_length=40, description="optional: a few words from one of the result's "
+                         "search_options.identifying_features (e.g. a portrait's name) to narrow the search")
 
 
 def _shop(provider: str, config: RunnableConfig, number: int, language: str, currency_spelling: str,
-          include_year: bool, include_catalogue_reference: bool) -> dict:
+          include_year: bool, include_catalogue_reference: bool, year_strategy: str = "auto",
+          feature: str = "") -> dict:
     return _goals(config).search_shops(provider, number, {
         "language": language, "currency_spelling": currency_spelling, "include_year": include_year,
-        "include_catalogue_reference": include_catalogue_reference})
+        "year_strategy": year_strategy, "include_catalogue_reference": include_catalogue_reference,
+        "feature": feature})
+
+
+class FinishGoalsArgs(BaseModel):
+    reason: Literal["goal_met", "no_suitable_offers", "results_not_told_apart", "not_sure_enough",
+                    "provider_problem", "limit_reached", "nothing_to_do"] = Field(
+        description="why you stop: goal_met (good offers or the history are there), no_suitable_offers (the "
+                    "searches found no offer of this item from sellers serving the country), results_not_told_apart "
+                    "(buying left out: the best results are separate entries a shop search cannot tell apart), "
+                    "not_sure_enough (buying left out: the identification is too uncertain), provider_problem, "
+                    "limit_reached, nothing_to_do")
+    numbers: list[int] = Field(default_factory=list, max_length=6, description="the results this is about")
 
 
 def _goals(config: RunnableConfig):
@@ -375,25 +402,32 @@ if it exists."""
     return _goals(config).write_detail(number)
 
 
+@tool(args_schema=FinishGoalsArgs)
+def finish_goals(reason: str, numbers: list[int] | None = None, *, config: RunnableConfig) -> dict:
+    """Stop, with the reason code (the customer gets our fixed message for it, never your words)."""
+    return _goals(config).finish_goals(reason, numbers or [])
+
+
 @tool(args_schema=ShopArgs)
 def search_tavily_offers(number: int, language: str = "local", currency_spelling: str = "", include_year: bool = True,
-                         include_catalogue_reference: bool = True, *, config: RunnableConfig) -> dict:
-    """Search shops for one listed result with Tavily web search in the customer's profile country: fast (about 1 s),
-its own credit allowance; more international pages, more articles and category pages. The server builds the query from our verified facts and your options and checks
-every page it returns. Outcome: relevant_offers_found, partial_matches_only, no_relevant_offers,
-provider_quota_exhausted, provider_unavailable, temporary_failure, insufficient_identification, already_searched or
-daily_limit_reached, with the sites and what matched (the offers themselves are shown to the customer)."""
-    return _shop("tavily", config, number, language, currency_spelling, include_year, include_catalogue_reference)
+                         include_catalogue_reference: bool = True, year_strategy: str = "auto", feature: str = "", *,
+                         config: RunnableConfig) -> dict:
+    """Search shops for one listed result with Tavily in the customer's profile country (its country is a ranking
+boost, not a filter). The server builds the query from our permitted facts and your options and checks every page;
+the observation has the outcome, the sites, each offer's fit and seller market, and a quality summary (the offers
+themselves are shown to the customer)."""
+    return _shop("tavily", config, number, language, currency_spelling, include_year, include_catalogue_reference,
+                 year_strategy, feature)
 
 
 @tool(args_schema=ShopArgs)
 def search_openrouter_offers(number: int, language: str = "local", currency_spelling: str = "",
-                             include_year: bool = True, include_catalogue_reference: bool = True, *,
-                             config: RunnableConfig) -> dict:
-    """Search shops for one listed result with OpenRouter's web search (the Exa search engine): slower (4-15 s), paid
-from the AI balance; in some markets more single listings from shops in the customer's country. Same query building, checks and outcomes as
-search_tavily_offers."""
-    return _shop("openrouter", config, number, language, currency_spelling, include_year, include_catalogue_reference)
+                             include_year: bool = True, include_catalogue_reference: bool = True,
+                             year_strategy: str = "auto", feature: str = "", *, config: RunnableConfig) -> dict:
+    """Search shops for one listed result with OpenRouter's web search (Exa; no location filter: the country is only
+named in the request). Same query building, checks and observation as search_tavily_offers."""
+    return _shop("openrouter", config, number, language, currency_spelling, include_year, include_catalogue_reference,
+                 year_strategy, feature)
 
 
 # --- Registration: what the server decides about each tool -----------------------------------------------------------
@@ -445,13 +479,14 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
                  phases=QA_PHASES, user_configurable=False),
         ToolSpec(search_openrouter_offers, cost="external", title="Shop offers (OpenRouter web search)",
                  group="Customer goals", phases=QA_PHASES, user_configurable=False),
+        ToolSpec(finish_goals, title="Finish the customer's goals", group="Customer goals", user_configurable=False),
     ):
         registry.register(spec)
     return registry
 
 
 # --- Tool groups: the tools each agent may be offered ----------------------------------------------------------------
-# The registry still decides per run (deployment, local-only mode, phase); each agent refuses a tool outside its
+# The registry still decides per run (deployment, phase); each agent refuses a tool outside its
 # group: app/agent/search_agent.py and app/agent/ranking_agent.py `run`, app/agent/qa_agent.py (LangChain's agent runs
 # only the tools it was given). convert_calendar_year is the example plugin (app/plugins/calendar_years.py).
 SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_currency",
@@ -460,6 +495,8 @@ SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_cur
 RANKING_AGENT_TOOLS = ("compare_with_photo", "score_parameters", "search_free_pictures", "finish_ranking")
 REVIEW_AGENT_TOOLS = ("search_again", "ask_before_showing", "show_results")
 GOAL_TOOLS = ("write_history_intros", "write_history", "search_tavily_offers", "search_openrouter_offers")
-GOAL_AGENT_TOOLS = (*GOAL_TOOLS, "get_identification", "search_issuer_knowledge")
+# Without get_identification and search_issuer_knowledge: the goals agent's brief already carries our identification,
+# so in measured runs it never called them; leaving them out saves about 250 tokens a call.
+GOAL_AGENT_TOOLS = (*GOAL_TOOLS, "finish_goals")
 QA_TOOLS = ("get_identification", "compare_identifications", "search_issuer_knowledge", "resolve_currency",
             "convert_calendar_year", *GOAL_TOOLS)

@@ -48,7 +48,7 @@ class Session:
 
 
 def si_row(title="Demo Republic 50 dollars 2010", media_access="CC0", link="record_link"):
-    """A row as the verified Smithsonian Open Access v1.0 schema has it (19 Dec 2026)."""
+    """A row as the verified Smithsonian Open Access v1.0 schema has it."""
     return {"id": "edanmdm-nmah_1", "title": title, "content": {
         "descriptiveNonRepeating": {
             link: "https://collections.si.edu/search/detail/edanmdm:nmah_1",
@@ -345,7 +345,7 @@ def test_a_picture_saved_before_openverse_was_removed_still_loads():
 
 
 def test_europeana_records_saved_before_its_removal_still_load_with_their_credit_and_links(chat, client):
-    """Rows saved while Europeana was a source (until 20 Dec 2026): pictures and museum records still load and are
+    """Rows saved while Europeana was still a source: pictures and museum records still load and are
     shown with their source, licence and link; nothing is dropped."""
     chat.pictures.files = []
     describe(chat)

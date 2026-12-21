@@ -96,8 +96,8 @@ def clear_match(r: Ranked) -> bool:
 
 def _beside_a_clear_match(selection: Selection, links: dict[str, int | None]) -> None:
     """One item identified: a record that contradicts one of the customer's facts is not presented next to a clear
-    match for the same hypothesis (live 21 Dec 2026: the 2013 issue the back showed, listed with four issues of
-    other years and all saved in Found). They stay considered ("Show the others"). Per hypothesis, so two items
+    match for the same hypothesis (e.g. the 2013 issue the back showed is not listed with four issues of other
+    years, all saved in Found). They stay considered ("Show the others"). Per hypothesis, so two items
     on two photos are judged apart; without a clear match nothing moves: near misses and several equally good
     records are honest alternatives."""
     clear = {links.get(r.item_id) for r in selection.presented if clear_match(r)}

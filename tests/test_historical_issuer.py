@@ -1,6 +1,6 @@
 """A historical issuer named on the note, Commons files of another issuer, and the after-reply picture searches in
-the usage (21 Dec 2026: a 1923 note with the RSFSR's arms, read as "Soviet Union", searched under the Soviet
-Union only and shown with another republic's 25 rubles of 1923). Synthetic readings and file names only."""
+the usage (scenario: a 1923 note with the RSFSR's arms, read as "Soviet Union", must not be searched under the
+Soviet Union only and shown with another republic's 25 rubles of 1923). Synthetic readings and file names only."""
 
 from __future__ import annotations
 

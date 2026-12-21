@@ -130,14 +130,15 @@ of the catalogue items found; to compare pictures, also freely licensed referenc
 history, our own identification of it (name, issuer, value, currency, years, what is shown), never catalogue data. It does not receive your
 name, email address or Google account. OpenRouter forwards each request to a company that runs the model, which can
 be the model's maker or a cloud provider hosting it; if one is unavailable, OpenRouter may send the request to
-another provider of the same model. We have not restricted which providers OpenRouter uses or how long they keep
-requests: their own terms apply (<a href="https://openrouter.ai/privacy">OpenRouter privacy policy</a>). These
+another provider of the same model. Our app's requests do not themselves choose the providers or set how long
+requests are kept; such options can also be set in our OpenRouter account. The terms of OpenRouter and the
+providers apply (<a href="https://openrouter.ai/privacy">OpenRouter privacy policy</a>). These
 companies may process the data outside the EU, in particular in the USA. Legal basis: Art. 6(1)(b) GDPR.</p>
 
 <h2>9. Catalogue and picture sources</h2>
 <ul>
     <li><strong>Numista</strong>, the coin and banknote catalogue we search, receives from our server the search
-        details (for example country, face value, years and catalogue type), never your name, email, messages or
+        details (for example country, face value, years, catalogue number and catalogue type), never your name, email, messages or
         photos. Our server also downloads Numista's pictures of the results to compare pictures on the server. What
         Numista returns is kept only in the server's memory, for at most one hour of inactivity.</li>
     <li><strong>Wikimedia Commons</strong> (Wikimedia Foundation, USA) and <strong>Smithsonian Open Access</strong>
@@ -171,18 +172,19 @@ companies may process the data outside the EU, in particular in the USA. Legal b
 <h2>10. Diagnostics (LangSmith)</h2>
 <p>To find errors and improve the answers, the app's AI processing steps are recorded in <strong>LangSmith</strong>
 (LangChain, Inc., USA; we use its EU region). A record contains your messages and the app's answers, the search
-details and the steps the app took, labelled with the chat's internal ID (a random number; nothing in the record
+details and the steps the app took (including history texts, shop search details and the titles and short texts of
+web pages checked for offers), labelled with the chat's internal ID (a random number; nothing in the record
 names your account). Before anything is sent, email addresses,
 account IDs and access keys are removed from it; other personal details you type into a message are not.
-<strong>Photos are never sent</strong>, and for the two steps that see the catalogue results or your photos
-(ranking and reading photos) only technical data such as duration and status is recorded, not their content.
+<strong>Photos are never sent</strong>, and for the steps that see the catalogue results' details or your photos
+(ranking, reading photos and comparing pictures with them) only technical data such as duration and status is recorded, not their content.
 Records stay in LangSmith for the retention period of our LangSmith plan; deleting a chat or your account in the app
 does not delete them. See the <a href="https://www.langchain.com/privacy-policy">LangChain privacy policy</a>. Legal
 basis: Art. 6(1)(f) GDPR, our legitimate interest in a working, improving service; you can object (section 14).</p>
 
 <h2>11. Limits, abuse prevention and troubleshooting</h2>
 <p>To keep the free service available and its costs under control, the app counts per account and day how many AI
-calls and catalogue searches you cause, enforces daily limits, and lets one account have at most two answers in
+calls, catalogue searches and shop searches you cause, enforces daily limits, and lets one account have at most two answers in
 preparation at a time (Art. 6(1)(f) GDPR). The counters are stored under a pseudonym (a code derived from your
 account ID with a secret key, not the ID itself), with the date and the counts, and are deleted automatically
 after the day (UTC) ends. They are not deleted when you remove your account, so that removing and re-creating an

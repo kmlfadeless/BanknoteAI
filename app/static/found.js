@@ -1,6 +1,9 @@
-// Found page: removes an item (the × next to it) or a whole entry ("Remove all"), sent as JSON.
+// Found page: removes an item (the × next to it) or a whole entry ("Remove all"), sent as JSON. With several
+// pages the page is reloaded after a removal: the following items move up (an emptied last page shows the one before:
+// the server never returns a page beyond the last).
 (() => {
   const script = document.currentScript;
+  const paged = Number(document.querySelector(".found")?.dataset.pages || 1) > 1;
 
   async function remove(chatId, item) {
     const response = await fetch(script.dataset.removeUrl, {
@@ -30,6 +33,7 @@
     button.disabled = true;
     try {
       await remove(entry.dataset.chat, item);
+      if (paged) return window.location.reload();
       if (item) item.remove();
       else entry.querySelectorAll("[data-numista]").forEach((i) => i.remove());
       refresh(entry);

@@ -19,6 +19,7 @@ from app.agent.search_agent import SearchJob, _brief
 from app.services.evaluation import stated_identification
 from app.tools.registry import ToolRefused
 from tests.test_ranking_agent import CRITERIA, design_score, note, note_picture
+NO_YEARS = CRITERIA.model_copy(update={"year_from": None, "year_to": None})  # the customer gave no years
 
 GUESS = Identification(title="10 Hryven, Ukraine", country="Ukraine", denomination="10 hryven", currency="Hryvnia",
                        unit="hryvnia", pick="118", description="Read from the customer's photo.")
@@ -61,7 +62,7 @@ def test_an_inferred_number_cannot_take_the_automatic_search_from_the_observed_c
     job, catalog = search_job()
     number = option(job, lookup.BY_NUMBER)
     with pytest.raises(ToolRefused) as refused:
-        job.run_option(number)  # the incident: the model chose the number although the page was option 0
+        job.run_option(number)  # the model chooses the number although the page is option 0
     assert "guess" in refused.value.reason
     with pytest.raises(ToolRefused):
         job.run_number("P-118", "Ukraine")  # the other tool path
@@ -140,11 +141,11 @@ def test_verdicts_need_enough_points_on_a_large_enough_reference():
 
 
 def test_inconclusive_scores_neither_reach_the_model_nor_justify_reasons_or_reordering():
-    # Points in the inconclusive band (15-59) on thumbnails, the right design in the middle (as in the incident).
+    # Points in the inconclusive band (15-59) on thumbnails, the right design in the middle.
     points = {"1a": 22, "2a": 17, "3a": 16}
     items = {n: note(n, "10 Hryven", years) for n, years in ((1, "1994-2000"), (2, "2006-2015"), (3, "2004-2005"))}
     refs = [ResultRef(id=i.id, number=n, kind="banknote", numista_id=f"N#{n}") for n, i in items.items()]
-    ranked = RankJob(kind="banknote", chat_id="c", refs=refs, items=items, criteria=CRITERIA, candidates=[GUESS],
+    ranked = RankJob(kind="banknote", chat_id="c", refs=refs, items=items, criteria=NO_YEARS, candidates=[GUESS],
                      photos=lambda: ["s"], photo_identification=True, identifying=True,
                      picture_score=design_score(lambda links: points[links[0].rsplit("/", 1)[1][:2]], side=180))
     answer = ranked.compare_with_photo([])

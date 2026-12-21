@@ -1,6 +1,12 @@
 {
  "chat_title": "banknotes with elephants",
  "found_count": 0,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "kind": "banknote",
  "messages": [
   {
@@ -10,8 +16,10 @@
     "items": [
      {
       "ai": true,
+      "buyable": true,
       "checkable": true,
       "country": "Kenya",
+      "history_available": true,
       "ids": "",
       "images": [],
       "note": "",
@@ -25,8 +33,10 @@
      },
      {
       "ai": true,
+      "buyable": true,
       "checkable": true,
       "country": "India",
+      "history_available": true,
       "ids": "",
       "images": [],
       "note": "",
@@ -42,7 +52,10 @@
     "mine_buttons": true,
     "mine_label": "Save to Found",
     "more_search": true,
-    "revision": 1
+    "not_mine_button": false,
+    "not_mine_label": "Not this one",
+    "revision": 1,
+    "saving": true
    },
    "role": "assistant",
    "text": "Possible banknotes showing elephants (2). Open **More details** on any of them to read more:\n1. **1000 Shillings, Kenya (hypothesis)**, 2000-2010 · Source: our AI's suggestion, not verified in the catalog\n2. **10 Rupees (hypothesis)**, 2000-2010 · Source: our AI's suggestion, not verified in the catalog\n\nNumbers 1, 2 are our AI's suggestions, **not verified** in the catalog (no catalog number or link yet). Press **Check in catalog** on one to look it up there (one catalog request).\n\nThat these show the elephants is our AI's assumption: the catalog summaries have no design descriptions, so it is **not verified**. Open **More details** to check the catalog's own text.\n\nI checked one catalog page (Kenya).\n\nThis is not a complete worldwide list: one catalog lookup covers one country.\n\nInterested in one country or region? Tell me which, and I'll look there (optional).\n\nNothing is saved yet: press **Save to Found** on the ones you want to keep. Tell me a country, a period or another detail to refine the search.\n\nNot there? I can do **one more catalog search** with another country or catalogue number I considered: press **One more search**."
@@ -50,6 +63,7 @@
  ],
  "mine": [],
  "more_search": true,
+ "not_mine": [],
  "phase": "results",
  "photo_offered": false,
  "usage": {
@@ -76,5 +90,9 @@
   }
  },
  "user_photos": null,
- "user_text": null
+ "user_text": null,
+ "wants": {
+  "buy": false,
+  "history": false
+ }
 }

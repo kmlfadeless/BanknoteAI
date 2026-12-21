@@ -2,7 +2,8 @@
 
 One run = one customer action: creating the chat, clicking a button or sending a message. The state of a chat is
 kept by the checkpointer (thread id = chat id); `phase` says where the dialogue is:
-choose_kind -> choose_method -> describe (-> choose_period) -> results -> selected.
+choose_kind -> choose_era -> describe or await_photos (-> choose_period) -> results -> selected
+(choose_method only in chats saved while the start asked the method first).
 
 This module is orchestration and routing. The decisions live in services: what a message changes and what to do
 next (app/services/dialogue.py), one search turn and the local ranking (app/services/search_flow.py), what is
@@ -94,7 +95,7 @@ class Dependencies:
     # those whose credentials are set. Switched on and off with `find_pictures`.
     open_sources: list = field(default_factory=list)
     # The ranking step (app/agent/ranking_agent.py, runs with `search_model`): the customer's photos of the chat (in
-    # memory, base64 JPEG) and our photo-vs-catalog-picture similarity ((photo signatures, catalog links) -> score).
+    # memory, base64 JPEG) and our photo-vs-catalog-picture similarity ((photo keypoints, catalog links) -> score).
     customer_photos: Callable[[str], list[str]] | None = None
     picture_similarity: Callable[[list, list[str]], dict] | None = None
     # The goals agent (app/agent/goal_agent.py, runs with `search_model`): the shop providers, the customer's daily
@@ -156,7 +157,7 @@ def zero_euro_scope(criteria: SearchCriteria) -> bool:
     money = f"{criteria.currency or ''} {criteria.denomination or ''}".lower()
     return ZERO_EURO in criteria.countries or (face_value(criteria.denomination) == 0 and "euro" in money)
 BUTTON_TEXTS = {"Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
-                "Modern (still issued)"}
+                "Modern (still issued)", "Modern (last 25 years)"}  # the older label: chats saved before
 
 
 def _customer_words(state: SearchState) -> str:
@@ -255,13 +256,22 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         kind = state["item_kind"]
         readings = [vision.PhotoReading.model_validate(r) for r in state.get("photo_readings") or []]
         found = vision.groups(readings, kind)
+        # Why a photo of this message was not read (a code per failed call, for the developer log; no retry).
+        failed = {"photo_failures": [r.failure for r in readings if r.failure] or None}
         if not found:
             reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
-            return {**_say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None}
+            return {**_say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None,
+                    **failed}
         analysis = InputAnalysis(intent="describe", criteria_update=vision.criteria_update(found))
         result, _ = apply_message({**state, "analysis": analysis.model_dump(), "phase": "describe"}, scan_text=False)
         hypotheses = [i.model_dump() for i in (vision.identification(g) for g in found) if i]
-        return {**result, "analysis": analysis.model_dump(), "phase": "describe", "photo_readings": None,
+        if "identifications" in result:  # the photo's facts changed the criteria: stale hypotheses go, except the
+            # earlier ones this photo continues (another side of the same item: identify_item keeps the more
+            # specific one, completed). Another face value, country or period: dropped as before.
+            result["identifications"] = [i.model_dump() for i in evidence.still_held(
+                [Identification.model_validate(i) for i in state.get("identifications") or []],
+                [Identification.model_validate(h) for h in hypotheses])]
+        return {**result, "analysis": analysis.model_dump(), "phase": "describe", "photo_readings": None, **failed,
                 "photo_offered": False, "photo_hypotheses": hypotheses, "search_failed": False,
                 "agent_question": None, "search_decision": None}
 
@@ -479,7 +489,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                     "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
         too_many = len(state.get("catalog_hits", [])) > MAX_RESULTS_SHOWN
         reason = prompts.REASON_TOO_MANY if too_many else prompts.REASON_TOO_BROAD
-        return {**_say(deps.brain.clarification_question(state["item_kind"], _criteria(state), reason)),
+        return {**_say(deps.brain.clarification_question(state["item_kind"], _criteria(state), reason,
+                                                         dialogue.settled_fields(objective))),
                 "clarification_rounds": rounds}
 
     def acknowledge(state: SearchState) -> dict:
@@ -503,7 +514,9 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         the required themes. A thematic search asks the LLM for items showing the theme, not for one item."""
         objective, criteria = objective_of(state), _criteria(state)
         if state.get("photo_hypotheses"):  # read from the customer's photos (read_photos): no identification call
-            found = [Identification.model_validate(i) for i in state["photo_hypotheses"]]
+            found = evidence.keep_specific(  # the same item seen before: its more specific hypothesis stays
+                [Identification.model_validate(i) for i in state.get("identifications") or []],
+                [Identification.model_validate(i) for i in state["photo_hypotheses"]])
         else:
             found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary(),
                                         description=_customer_words(state))
@@ -535,7 +548,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                             tools_on(runtime), objective_of(state))
 
     def _typed_answer(state: SearchState) -> bool:
-        """This turn is the customer's typed answer stating details (not "Show the results now", not photos)."""
+        """This turn is the customer's typed answer stating details (not the skip button, not photos)."""
         analysis = _analysis(state)
         return (not state.get("show_held") and not state.get("photo_hypotheses")
                 and analysis.intent in ("describe", "refine", "correct")
@@ -543,7 +556,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     def rerank_held(state: SearchState) -> dict:
         """The results kept while the review step's question was open: ranked again with the answer (or shown on
-        "Show the results now"), without a new request. The answer, a photo of the other side or the customer's
+        the skip button), without a new request. The answer, a photo of the other side or the customer's
         typed words, adds what it shows to the hypotheses the results were found with (app/agent/evidence.py: one
         merge for both; another item is searched anew by the router instead)."""
         held, record = state.get("held_identifications"), None
@@ -552,7 +565,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         elif held and _typed_answer(state):
             held, record = evidence.merge_text(held, _analysis(state).criteria_update, _criteria(state),
                                                state["item_kind"])
-        return {**({"clarification": record} if record else {}),"catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
+        return {**({"clarification": record} if record else {}),
+                "catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
                 **({"identifications": held} if held is not None else {}), "held_identifications": None,
                 "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
                 "review_next": None}
@@ -784,9 +798,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         as matches (they stay available: "show the others", no new request)."""
         objective = objective_of(state)
         count = len(state.get("considered") or [])
-        text = replies.UNCONFIRMED.format(count=count, kind=state["item_kind"],
-                                          what=replies.describe_objective(objective, _criteria(state),
-                                                                          state["item_kind"], countries.name_of))
+        text = replies.unconfirmed(count, replies.describe_objective(objective, _criteria(state),
+                                                                     state["item_kind"], countries.name_of))
         if plans_left(state):
             text += "\n\n" + replies.MORE_SEARCH_OFFER
         return {**_say(text), "phase": "results" if state.get("published_revision") else "describe"}
@@ -827,8 +840,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         model_names = ", ".join(render.own_name(ref, catalog_id=False) for ref in mine)
         goals = has_goals(state)
         reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED_GOALS if goals else replies.MINE_SAVED
-        return {**_say(reply.format(names=names, kind=state["item_kind"]),
-                       model_text=reply.format(names=model_names, kind=state["item_kind"])), "mine_number": None,
+        them = "them" if len(mine) > 1 else "it"
+        return {**_say(reply.format(names=names, kind=state["item_kind"], them=them),
+                       model_text=reply.format(names=model_names, kind=state["item_kind"], them=them)),
+                "mine_number": None,
                 "selected_item_ids": chosen, "goal_event": "confirmed" if goals and not thematic else None}
 
     def goal_job(state: SearchState, runtime: Runtime[ChatContext], event: dict) -> goal_agent.GoalJob:
@@ -844,12 +859,22 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             history_writer=getattr(deps.brain, "history", None), offer_search=deps.offer_search,
             offer_judge=getattr(deps.brain, "judge_offers", None),
             allowance=deps.shop_allowance, history=json.loads(json.dumps(state.get("history") or {})),
+            remember=lambda key, found: deps.memory.keep(runtime.context.chat_id, f"shop:{key}", found),
+            recall=lambda key: deps.memory.recall(runtime.context.chat_id, f"shop:{key}"),
             shop=json.loads(json.dumps(state.get("shop") or {})), searched=list(state.get("shop_searched") or []))
 
     def goal_update(state: SearchState, job: goal_agent.GoalJob) -> dict:
-        """The goals' results for the state, and a history message for each fuller story written."""
+        """The goals' results for the state, a history message for each fuller story written, and what the
+        customer asked for (offers, an introduction) as new messages: our fixed English texts (goal_agent)."""
         names = {item.ref_id: item for item in job.items.values()}
         messages = []
+        for one in job.customer_messages():
+            extra = {render.MODEL_TEXT_KEY: one["model_text"]} if one.get("model_text") else {}
+            if one.get("history"):
+                extra[render.HISTORY_KEY] = one["history"]
+            if one.get("offers"):
+                extra[render.OFFERS_KEY] = one["offers"]
+            messages.append(AIMessage(one["text"], id=str(uuid.uuid4()), additional_kwargs=extra))
         for ref_id, part in job.written:
             item = names.get(ref_id)
             if part != "detail" or item is None or item.facts is None:
@@ -887,11 +912,22 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
             turn.grant("tool_calls", goal_agent.MAX_ROUNDS * 2, "customer_goals_tool_calls")
         result = goal_agent.run(deps.search_model, deps.registry, context, job)
         update = goal_update(state, job)
-        if result.note:
-            update["messages"] = [*update["messages"], *_say(result.note)["messages"]]
-        if request and not update["messages"] and not job.shop and not job.written:
-            update["messages"] = _say(replies.GOAL_NOT_DONE)["messages"]
+        if request and not update["messages"]:  # nothing to show: say why, by what happened (never a guess)
+            update["messages"] = _say(goal_not_done(job, request))["messages"]
         return {**update, **clear, "goals": result.to_dict() | {"event": event["type"]}}
+
+    def goal_not_done(job: goal_agent.GoalJob, request: dict) -> str:
+        """The customer pressed History or Where to buy and the agent ended without anything to show."""
+        reason = (job.finish or {}).get("reason")
+        item = job.items.get(request["number"])
+        if request["goal"] == "buy":
+            if reason == "limit_reached" or job.limit_reached:
+                return job.blocked_text(None, "daily_limit_reached")
+            if reason == "provider_problem":
+                return replies.OFFERS_FAILED
+            if item is not None and (item.facts is None or not item.facts.usable):
+                return job.blocked_text(item, "insufficient_identification")
+        return replies.GOAL_NOT_DONE
 
     def goal_note(job: goal_agent.GoalJob) -> str:
         """The customer's goals and profile country for the QA agent's instructions (trusted, our own data)."""
@@ -999,7 +1035,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         if state.get("phase") in AFTER_RESULTS and state.get("verify_number"):
             return "verify_candidate"  # the "Check in catalog" button: one targeted lookup
         if state.get("show_held") and state.get("held_hits"):
-            return "rerank_held"  # "Show the results now" while the review step's question is open
+            return "rerank_held"  # the skip button while the review step's question is open
         if state.get("more_search"):
             return "search_more"  # the "one more search" button: exactly one more lookup
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
@@ -1116,7 +1152,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         count = len(state["results"])
         identification = objective_of(state).mode != SearchMode.THEMATIC_SEARCH
         if identification and count > MAX_RESULTS_SHOWN \
-                and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS:
+                and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS \
+                and _criteria(state).missing(dialogue.settled_fields(objective_of(state))):  # still worth asking
             return "ask_clarification"
         return "name_items"
 
@@ -1128,6 +1165,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         """A new list or a confirmed result in a chat with goals (history, buying): the goals agent next.
         Without goals there is nothing to decide: the reply is complete."""
         return "pursue_goals" if has_goals(state) else END
+
+    def route_after_overview(state: SearchState) -> str:
+        """A currency's examples: the goals agent only when one has our identification to write about (else it
+        would be a model call with nothing to do)."""
+        has_facts = any(r.get("identification") for r in state.get("results") or [])
+        return "pursue_goals" if has_goals(state) and has_facts else END
 
     def route_after_pictures(state: SearchState) -> str:
         return "present_overview" if state.get("overview") else "present_results"
@@ -1146,13 +1189,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                reply_off_topic, ask_clarification, acknowledge, explain_insufficient,
                ask_more_details, report_search_error, report_no_results, report_without_catalog, report_unconfirmed,
                not_mine, show_considered, verify_candidate,
-               present_overview, report_no_overview, answer_question, suggest_new_chat, finish)
+               report_no_overview, answer_question, suggest_new_chat, finish)
     steps = (set_item_kind, set_era, set_method, read_photos, set_period, analyze_input, defect_notice, merge_criteria,
              note_details,
              reject_results,
              identify_item, search_catalog, search_more, compare_results, review_search, search_follow_up, rerank_held,
              name_items, rank_results, find_pictures,
-             present_results, mark_mine, pursue_goals,
+             present_results, present_overview, mark_mine, pursue_goals,
              name_currency,
              browse_currency)
     for node in (*steps, *reply_nodes):
@@ -1203,6 +1246,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     graph.add_conditional_edges("browse_currency", route_after_browse,
                                 ["report_search_error", "name_items", "report_no_overview"])
     graph.add_conditional_edges("present_results", route_after_presenting, ["pursue_goals", END])
+    graph.add_conditional_edges("present_overview", route_after_overview, ["pursue_goals", END])
     graph.add_conditional_edges("mark_mine", route_after_presenting, ["pursue_goals", END])
     graph.add_edge("pursue_goals", END)
     for node in reply_nodes:

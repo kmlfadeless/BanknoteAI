@@ -1,10 +1,10 @@
 """The only way to the Numista API: every HTTP attempt is metered.
 
-Before an attempt is sent, in this order:
-1. the per-turn budget is charged for its endpoint family (search, metadata, details, figures):
-   `app/services/budget.py`; no open budget means no request (`NoActiveBudget`);
-2. an identical request already answered in this turn is reused (no attempt);
-3. an identical request running right now in another thread is joined (single flight, no second attempt);
+Before an attempt is sent, in this order (no open turn budget means no request at all: `NoActiveBudget`):
+1. an identical request already answered in this turn is reused (no attempt, nothing charged);
+2. an identical request running right now in another thread is joined (single flight, no second attempt);
+3. the per-turn budget is charged for its endpoint family (search, metadata, details, figures):
+   `app/services/budget.py`;
 4. a rate-limit pause (after a 429) refuses at once;
 5. the shared monthly / per-user allowance is reserved (`app/services/quota.py`).
 Then exactly one attempt: no retries, no redirects. Timeouts and errors were already counted (step 5).

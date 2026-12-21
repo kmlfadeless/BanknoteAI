@@ -10,7 +10,8 @@ Empire). An existing country lists its predecessors, an old one its successors; 
 when their years fit the customer's years.
 
 The data (284 entries) lives in app/knowledge/data/countries.json, validated by app/knowledge/validate.py.
-`find_places(text)` is the tool. Only when it finds nothing is the LLM's reading of the place used.
+`find_places(text)` resolves the place words the analyzer read (or, as a safeguard, the message itself) to our codes;
+a place it does not know is kept in the customer's words (`SearchCriteria.place_text`).
 """
 
 from __future__ import annotations

@@ -43,7 +43,12 @@
     }
    ],
    "kind": "banknote",
-   "title": "Demo Republic dollars"
+   "title": "Demo Republic dollars",
+   "total_items": 1
   }
- ]
+ ],
+ "page": 1,
+ "pages": 1,
+ "per_page": 20,
+ "total": 1
 }

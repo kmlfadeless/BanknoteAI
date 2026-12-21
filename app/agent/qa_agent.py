@@ -58,7 +58,8 @@ class QAAgent:
             context_schema=QAContext,
             name="qa_agent",
         )
-        # The run's config as the graph node has it (callbacks, thread), plus the tools' context.
+        # The graph node's configurable values (thread id), plus the tools' context. The node's callbacks, tags and
+        # metadata (tracing, usage, progress) are inherited from the run that calls this (LangChain's ensure_config).
         config = ensure_config()
         config = {"configurable": {**config.get("configurable", {}), **tool_context.config()["configurable"]}}
         result = agent.invoke(payload, context=context, config=config)

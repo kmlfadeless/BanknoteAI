@@ -89,7 +89,7 @@ class ScriptedBrain:
         self.seen += [str(m.content) for m in messages] + [items]
         return self.analyses.popleft()
 
-    def clarification_question(self, kind, criteria, reason):
+    def clarification_question(self, kind, criteria, reason, settled=()):
         self.clarifications += 1
         self.last_reason = reason
         self.seen.append(criteria.model_dump_json())

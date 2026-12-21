@@ -4,7 +4,6 @@ traces. None of these values is a real credential."""
 import io
 import json
 import logging
-from pathlib import Path
 
 import pytest
 

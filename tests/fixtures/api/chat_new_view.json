@@ -1,5 +1,11 @@
 {
  "found_count": 0,
+ "goals": {
+  "history": {},
+  "offers": {}
+ },
+ "held": false,
+ "held_label": null,
  "id": "chat-1",
  "kind": null,
  "messages": [
@@ -9,9 +15,11 @@
   }
  ],
  "mine": [],
+ "not_mine": [],
  "phase": "choose_kind",
  "photo_offered": false,
  "photos": false,
  "store_photos": false,
- "title": "New chat"
+ "title": "New chat",
+ "wants": {}
 }
