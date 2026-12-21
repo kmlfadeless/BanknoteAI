@@ -96,17 +96,21 @@ class RankJob:
     def _numbers(self, tool: str, numbers: list[int]) -> list[int]:
         unknown = [n for n in numbers if n not in self.items]
         if unknown:
-            raise ToolRefused(tool, f"not in the list: {unknown}; the list has {sorted(self.items)}")
+            raise ToolRefused(tool, f"not in the list: {unknown}; the list has {sorted(self.items)}", "not_in_list")
         return list(dict.fromkeys(numbers)) or sorted(self.items)
 
     def compare_with_photo(self, numbers: list[int]) -> dict:
         numbers = self._numbers("compare_with_photo", numbers)
         if self.photos is None or self.picture_score is None:
-            raise ToolRefused("compare_with_photo", "this search has no customer photo")
+            raise ToolRefused("compare_with_photo", "this search has no customer photo", "no_customer_photo")
+        if not picture_check.available():
+            raise ToolRefused("compare_with_photo", "the photo comparison is not available on this server",
+                              "photo_comparison_unavailable")
         if self._signatures is None:
             self._signatures = self.photos()
-        if not self._signatures:
-            raise ToolRefused("compare_with_photo", "the customer's photo is no longer available")
+        if not self._signatures:  # kept, but no usable keypoints (too plain, too small or not readable)
+            raise ToolRefused("compare_with_photo", "the customer's photos have too little detail to compare",
+                              "photo_unreadable")
         turn = budget.current()
         new, refused = [], set()
         for number in numbers:
@@ -150,7 +154,7 @@ class RankJob:
     def search_free_pictures(self, number: int, queries: list[str], prefixes: list[str] | None = None) -> dict:
         [number] = self._numbers("search_free_pictures", [number])
         if self.find_pictures is None:
-            raise ToolRefused("search_free_pictures", "picture search is off")
+            raise ToolRefused("search_free_pictures", "picture search is off", "picture_search_off")
         clean = lambda texts: [" ".join(t.split())[:80] for t in texts or [] if t and t.strip()][:MAX_QUERIES]  # noqa: E731
         asked, starts = clean(queries), clean(prefixes)
         turn = budget.current()
@@ -159,7 +163,8 @@ class RankJob:
             asked = asked[:room]
             starts = starts[:max(0, room - len(asked))]
             if not (asked or starts):
-                raise ToolRefused("search_free_pictures", "picture search budget of this message used up")
+                raise ToolRefused("search_free_pictures", "picture search budget of this message used up",
+                                  "picture_budget")
             turn.charge("picture_queries", len(asked) + len(starts))
         found = self.find_pictures(asked, starts)
         item = self.items[number]
@@ -181,7 +186,7 @@ class RankJob:
 
     def finish(self, ranking: list[dict]) -> dict:
         if self.order is not None:
-            raise ToolRefused("finish_ranking", "the ranking is already finished")
+            raise ToolRefused("finish_ranking", "the ranking is already finished", "already_finished")
         order, reasons = [], {}
         for entry in ranking:
             number = entry.get("number")
@@ -200,24 +205,23 @@ class RankJob:
 
     # --- Our own evidence ----------------------------------------------------------------------------------------
     def _photo_guarded(self, order: list[int]) -> list[int]:
-        """One item identified by its photo: a result of another design (few matched points) never stays before one
-        of the photo's design, unless that one breaks more of the customer's facts (country, face value, currency,
-        years). A result not compared is unknown and stays where the model put it; results of the photo's design keep
-        the model's order among themselves (one design is printed in several years). No comparison at all: the
-        earlier (local) order, since the photo supports no reorder."""
+        """One item identified by its photo: the model's order stands, within two guards from our own evidence.
+        Facts: a result that breaks more of the customer's facts (country, face value, currency, years) never stays
+        before one that breaks fewer (a stable sort: among equals the model's order is kept). Design: a result of
+        another design (few matched points) never stays before one of the photo's design that breaks no more facts;
+        a result not compared is unknown and keeps its place; results of the photo's design keep the model's order
+        among themselves (one design is printed in several years). Without a comparison only the facts guard
+        applies (live 21 Dec 2026: the model's order, built on the years the other side showed, was replaced by the
+        earlier local order because no photo comparison had run)."""
+        order = sorted(order, key=self._conflicts)
         if not self.photo_scores:
-            return [r.number for r in self.refs]
+            return order
 
         def design(number: int) -> str | None:
             verdict = _verdict(self.photo_scores.get(number, {}))
             return {picture_check.SAME: "same", picture_check.DIFFERENT: "other"}.get(verdict)
 
-        def conflicts(number: int) -> int:  # our own labels (no request): the tool's, or computed the same way
-            fit = self.parameters.get(number) or self._fit(self.items[number], self._claim(number))
-            return sum((fit["country"] == "conflict", fit["face_value"] == "conflict",
-                        fit["currency"] == "different", fit["years"] == "outside"))
-
-        order = list(order)
+        conflicts = self._conflicts
         # Only results with a design verdict move, and only within their own places: the others keep theirs.
         slots = [i for i, n in enumerate(order) if design(n) is not None]
         judged = [order[i] for i in slots]
@@ -230,6 +234,13 @@ class RankJob:
         for slot, number in zip(slots, judged):
             order[slot] = number
         return order
+
+    def _conflicts(self, number: int) -> int:
+        """How many of the customer's facts a result breaks: our own labels (no request), the tool's or computed the
+        same way."""
+        fit = self.parameters.get(number) or self._fit(self.items[number], self._claim(number))
+        return sum((fit["country"] == "conflict", fit["face_value"] == "conflict", fit["currency"] == "different",
+                    fit["years"] == "outside"))
 
     def _claim(self, number: int) -> Identification | None:
         ref = next((r for r in self.refs if r.number == number), None)
@@ -376,19 +387,20 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
             for call in reply.tool_calls:
                 try:
                     if call["name"] not in rank_run.tools_offered:  # only the tools of this step
-                        raise ToolRefused(call["name"], "not a tool of the ranking step")
+                        raise ToolRefused(call["name"], "not a tool of the ranking step", "not_offered")
                     if job.order is not None:
-                        raise ToolRefused(call["name"], "the ranking is finished")
+                        raise ToolRefused(call["name"], "the ranking is finished", "already_finished")
+                    code = None
                     observation, status = registry.call(call["name"], call.get("args") or {}, context), "ok"
                 except ToolRefused as error:
-                    observation, status = {"refused": error.reason}, "refused"
+                    observation, status, code = {"refused": error.reason}, "refused", error.code
                 except Exception as error:
                     log.warning("ranking tool %s failed: %s", known_tool(call["name"], registry.names()),
                                 type(error).__name__)
-                    observation, status = {"error": type(error).__name__}, "error"
+                    observation, status, code = {"error": type(error).__name__}, "error", None
                 rank_run.steps.append({"tool": known_tool(call["name"], registry.names()),
                                        "numbers": listed_numbers(call.get("args")),
-                                       "outcome": status})
+                                       "outcome": status, **({"reason": code} if code else {})})
                 messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
                                             tool_call_id=call["id"], name=call["name"],
                                             status="success" if status == "ok" else "error"))

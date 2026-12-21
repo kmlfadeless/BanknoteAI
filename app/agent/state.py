@@ -47,6 +47,7 @@ class SearchState(TypedDict, total=False):
     follow_up_done: bool | None  # this message's search was reviewed (or followed up): never twice per message
     held_hits: list[dict] | None  # results kept while the review step's question is open (ranked with the answer)
     held_identifications: list[dict] | None  # our hypotheses those results were linked to (restored with them)
+    clarification: dict | None  # what the answer to that question added or replaced (field names: developer log)
     review_asked: list[str]  # the review step's questions so far (never asked twice)
     show_held: bool | None  # "Show the results now" while a question is open (input of that run only)
     review_next: str | None  # what the review step chose to do next in this run: search | ask (cleared when done)

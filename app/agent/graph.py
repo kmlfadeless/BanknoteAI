@@ -28,7 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Checkpointer
 
-from app.agent import countries, goal_agent, overview, prompts, render, replies, vision
+from app.agent import countries, evidence, goal_agent, overview, prompts, render, replies, vision
 from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
 from app.agent.llm import Brain, describe_criteria
@@ -516,7 +516,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         # A new message's search: reviewed once at most (the review step), nothing held from an earlier question.
         return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
                                       tools_on(runtime), more=False, objective=objective_of(state)) | {
-            "follow_up_done": False, "held_hits": None, "review": None, "review_next": None}
+            "follow_up_done": False, "held_hits": None, "held_identifications": None, "review": None, "review_next": None}
 
     def search_more(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """The customer asked for one more search: the next plan not tried yet (one request)."""
@@ -534,11 +534,25 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         return search_flow.follow_up_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
                                             tools_on(runtime), objective_of(state))
 
+    def _typed_answer(state: SearchState) -> bool:
+        """This turn is the customer's typed answer stating details (not "Show the results now", not photos)."""
+        analysis = _analysis(state)
+        return (not state.get("show_held") and not state.get("photo_hypotheses")
+                and analysis.intent in ("describe", "refine", "correct")
+                and analysis.criteria_update is not None and analysis.criteria_update.states_something())
+
     def rerank_held(state: SearchState) -> dict:
         """The results kept while the review step's question was open: ranked again with the answer (or shown on
-        "Show the results now"), without a new request."""
-        held = state.get("held_identifications")
-        return {"catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
+        "Show the results now"), without a new request. The answer, a photo of the other side or the customer's
+        typed words, adds what it shows to the hypotheses the results were found with (app/agent/evidence.py: one
+        merge for both; another item is searched anew by the router instead)."""
+        held, record = state.get("held_identifications"), None
+        if held and state.get("photo_hypotheses"):
+            held, record = evidence.merge_photos(held, state["photo_hypotheses"])
+        elif held and _typed_answer(state):
+            held, record = evidence.merge_text(held, _analysis(state).criteria_update, _criteria(state),
+                                               state["item_kind"])
+        return {**({"clarification": record} if record else {}),"catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
                 **({"identifications": held} if held is not None else {}), "held_identifications": None,
                 "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
                 "review_next": None}
@@ -1040,6 +1054,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def route_on_decision(state: SearchState) -> str:
         decision = decision_of(state)
         if state.get("held_hits"):  # the answer to the review step's question: rank the kept results again
+            if _typed_answer(state) and not evidence.continues(state.get("held_identifications"), evidence.text_claims(
+                    state.get("held_identifications") or [], _analysis(state).criteria_update, _criteria(state),
+                    state["item_kind"]), by_years=True):
+                return "identify_item"  # another item, or other years than the kept results were looked up for
             return "rerank_held"
         if decision.action == "ask_period" and _criteria(state).era == "old":
             return "ask_years"
@@ -1050,8 +1068,11 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
     def route_after_photos(state: SearchState) -> str:
         """Photos read: our hypotheses from them are searched at once (the photos are the full description); none
         (no country could be read): the clarification policy, as after a description. Unusable photos: done."""
-        if state.get("held_hits") and state.get("phase") != "await_photos":
+        if state.get("held_hits") and state.get("phase") != "await_photos" and evidence.continues(
+                state.get("held_identifications"), state.get("photo_hypotheses")):
             return "rerank_held"  # a photo of the other side, asked by the review step: rank the kept results
+        # A photo of another item (another country or face value): searched as a new item, never merged into the
+        # kept results (the search drops them).
         if state.get("photo_hypotheses"):
             return "identify_item"
         return END if state.get("phase") == "await_photos" else route_on_decision(state)

@@ -109,9 +109,9 @@ def test_the_order_keeps_every_result_and_only_supported_reasons():
 
 
 def test_one_item_by_photo_the_photos_design_is_not_put_after_another_design():
-    # Results 1 and 2: the same facts (10 hryven, 2004-2015). 1 has the photo's design (180 points), 2 another (2).
+    # Results 1, 2 and 3: the same facts (10 hryven, 2004-2015). 1 has the photo's design (180 points), 2 another (2).
     same_facts = {1: note(1, "10 Hryven", "2004-2015"), 2: note(2, "10 Hryven", "2004-2015"),
-                  3: note(3, "10 Hryven", "1918")}
+                  3: note(3, "10 Hryven", "2004-2015")}
 
     def ranked_by(model_order, compare=True):
         ranked = job(photos=lambda: ["s"], photo_identification=True,
@@ -127,7 +127,11 @@ def test_one_item_by_photo_the_photos_design_is_not_put_after_another_design():
     assert ranked.order == [1, 2, 3] and ranked.reasons == {1: ["closest_to_photo"], 2: [], 3: []}
     assert ranked_by([3, 2, 1]).order == [3, 1, 2]  # 3 was not compared: it stays where the model put it
     assert ranked_by([2, 3, 1]).order == [1, 3, 2]  # also between them: only 1 and 2 swap their places
-    assert ranked_by([2, 3, 1], compare=False).order == [1, 2, 3]  # no comparison: the local order, not the model's
+    # No comparison: the model's order stands (live 21 Dec 2026 it was replaced by the local one), within the facts:
+    assert ranked_by([2, 3, 1], compare=False).order == [2, 3, 1]
+    same_facts[3] = note(3, "10 Hryven", "1918")  # years outside the customer's: never before results that fit
+    assert ranked_by([3, 2, 1], compare=False).order == [2, 1, 3]
+    same_facts[3] = note(3, "10 Hryven", "2004-2015")
     # The photo's design printed in other years (1918; the customer's are 2004-2015): the facts keep it after.
     guarded = job(photos=lambda: ["s"], photo_identification=True,
                   picture_score=design_score(lambda links: {"1a": 2, "2a": 3, "3a": 170}[links[0].rsplit("/", 1)[1][:2]]))
@@ -266,5 +270,5 @@ def test_a_tool_of_another_step_is_refused_in_the_ranking_step():
     model = ScriptedToolModel(lambda messages: call("search_catalog", option=0) if len(messages) == 2
                               else call("finish_ranking", ranking=[{"number": 3, "reasons": []}]))
     run = ranking_agent.run(model, registry, context, ranked)
-    assert run.steps[0] == {"tool": "search_catalog", "numbers": [], "outcome": "refused"}
+    assert run.steps[0] == {"tool": "search_catalog", "numbers": [], "outcome": "refused", "reason": "not_offered"}
     assert run.outcome == "ranked" and ranked.order == [3, 1, 2]

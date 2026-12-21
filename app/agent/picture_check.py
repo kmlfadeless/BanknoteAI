@@ -109,6 +109,26 @@ COMMONS_SAME_DESIGN = 25
 SAME, DIFFERENT, INCONCLUSIVE, NOT_COMPARED = "same_design", "different_design", "inconclusive", "not_compared"
 
 
+
+_AVAILABLE: bool | None = None
+
+
+def available() -> bool:
+    """Whether the feature matching can run here (OpenCV and numpy installed). An image built before they were
+    required (an old local image with the code mounted, live 21 Dec 2026) has neither: the comparison is then
+    unavailable, which is never the same as "the customer's photo is gone"."""
+    global _AVAILABLE
+    if _AVAILABLE is None:
+        try:
+            import cv2  # noqa: F401
+            import numpy  # noqa: F401
+            _AVAILABLE = True
+        except ImportError:
+            _AVAILABLE = False
+            log.warning("photo comparison unavailable: OpenCV or numpy is not installed (rebuild the image)")
+    return _AVAILABLE
+
+
 @dataclass(frozen=True)
 class Design:
     keypoints: tuple

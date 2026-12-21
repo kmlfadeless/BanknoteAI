@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import devlog, goal_agent, render, vision
+from app.agent import devlog, evidence, goal_agent, render, vision
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
@@ -296,7 +296,12 @@ class ChatService:
             with ThreadPoolExecutor(max_workers=len(prepared)) as pool:  # each call in a copy of this run's context
                 contexts = [contextvars.copy_context() for _ in prepared]  # copied here, not in the workers
                 readings = list(pool.map(lambda pair: pair[0].run(one, pair[1]), zip(contexts, prepared)))
-            self.recent_photos.keep(chat_id, prepared)  # a copy, for the picture check of this search's results
+            # A copy, for the photo comparison of this search's results: added to the photos kept when these show the
+            # other side of the item whose results are held (the review step asked for it), else instead of them.
+            seen = [i.model_dump() for i in (vision.identification(g) for g in vision.groups(readings, kind)) if i]
+            other_side = bool(state.get("held_hits")) and bool(seen) and evidence.continues(
+                state.get("held_identifications"), seen)
+            self.recent_photos.keep(chat_id, prepared, add=other_side)
             prepared.clear()
             for photo in saved:
                 self.photos.save(photo)

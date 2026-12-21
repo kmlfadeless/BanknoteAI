@@ -26,12 +26,13 @@ class Selection:
     presented: list[Ranked] = field(default_factory=list)
     considered: list[Ranked] = field(default_factory=list)  # may be shown on "show the others"
     ruled_out: int = 0  # excluded by the customer (a theme or country they ruled out): never shown
+    contradicted: int = 0  # moved to considered: they contradict the customer's facts beside a clear match
     shared: dict[int, int] = field(default_factory=dict)  # hypothesis index -> how many presented records share it
     code: str = ""
 
     def to_dict(self) -> dict:
         return {"code": self.code, "presented": len(self.presented), "considered": len(self.considered),
-                "ruled_out": self.ruled_out,
+                "ruled_out": self.ruled_out, **({"contradicted": self.contradicted} if self.contradicted else {}),
                 "shared_hypotheses": {str(k): v for k, v in self.shared.items() if v > 1}}
 
 
@@ -64,6 +65,8 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
         (selection.presented if show else selection.considered).append(r)
         if show:
             links[r.item_id] = linked
+    if mode == SearchMode.IDENTIFICATION and not keep_all:
+        _beside_a_clear_match(selection, links)
     if mode == SearchMode.THEMATIC_SEARCH:
         # Evidence decided what may be shown; among those, the hypothesis model's order (relevance, notability,
         # variety) decides which examples come first, before the cap. Items no hypothesis named come after them.
@@ -83,6 +86,28 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
     else:
         selection.code = "presented"
     return selection
+
+
+
+def clear_match(r: Ranked) -> bool:
+    """Every fact the customer gave fits, and our evidence verifies it (`ranking.rank`: strong and verified)."""
+    return r.conflicts == 0 and r.confidence == "strong" and r.verification == "verified"
+
+
+def _beside_a_clear_match(selection: Selection, links: dict[str, int | None]) -> None:
+    """One item identified: a record that contradicts one of the customer's facts is not presented next to a clear
+    match for the same hypothesis (live 21 Dec 2026: the 2013 issue the back showed, listed with four issues of
+    other years and all saved in Found). They stay considered ("Show the others"). Per hypothesis, so two items
+    on two photos are judged apart; without a clear match nothing moves: near misses and several equally good
+    records are honest alternatives."""
+    clear = {links.get(r.item_id) for r in selection.presented if clear_match(r)}
+    if not clear:
+        return
+    moved = [r for r in selection.presented if r.conflicts > 0 and links.get(r.item_id) in clear]
+    if moved:
+        selection.presented = [r for r in selection.presented if r not in moved]
+        selection.considered = moved + selection.considered
+        selection.contradicted = len(moved)
 
 
 def theme_line(statuses: list[str], themes: list[str]) -> str:
