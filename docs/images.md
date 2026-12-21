@@ -37,8 +37,9 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 
 ## Privacy
 
-The reduced photos also stay in the server's memory for at most an hour (`vision.RecentPhotos`, forgotten when the
-chat is deleted) for the picture check of step 5: never on disk.
+The reduced photos also stay in the server's memory for at most an hour (`vision.RecentPhotos`, purged by the janitor
+every 5 minutes, also when the chat is not used again, and forgotten when the chat is deleted) for the picture check
+of step 5: never on disk.
 The bytes live only in memory during the request. They go to the LLM provider (OpenRouter) only: never to the
 catalog or the picture sources, never to the database, the checkpoints, the logs, the developer log or LangSmith
 (the vision call runs with tracing off). The page says: "Your photos are analyzed by our AI provider and are not

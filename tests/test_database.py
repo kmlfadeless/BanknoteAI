@@ -15,6 +15,7 @@ from app.agent.service import ChatService
 from app.tools.graph import make_graph_tools
 from tests.conftest import FakeQAAgent, ScriptedBrain
 from app.db import PostgresResultsStore
+from app.services.quota import counter_key
 from tests.test_graph import CATALOG_ONLY, DETAILED, LIST
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -273,10 +274,68 @@ def test_the_daily_ai_model_limit_is_shared_through_the_database(pool):
     with pytest.raises(QuotaRefused, match="today's limit of AI answers"):
         first.check("pg-ann")
     first.check("pg-bob")
-    with pool.connection() as conn:  # only the counts: provider, customer, day, number
-        row = conn.execute("SELECT used FROM api_quota_user WHERE provider = 'openrouter' AND user_id = 'pg-ann'") \
-            .fetchone()
-    assert row["used"] == 5
+    with pool.connection() as conn:  # only the counts: provider, customer's pseudonym, day, number
+        row = conn.execute("SELECT used FROM api_quota_user WHERE provider = 'openrouter' AND user_id = %s",
+                           (counter_key("", "pg-ann"),)).fetchone()
+        raw = conn.execute("SELECT count(*) AS n FROM api_quota_user WHERE user_id = 'pg-ann'").fetchone()
+    assert row["used"] == 5 and raw["n"] == 0
+
+
+def test_daily_counters_keep_a_pseudonym_for_today_only_and_survive_account_removal(pool):
+    """The janitor's purge deletes earlier days; today's counters written by an older version under the raw account
+    id are moved to the pseudonym (added up, so no limit resets); removing the account does not reset them."""
+    from datetime import UTC, datetime
+
+    from app.services.quota import PostgresModelAllowance, PostgresQuota, QuotaPolicy, QuotaRefused, counter_key
+
+    day = [datetime(2026, 12, 20, 23, tzinfo=UTC)]
+    now = lambda: day[0]  # noqa: E731
+    quota = PostgresQuota(pool, QuotaPolicy(monthly_limit=1000, safety_reserve=0, user_daily_limit=3), now=now,
+                          secret="k")
+    allowance = PostgresModelAllowance(pool, 4, now=now, secret="k")
+    quota.reserve("1234567890", "search")
+    allowance.add("1234567890", 1)
+    with pool.connection() as conn:  # an older version's rows: raw Google account ids, today and yesterday
+        conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES "
+                     "('numista', '1234567890', '2026-12-20', 1), ('openrouter', '1234567890', '2026-12-20', 2), "
+                     "('numista', '555', '2026-12-19', 7)")
+    quota.purge()
+    allowance.purge()
+    with pool.connection() as conn:
+        rows = conn.execute("SELECT provider, user_id, day, used FROM api_quota_user ORDER BY provider").fetchall()
+    key = counter_key("k", "1234567890")
+    assert [(r["provider"], r["user_id"], r["day"], r["used"]) for r in rows] == [
+        ("numista", key, "2026-12-20", 2), ("openrouter", key, "2026-12-20", 3)]
+    quota.reserve("1234567890", "search")  # 3 of 3
+    with pytest.raises(QuotaRefused):  # "Remove my account" and a new sign-in: still the same pseudonym
+        quota.reserve("1234567890", "search")
+    allowance.add("1234567890", 1)
+    with pytest.raises(QuotaRefused):
+        allowance.check("1234567890")
+    day[0] = datetime(2026, 12, 21, 0, 5, tzinfo=UTC)  # the next UTC day: purged, limits start again
+    quota.purge()
+    allowance.purge()
+    with pool.connection() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM api_quota_user").fetchone()["n"] == 0
+    quota.reserve("1234567890", "search")
+    allowance.check("1234567890")
+
+
+def test_expired_app_tokens_and_their_name_and_email_are_purged(pool):
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.app_tokens import PostgresAppTokens
+
+    day = [datetime(2026, 12, 1, tzinfo=UTC)]
+    tokens = PostgresAppTokens(pool, now=lambda: day[0])
+    old = tokens.issue({"id": "tok-old", "email": "old@example.org", "name": "Old"})
+    day[0] += timedelta(days=60)
+    fresh = tokens.issue({"id": "tok-new", "email": "new@example.org", "name": "New"})
+    day[0] += timedelta(days=31)  # the first is 91 days unused, the second 31
+    tokens.purge_expired()
+    with pool.connection() as conn:
+        left = [r["user_id"] for r in conn.execute("SELECT user_id FROM app_tokens").fetchall()]
+    assert left == ["tok-new"] and tokens.user_for(old) is None and tokens.user_for(fresh)["id"] == "tok-new"
 
 
 def test_app_tokens_on_postgres_keep_only_a_hash_and_go_with_the_account(pool):

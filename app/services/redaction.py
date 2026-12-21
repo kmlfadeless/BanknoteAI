@@ -45,6 +45,10 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
                 r"authorization|private[_-]?key|access[_-]?key))(\"?\s*[:=]\s*)(\"[^\"\n]*\"|'[^'\n]*'|"
                 r"[^\s\"',;&]{4,})"), r"\1\2" + MASK),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), EMAIL_MASK),
+    # Validation errors (pydantic, e.g. a model's structured answer that did not fit) quote the rejected input,
+    # which can be the customer's words or the model's reply: the error's type and field stay, the input does not.
+    (re.compile(r"(input_value=)(?:'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|\{[^\n]*?\}(?=, input_type)|"
+                r"\[[^\n]*?\](?=, input_type)|[^,\]\n]+)"), r"\1" + MASK),
 ]
 
 # Dictionary keys whose values are never exported, whatever they look like. Names are normalised first
@@ -154,10 +158,6 @@ def install_logging(logger_names: tuple[str, ...] = ("", "gunicorn.error", "guni
     for name in logger_names:
         for handler in logging.getLogger(name).handlers:
             _wrap(handler)
-
-
-# Gunicorn access log without the query string (OAuth callbacks carry code and state) and without the referrer.
-GUNICORN_ACCESS_FORMAT = '%(h)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s %(M)sms'
 
 
 # --- LangSmith ------------------------------------------------------------------------------------------------------

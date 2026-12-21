@@ -22,6 +22,24 @@ Every request goes through `MeteredTransport` (`app/integrations/numista_transpo
 - `NUMISTA_USER_DAILY_LIMIT` (40);
 - usage per request family.
 
+**Per-customer daily counters** (catalog lookups, AI model calls; table `api_quota_user`) are stored under a keyed
+pseudonym of the account (`quota.counter_key`: HMAC-SHA256 with `FLASK_SECRET_KEY`, prefix `p:`), never the Google
+account id, and for the current UTC day only: the janitor deletes earlier days. Removing an account does not delete
+them, so a new sign-in with the same Google account gets today's counts back; they are gone after the UTC day. A new
+`FLASK_SECRET_KEY` starts today's counts again (it also signs everyone out). Counters written by older versions under
+the raw account id are moved to the pseudonym at start (added up).
+
+**Running answers:** at most two actions (`service.MAX_RUNNING_PER_USER`) per customer at a time, over all chats and
+devices; a third is refused with a message. The daily AI allowance is checked before an action and counted after it,
+so this cap bounds what parallel requests can exceed it by (two turns' budgets).
+
+**Janitor** (`ShortTermMemory.start_janitor`, every 5 minutes, also once at start): expired Numista data and the
+photos kept for the picture check (one hour), expired app sign-ins (`app_tokens`, with their name and email),
+earlier days' daily counters.
+
+**nginx** (infrastructure repository): a general request limit per IP, and 10 POSTs a minute per IP on the Android
+sign-in calls.
+
 A request is reserved **before** it is sent. When the quota cannot be checked, nothing is sent (fail closed).
 
 **Failures:**
@@ -91,11 +109,21 @@ calls run with tracing off (catalog names, photos) and appear only as metadata-o
   "customer". The export also has the chat's usage totals and sanitized failure records (route and exception type
   only; `app/services/failures.py`, in memory). Transient catalog-derived values (`score`, `side_mismatch`) are left
   out, because a stored 0.0 was misleading.
-- **gunicorn**: the access log has no query string and no referrer (OAuth callbacks carry `code` and `state`).
-  Every handler of the root, gunicorn and Flask loggers formats through `RedactingFormatter`.
+- **gunicorn**: no access log (nginx logs every request, without query strings or referrers, 8 days at most; a
+  second copy with IP addresses and chat paths is not needed). Every handler of the root, gunicorn and Flask loggers
+  formats through `RedactingFormatter`. A failed chat request is logged with its route pattern
+  (`/api/chat/<chat_id>/messages`), not its path. Validation errors (pydantic) lose the rejected input
+  (`input_value=[REDACTED]`): it can be the customer's words or a model's reply.
+- **Cross-site requests**: state-changing requests signed in by the session cookie must come from the site's own
+  pages (`auth._same_origin`: `Origin`, `Sec-Fetch-Site`); `SameSite=Lax` alone lets other `*.lozhkin.dev` sites
+  through. The Android app (Bearer token) is not affected.
 - **LangSmith**: the shared client is created at app start with redacting `hide_inputs`, `hide_outputs` and
   `hide_metadata` hooks.
-- **nginx**: needs a change in the infrastructure repository, see [nginx-logging.md](nginx-logging.md).
+- **nginx**: configured in the infrastructure repository, see [nginx-logging.md](nginx-logging.md).
+- **LangSmith retention**: traces are not deleted with a chat or an account (no per-trace deletion here). Keep the
+  tracing destination on LangSmith's base (shortest) retention and add no feedback or annotations to customer traces
+  (those move a trace to extended retention). The thread id is the chat's random id; nothing in a trace names the
+  account.
 - **Tests**: `tests/test_redaction.py` checks all of this with synthetic sentinel secrets (never real credentials).
 
 ## Tests
