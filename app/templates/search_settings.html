@@ -38,12 +38,13 @@
     </select>
 </section>
 <section class="settings-card">
-    <h2><label for="offers-country">Country for shop offers</label></h2>
-    <p><small>When you tick <strong>I want to buy one</strong> at the start of a chat, I look for shops in this
-    country (only the item's name and the country are searched; nothing about you).</small></p>
-    <select id="offers-country" data-offers-country>
-        {% for country in offers_countries %}
-        <option value="{{ country.code }}" {% if country.code == offers_country %}selected{% endif %}>{{ country.name }}</option>
+    <h2><label for="country">Your country</label></h2>
+    <p><small>Shop offers ("Where to buy") are searched in this country, for you on the website and in the app. Only
+    the item's value, currency, issuer, years and this country are searched; nothing about you. Your device's location is never
+    used.</small></p>
+    <select id="country" data-country>
+        {% for option in countries %}
+        <option value="{{ option.code }}" {% if option.code == country %}selected{% endif %}>{{ option.name }}</option>
         {% endfor %}
     </select>
 </section>
@@ -71,6 +72,6 @@
 <p><a href="{{ url_for('chat.help_page') }}">How the search works</a></p>
 <script src="{{ url_for('static', filename='settings.js') }}" data-model-url="{{ url_for('chat.save_model_choice') }}"
         data-photos-url="{{ url_for('chat.save_photo_setting') }}" data-timezone-url="{{ url_for('chat.save_timezone') }}"
-        data-offers-country-url="{{ url_for('chat.save_offers_country') }}"
+        data-country-url="{{ url_for('chat.save_country') }}"
         data-clear-url="{{ url_for('chat.clear_account') }}" data-remove-url="{{ url_for('chat.remove_account') }}"></script>
 {% endblock %}

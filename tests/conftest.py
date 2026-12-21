@@ -76,6 +76,7 @@ class ScriptedBrain:
         self.identifications: list[Identification] = []
         self.clarifications = 0
         self.seen: list[str] = []
+        self.history_calls: list[tuple] = []  # (kind, items, detail): what the history writer was given
 
     def queue(self, **kwargs):
         if isinstance(kwargs.get("criteria_update"), dict):
@@ -93,6 +94,10 @@ class ScriptedBrain:
         self.last_reason = reason
         self.seen.append(criteria.model_dump_json())
         return f"clarification {self.clarifications}: missing {', '.join(criteria.missing())}"
+
+    def history(self, kind, items, detail):
+        self.history_calls.append((kind, items, detail))
+        return {i["number"]: f"{'Story' if detail else 'Intro'} of {i['name']}." for i in items}
 
     def overview(self, kind, criteria):
         self.overview_calls += 1

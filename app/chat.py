@@ -1,3 +1,4 @@
+import re
 from functools import wraps
 
 from datetime import UTC, datetime
@@ -5,7 +6,7 @@ from datetime import UTC, datetime
 from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, session,
                    url_for)
 
-from app.agent import devlog
+from app.agent import devlog, replies
 from app.auth import current_user
 from app.services import failures, offers, timezones
 from app.agent.service import ChatStateError
@@ -241,14 +242,28 @@ def item_details(chat_id):
 @bp.route("/api/chat/<chat_id>/offers", methods=["POST"])
 @login_required
 def item_offers(chat_id):
-    """"Where to buy" a listed item ({"number": 1, "revision": 3}): shop pages in the customer's country."""
+    """"Where to buy" under a listed result ({"number": 1, "revision": 3}): a run of the goals agent, which chooses
+    the shop search; the reply is a chat turn (messages, and the offers in "goals")."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(current_user()["id"], chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.offers(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+    return _run(lambda: service.where_to_buy(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+
+
+@bp.route("/api/chat/<chat_id>/history", methods=["POST"])
+@login_required
+def item_history(chat_id):
+    """"History" under a listed result ({"number": 1, "revision": 3}): a run of the goals agent (a chat turn)."""
+    service = _service()
+    if service is None:
+        return jsonify(error="The assistant is not configured."), 503
+    if not service.owns(current_user()["id"], chat_id):
+        abort(404)
+    body = (request.get_json(silent=True) or {}) if request.is_json else {}
+    return _run(lambda: service.item_history(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/pictures", methods=["POST"])
@@ -310,9 +325,25 @@ def _json_field(name: str) -> str:
     return str((request.get_json(silent=True) or {}).get(name, "")) if request.is_json else ""
 
 
+# Android apps before 0.3.0 decide "Save to Found" (a thematic list) from the button's label: any label other than
+# "This is mine" meant saving. They keep that label, so the confirmation still works there; newer apps and the
+# website read `saving` and show "Confirm match".
+_LEGACY_APP = re.compile(r"^BanknoteAI-Android/0\.[0-2]\.")
+
+
+def _for_client(reply: dict) -> dict:
+    if not isinstance(reply, dict) or not _LEGACY_APP.match(request.headers.get("User-Agent", "")):
+        return reply
+    for message in reply.get("messages") or []:
+        picker = message.get("picker") if isinstance(message, dict) else None
+        if picker and not picker.get("saving") and picker.get("mine_label") == replies.MINE_LABEL:
+            picker["mine_label"] = "This is mine"
+    return reply
+
+
 def _run(action):
     try:
-        return jsonify(action())
+        return jsonify(_for_client(action()))
     except ChatStateError as error:
         return jsonify(error=str(error)), 409
     except Exception as error:  # the page always gets JSON it can show; the details go to the (redacted) server log
@@ -343,7 +374,7 @@ def search_settings():
     return render_template("search_settings.html", models=service.model_view(user_id),
                            store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id),
                            timezone=service.timezone_of(user_id), timezones=timezones.names(),
-                           offers_country=service.offers_country_of(user_id), offers_countries=offers.choices())
+                           country=service.country_of(user_id), countries=offers.choices())
 
 
 def _confirmed(word: str) -> bool:
@@ -411,16 +442,16 @@ def save_timezone():
         return jsonify(error=str(error)), 400
 
 
-@bp.route("/api/settings/offers-country", methods=["POST"])
+@bp.route("/api/settings/country", methods=["POST"])
 @login_required
-def save_offers_country():
-    """{"offers_country": "DE"}: the country whose shops "Where to buy" searches (Germany by default)."""
+def save_country():
+    """{"country": "CZ"}: the customer's profile country (shop offers are searched there; Germany by default)."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    code = (request.get_json(silent=True) or {}).get("offers_country") if request.is_json else None
+    code = (request.get_json(silent=True) or {}).get("country") if request.is_json else None
     try:
-        return jsonify(service.set_offers_country(current_user()["id"], code))
+        return jsonify(service.set_country(current_user()["id"], code))
     except ChatStateError as error:
         return jsonify(error=str(error)), 400
 
@@ -524,9 +555,9 @@ def api_chat(chat_id):
     if not service.owns(user_id, chat_id):
         abort(404)
     title = next((c["title"] for c in service.chats(user_id) if c["id"] == chat_id), None)
-    return jsonify(service.view(chat_id) | {"id": chat_id, "title": title,
-                                            "photos": service.photos_available(user_id),
-                                            "store_photos": service.stores_photos(user_id)})
+    return jsonify(_for_client(service.view(chat_id) | {"id": chat_id, "title": title,
+                                                        "photos": service.photos_available(user_id),
+                                                        "store_photos": service.stores_photos(user_id)}))
 
 
 @bp.route("/api/found")
@@ -563,8 +594,8 @@ def api_settings():
     user_id = current_user()["id"]
     return jsonify(models=service.model_view(user_id), store_photos=service.stores_photos(user_id),
                    photos=service.photos_available(user_id), has_photos=service.has_photos(user_id),
-                   timezone=service.timezone_of(user_id), offers_country=service.offers_country_of(user_id),
-                   offers_countries=offers.choices())
+                   timezone=service.timezone_of(user_id), country=service.country_of(user_id),
+                   countries=offers.choices())
 
 
 @bp.route("/help")

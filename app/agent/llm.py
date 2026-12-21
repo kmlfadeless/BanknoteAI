@@ -15,7 +15,7 @@ from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.utils.function_calling import convert_to_openai_function
 from openai import LengthFinishReasonError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.agent import countries, prompts
 from app.agent.schemas import (CurrencyOverview, FirstDescription, Identification, Identifications, InputAnalysis,
@@ -34,6 +34,8 @@ class Brain(Protocol):
         """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked)."""
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str: ...
+
+    def history(self, kind: str, items: list[dict], detail: bool) -> dict[int, str]: ...
 
     def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
                  description: str = "") -> list[Identification]:
@@ -111,6 +113,15 @@ def is_first_description(phase: str, items: str, objective: dict) -> bool:
             and not objective.get("themes") and not details)
 
 
+class HistoryNote(BaseModel):
+    number: int
+    text: str = Field(max_length=2000)
+
+
+class HistoryNotes(BaseModel):
+    notes: list[HistoryNote] = Field(default_factory=list, max_length=8)
+
+
 class LlmBrain:
     """`model`: one chat model, or a ModelPool (app/services/models.py) that gives each role the model chosen for
     this run (the customer's allowed choice, else the role default)."""
@@ -163,6 +174,16 @@ class LlmBrain:
                    else m.model_copy(update={"content": str(m.content)[:HISTORY_CHARS] + " ..."})
                    for m in messages[-HISTORY_FOR_ANALYSIS:]]
         return self._analyzer.invoke([system, *history])
+
+    def history(self, kind: str, items: list[dict], detail: bool) -> dict[int, str]:
+        """Short introductions (several items, one request) or a fuller story (one item), from OUR OWN
+        identification facts only (app/agent/goal_agent.py). Errors reach the caller (the tool reports them)."""
+        system = prompts.HISTORY_SYSTEM.format(length=prompts.HISTORY_DETAIL if detail else prompts.HISTORY_INTRO)
+        answer = self._for("history", HistoryNotes).invoke(
+            [SystemMessage(system), HumanMessage(json.dumps({"kind": kind, "items": items}, ensure_ascii=False))])
+        wanted = {item["number"] for item in items}
+        return {n.number: n.text.strip() for n in (answer.notes if answer else [])
+                if n.number in wanted and n.text.strip()}
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str) -> str:
         system = SystemMessage(prompts.CLARIFY_SYSTEM.format(

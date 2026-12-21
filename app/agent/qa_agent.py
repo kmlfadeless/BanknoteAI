@@ -18,7 +18,7 @@ from langchain_core.runnables import ensure_config
 
 from app.agent.middleware import BanknoteQAMiddleware, QAContext
 from app.knowledge.retriever import search_knowledge
-from app.tools.builtin import QA_TOOLS
+from app.tools.builtin import GOAL_TOOLS, QA_TOOLS
 from app.tools.registry import ToolContext, ToolRegistry
 
 
@@ -30,12 +30,21 @@ class QAAgent:
 
     def tool_context(self, context: QAContext) -> ToolContext:
         enabled = context.enabled_tools if context.enabled_tools is not None else self._registry.enabled({}, {})
+        services = {"facts": context.facts, "knowledge": self._knowledge}
+        if context.goals is not None:
+            services["goals"] = context.goals
         return ToolContext(user_id=context.user_id, chat_id=context.chat_id, phase=context.phase, enabled=enabled,
-                           services={"facts": context.facts, "knowledge": self._knowledge})
+                           services=services)
 
     def invoke(self, payload: dict, context: QAContext):
         tool_context = self.tool_context(context)
         tools = self._registry.offered(tool_context, QA_TOOLS)
+        # History and shop tools only with a list (their job); a shop provider only when it is configured.
+        search = getattr(context.goals, "offer_search", None)
+        configured = search.configured() if search is not None else {}
+        providers = {"search_tavily_offers": "tavily", "search_openrouter_offers": "openrouter"}
+        tools = [t for t in tools if (t.name not in GOAL_TOOLS or context.goals is not None)
+                 and (t.name not in providers or configured.get(providers[t.name]))]
         model = self._model.for_role("qa") if hasattr(self._model, "for_role") else self._model
         agent = create_agent(
             model,
