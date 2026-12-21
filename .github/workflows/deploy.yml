@@ -3,6 +3,9 @@
 #   every push / pull request to main -> build the image, run the tests, check that the app starts (no secrets)
 #   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
 #
+# Publishing and deploying run only in the production repository (kmlfadeless/BanknoteAI). A copy of this
+# repository elsewhere (for example the course submission repository) builds, tests and checks the start-up only.
+#
 # The server side (user, forced command, Compose project, nginx, certificate) is the `banknote_app` role of the
 # infrastructure repository (docs/banknote-app.md). The deploy key can only run `/usr/local/bin/banknote-deploy`,
 # which accepts one image digest of ghcr.io/kmlfadeless/banknoteai and the app secrets on stdin.
@@ -65,7 +68,9 @@ jobs:
 
       - name: Push
         id: push
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: >-
+          github.repository == 'kmlfadeless/BanknoteAI' &&
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -82,7 +87,9 @@ jobs:
   deploy:
     name: Deploy to the VPS
     needs: image
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: >-
+      github.repository == 'kmlfadeless/BanknoteAI' &&
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: production
