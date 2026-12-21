@@ -7,12 +7,12 @@ with the record in short-term memory (`ItemDetails.match`). The saved reference 
 from __future__ import annotations
 
 from app.agent import countries
-from app.agent.catalog import words
+from app.agent.catalog import catalog_number, words
 from app.domain import ranking
 from app.domain.denomination import face_value, unit_of, unit_of_record
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
 from app.agent.periods import search_years
-from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, SearchCriteria
+from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, ResultRef, SearchCriteria
 from app.knowledge.themes import expand, stems
 
 
@@ -49,6 +49,32 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
         detail_words=words(" ".join(v for v in (criteria.category, criteria.material, *criteria.other) if v)),
         preferred_themes=theme_alternatives(preferred_themes or []),
     )
+
+
+# What "verification" of a listed catalog record means (for the question-answering agent): a coarse check of the
+# customer's facts, never an identification of the exact issue.
+VERIFICATION_MEANS = ("verified: nothing the customer described conflicts with the catalog record and its country, "
+                      "face value or other facts the record shows agree; it does not confirm the exact issue, design, "
+                      "years or catalogue number")
+
+
+def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | None:
+    """Our identification of a listed result as the question-answering agent may state it. A Pick or KM number from
+    our model is its recollection: on a catalog record it stays only when the record itself carries the same number
+    (a full record); otherwise it is left out, so a guess is never stated as the record's number. An AI suggestion
+    without a record keeps its numbers (it is presented as an unverified suggestion)."""
+    if ref.identification is None:
+        return None
+    out = ref.identification.model_dump(exclude_none=True)
+    if ref.ai_only:
+        return out
+    ids = item.catalog_ids if item is not None else None
+    for name, theirs in (("pick", ids.pick if ids else None), ("km", ids.krause if ids else None)):
+        if out.get(name) and catalog_number(out[name]) != catalog_number(theirs):
+            out.pop(name)
+            out["catalogue_number"] = ("our model's guess left out: the catalog record does not confirm it; see "
+                                       "**More details**")
+    return out
 
 
 def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesis:

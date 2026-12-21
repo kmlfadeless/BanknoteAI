@@ -66,8 +66,9 @@ NESTED: dict[str, dict] = {
                                         "rejected", "errors", "cached"))
                    for name in ("smithsonian",)}},
     "naming": dict.fromkeys(("unnamed", "named", "asked_llm", "llm_notes")),
-    "ranking": dict.fromkeys(("outcome", "model_calls", "tools_offered", "steps", "order", "reasons", "photo_scores",
-                              "pictures_found", "skipped")) | {"tool_calls": frozenset({"tool", "outcome", "ms"})},
+    "ranking": dict.fromkeys(("outcome", "model_calls", "tools_offered", "steps", "order", "reasons", "photo_checks",
+                              "photo_scores", "pictures_found", "skipped"))
+    | {"tool_calls": frozenset({"tool", "outcome", "ms"})},
     "presentation": dict.fromkeys(("code", "presented", "considered", "ruled_out", "shared_hypotheses")),
     "agent_question": dict.fromkeys(("action", "field", "question")),
 }

@@ -186,6 +186,13 @@ At most one catalog lookup per turn. Outcomes:
 - **The customer's issuer**: when the customer named an issuer (for example a historical state) and our model
   names its predecessor or successor, the plan looks up the customer's issuer first and the model's with it
   (`lookup.plan_searches`). A model assumption never replaces a stated fact.
+- **Inferred catalogue numbers**: a Pick or KM number in our hypotheses is our model's recollection (catalogue
+  numbers are not printed on the item, so a photo never shows one). It cannot be the turn's automatic request
+  while a page of a country the customer named (or their photo showed), narrowed to the face value they named,
+  covers the same hypotheses (`lookup.stronger_page`). `SearchJob` refuses it on every path: `search_catalog` with
+  that option, `search_by_catalog_number`, and the deterministic choice after a model failure (`first_option`). The
+  options say so (`not_now`) and state the face-value filter they send. The customer's own number, a number with no
+  such page, and "One more search" are unaffected.
 - **A lookup that finds nothing does not discard our hypotheses**: with hypotheses the graph still goes to
   `compare_results`, which shows them as AI suggestions (below).
 
@@ -239,7 +246,10 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 
 The comparator links records to hypotheses but drops nothing: every record of the page is ranked. Separate statuses:
 - `confidence`: strong / tentative / weak.
-- `verification`: verified / partially_verified / unverified / contradicted.
+- `verification`: verified / partially_verified / unverified / contradicted. "Verified" means nothing the
+  customer described conflicts with the record and at least two of its facts agree (country, face value, years, or
+  a feature); it never confirms the exact issue, design or catalogue number. The card says "fits what you
+  described", and a strong single result "I found one banknote that fits what you described".
 - `theme_status`: verified (the catalog's own side description, title or material shows it: "1000 Yen - Mount
   Fuji", a polymer note), hypothesis (our model's assumption), reference (our sourced note), unverified, not_found
   (only a full record whose sides and title do not show it; a summary's silent title is unverified). Preferred
@@ -247,7 +257,10 @@ The comparator links records to hypotheses but drops nothing: every record of th
 - Coverage of the page: complete / partial.
 
 Country + period alone never make a result strong while the defining visual feature is unverified.
-Model-proposed Pick / KM numbers stay hypotheses until the catalog confirms them.
+Model-proposed Pick / KM numbers stay hypotheses until the catalog confirms them. A catalog record linked to a
+hypothesis keeps the hypothesis, but the question agent never gets its number as the record's: `get_identification`
+and `compare_identifications` leave it out unless the full record carries the same number
+(`evaluation.stated_identification`).
 
 **Face values: amount and unit** (`app/domain/denomination.py`). Equal amounts are not the same face value: 50
 kapeek are not 50 rubles. A hypothesis carries its unit (`Identification.unit`) and the model may suggest spellings

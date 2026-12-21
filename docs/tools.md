@@ -109,7 +109,7 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `analyze_photo` | model | flag (never a model) | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
 | `find_pictures` | external | flag (the graph runs it, app/tools/graph.py) | Wikimedia Commons pictures |
 | `convert_calendar_year` | local | yes | plugin |
-| `compare_with_photo` | external | yes (ranking) | our local comparison of the customer's photo with each result's catalog picture: a similarity 0..1 |
+| `compare_with_photo` | external | yes (ranking) | our local comparison of the customer's photo with each result's catalog picture: a verdict (same design, another design, inconclusive, not compared) |
 | `score_parameters` | local | yes (ranking) | how each result fits the description and the photo: country, face value, currency, years, design words, colours |
 | `search_free_pictures` | external | yes (ranking) | the model's own Wikimedia Commons searches for one result; fitting files are checked and shown |
 | `finish_ranking` | none | always on (ranking) | the order of all results with reason codes, checked by the server |
@@ -163,9 +163,12 @@ pictures:
 
 - `compare_with_photo`: the customer's photo (in memory, at most 1 hour) against each result's catalog picture
   (downloaded into memory and dropped), by feature matching (OpenCV ORB keypoints, one consistent perspective by
-  RANSAC, `app/agent/picture_check.py`): matched points, "same design" from 25 points, a score = points / 120.
-  Calibrated on Commons pictures of the 10 hryvnia issues with simulated photos (tilted, on wood): the same design
-  130-650 points, another design 0-6. Offered only in a search by photo.
+  RANSAC, `app/agent/picture_check.py`): a verdict per result. "Same design" from 25 points, "another design" under
+  15, both only on catalog pictures at least 400 px long (`MIN_REFERENCE_SIDE`); everything else is "inconclusive",
+  no evidence either way. Calibrated on Commons pictures of the 10 hryvnia issues with simulated photos (tilted, on
+  wood): the same design 130-650 points, another design 0-6. On small thumbnails (search summaries) the points are
+  noise: too few for another design, and chance agreements can pass 25 (synthetic designs at 180 px: 40-70). The
+  model gets the verdict, and matched points only with a same-design verdict. Offered only in a search by photo.
 - `score_parameters`: country, face value, currency, years, design words and colours found, our catalog check score.
 - `search_free_pictures`: up to 3 Commons searches and 3 file-name prefixes ("10UAH", "10-Hryvnia") per call, which
   the model writes for one result; searches and prefixes share the message's 6 picture queries with the
@@ -175,12 +178,16 @@ pictures:
 
 The server decides what counts: every shown result keeps its place in the list (the model only orders them; AI
 suggestions stay after the catalog results), and a reason is kept only when a tool's result supports it ("closest
-to your photo" and "looks like your photo" need the same design, "looks different" fewer than 15 points). The card shows the reasons ("AI ranking: closest to your photo, years fit").
+to your photo" and "looks like your photo" need the same-design verdict, "looks different" the another-design
+verdict; when identifying one item, "free picture found" is no reason: a picture for the card says nothing about
+which result is the customer's). The card shows the reasons ("AI ranking: closest to your photo, years fit").
 At most 4 rounds; model calls, tool calls, picture searches and downloads count against the turn's budget; a
 failure keeps the earlier order. The model calls run with LangSmith tracing off (the results' names and years are in
-them); the developer log gets the tools used, their outcomes, the photo scores and the order.
+them); the developer log gets the tools used, their outcomes, the order and, per photo comparison
+(`ranking.photo_checks`), the verdict, the best matched points, each catalog picture's width, height, keypoints and
+matched points, and the photo's keypoints: numbers only, no picture and no catalog content.
 
-Example: a photo of a 10 hryven note with Ivan Mazepa. `compare_with_photo([])` scores the 2004–2015 notes highest;
+Example: a photo of a 10 hryven note with Ivan Mazepa. `compare_with_photo([])` finds the 2004–2015 design;
 `score_parameters([])` says the 1918 notes are outside the reading's years; `search_free_pictures(1, ["10 hryvnia
 2004"])` finds a Commons file; `finish_ranking` puts the closest note first.
 

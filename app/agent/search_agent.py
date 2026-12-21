@@ -57,6 +57,10 @@ class SearchJob:
     objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
     decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
     already_searched: set = field(default_factory=set)  # request keys paid for earlier in this chat
+    # The countries the customer named or their photo showed (with related issuers): what a page must stay within
+    # to be preferred over a catalogue number our model inferred (lookup.stronger_page).
+    observed_countries: set = field(default_factory=set)
+    automatic: bool = True  # this turn's search was not asked for by the customer ("One more search" is)
 
     @property
     def searched(self) -> bool:
@@ -67,23 +71,49 @@ class SearchJob:
         return self.searched or self.decision is not None
 
     def options(self) -> list[dict]:
-        """The plans in our own words, for the model."""
+        """The plans in our own words, for the model: what each request actually asks for."""
         out = []
         for index, plan in enumerate(self.plans):
-            what = {lookup.BY_COUNTRY: "one page of the country's items in these years",
-                    lookup.BY_NUMBER: f"catalogue number {plan.number}",
+            years = plan.year_from or plan.year_to
+            what = {lookup.BY_COUNTRY: "one page of the country's items"
+                    + (f" with face value {plan.value}" if plan.value else "") + (" in these years" if years else ""),
+                    lookup.BY_NUMBER: f"catalogue number {plan.number}" + (
+                        " (the customer's)" if plan.source == "customer"
+                        else " (our model's guess: catalogue numbers are not printed on the item; unverified)"),
                     lookup.BY_DESCRIPTION: "text search with the customer's words"}[plan.method]
+            stronger = self._stronger(plan)
             out.append({"option": index, "lookup": what, "countries": [countries.name_of(c) for c in plan.codes],
+                        **({"face_value": plan.value} if plan.value else {}),
                         "years": [plan.year_from, plan.year_to], "source": plan.source,
                         "covers_hypotheses": [self.candidates[i].title for i in plan.members
-                                              if i < len(self.candidates)]})
+                                              if i < len(self.candidates)],
+                        **({"not_now": f"option {stronger} covers the same hypotheses with the country and face "
+                                          "value the customer gave or the photo showed"}
+                           if stronger is not None else {})})
         return out
+
+    def first_option(self) -> int:
+        """The deterministic choice (a fast path, a fallback after a model failure): the first plan allowed now."""
+        return next((i for i, plan in enumerate(self.plans) if self._stronger(plan) is None), 0)
 
     def run_option(self, option: int) -> dict:
         self._open("search_catalog")
         if option >= len(self.plans):
             raise ToolRefused("search_catalog", f"no option {option}; options are 0-{len(self.plans) - 1}")
+        self._refuse_guess("search_catalog", self.plans[option])
         return self._execute(option)
+
+    def _stronger(self, plan: lookup.Plan) -> int | None:
+        """A plan to run instead of this inferred catalogue number (only for the turn's automatic request)."""
+        return lookup.stronger_page(plan, self.plans, self.observed_countries) if self.automatic else None
+
+    def _refuse_guess(self, tool: str, plan: lookup.Plan) -> None:
+        stronger = self._stronger(plan)
+        if stronger is not None:
+            raise ToolRefused(tool, f"catalogue number {plan.number} is our model's guess (catalogue numbers are not "
+                                    f"printed on the item); option {stronger} looks up the country's items with the "
+                                    f"face value the customer gave or the photo showed, covering the same "
+                                    f"hypotheses: use it")
 
     def run_number(self, number: str, country: str | None) -> dict:
         self._open("search_by_catalog_number")
@@ -100,6 +130,7 @@ class SearchJob:
                    if catalog_number(c.pick if self.kind == "banknote" else c.km) == wanted]
         plan = lookup.Plan(lookup.BY_NUMBER, source, codes=codes, country=country, number=wanted,
                            members=members)
+        self._refuse_guess("search_by_catalog_number", plan)
         for index, known in enumerate(self.plans):
             if known.key() == plan.key():
                 return self._execute(index)
@@ -232,7 +263,10 @@ def _brief(job: SearchJob) -> str:
     hypotheses = [{"n": i, "title": c.title, "country": c.country, "value": c.denomination, "years": c.years(),
                    "pick": c.pick, "km": c.km, "source": c.source} for i, c in enumerate(job.candidates)]
     return json.dumps({"item": job.kind, "objective": job.objective, "customer_said": said,
-                       "our_hypotheses": hypotheses, "search_options": job.options()},
+                       "our_hypotheses": hypotheses,
+                       "about_catalogue_numbers": "pick and km in our hypotheses are our model's recollection, never "
+                                                  "read from the item: unverified",
+                       "search_options": job.options()},
                       ensure_ascii=False, default=str)
 
 

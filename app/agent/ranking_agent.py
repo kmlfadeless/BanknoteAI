@@ -5,8 +5,9 @@ The model gets the customer's description (with what the photos showed, already 
 for each shown catalog result, its list number, name, years and Pick or KM number (the site owner's decision, D27:
 these may go to the model; nothing else of the catalog record does, not even the Numista N# or link). Tools:
 - `compare_with_photo`: our local feature matching of the customer's photo with each result's catalog picture
-  (app/agent/picture_check.py): matched points, a score 0..1 and "same design" (the catalog picture is downloaded
-  into memory and dropped; only the numbers go to the model);
+  (app/agent/picture_check.py): a verdict per result, the same design, another design, inconclusive or not compared
+  (the catalog picture is downloaded into memory and dropped). Matched points go to the model only with a
+  same-design verdict: below it they are noise, and an inconclusive result is no evidence either way;
 - `score_parameters`: how each result fits what the customer said and the photo showed (country, face value,
   currency, years, design words, colours): our own labels and numbers, never the catalog text;
 - `search_free_pictures`: the model writes Wikimedia Commons searches for one result (its name, years, catalogue
@@ -15,7 +16,8 @@ these may go to the model; nothing else of the catalog record does, not even the
 - `finish_ranking`: the order, with reasons from a fixed list.
 
 The server checks the answer: every shown result keeps its place in the list (the model only orders them), and a
-reason stays only when a tool's result supports it ("closest to your photo" needs a photo score). The model and
+reason stays only when a tool's result supports it ("closest to your photo" needs a same-design verdict; when
+identifying one item, a free picture found is no evidence that a result is the customer's). The model and
 tool calls run with LangSmith tracing off (the results' names and years are in them); LangSmith gets one
 metadata-only run, `ranking_agent` (counts, tool names, list numbers, outcomes, time), and the developer log the
 tools, their outcomes and the order only. Model calls, tool calls, picture searches and downloads count against the turn's
@@ -82,6 +84,7 @@ class RankJob:
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] | None = None
     photo_check: Callable[[str, list[Picture], str], tuple[list[Picture], str]] | None = None
     photo_identification: bool = False  # one item identified by its photo: the photo's design guards the order
+    identifying: bool = False  # one item identified (not a thematic list): a free picture found is no evidence
     photo_scores: dict[int, dict] = field(default_factory=dict)
     parameters: dict[int, dict] = field(default_factory=dict)
     found_pictures: dict[int, list[Picture]] = field(default_factory=dict)
@@ -124,16 +127,18 @@ class RankJob:
         out = []
         for number in numbers:
             if number in refused:
-                out.append({"number": number, "photo_similarity": None, "why": "download budget used up"})
+                out.append({"number": number, "photo": picture_check.NOT_COMPARED, "why": "download budget used up"})
                 continue
             result = self.photo_scores[number]
-            out.append({"number": number, "photo_similarity": result.get("score"),
-                        **({k: result[k] for k in ("points", "same_design") if k in result}),
+            verdict = _verdict(result)
+            out.append({"number": number, "photo": verdict,
+                        **({"matched_points": result["points"]} if verdict == picture_check.SAME else {}),
                         **({"why": result["why"]} if result.get("why") else {})})
-        return {"results": out, "scale": f"matched points of the printed design: {picture_check.SAME_DESIGN} or "
-                f"more = the same design (another issue of one design matches too); under "
-                f"{picture_check.OTHER_DESIGN} = another design. photo_similarity = points / {picture_check.FULL_SCORE},"
-                " at most 1. Strong evidence: put results of another design after those of the same design."}
+        return {"results": out, "scale": f"{picture_check.SAME}: the photo shows this result's printed design (another "
+                f"issue of one design matches too; more matched points = closer); {picture_check.DIFFERENT}: another "
+                f"design; {picture_check.INCONCLUSIVE}: no evidence either way (the catalog picture is too small or "
+                f"too few points agree), never a reason to move a result; {picture_check.NOT_COMPARED}: nothing to "
+                "compare. Strong evidence: put results of another design after those of the same design."}
 
     def score_parameters(self, numbers: list[int]) -> dict:
         numbers = self._numbers("score_parameters", numbers)
@@ -204,11 +209,8 @@ class RankJob:
             return [r.number for r in self.refs]
 
         def design(number: int) -> str | None:
-            found = self.photo_scores.get(number, {})
-            if found.get("same_design"):
-                return "same"
-            points = found.get("points")
-            return "other" if points is not None and points < picture_check.OTHER_DESIGN else None
+            verdict = _verdict(self.photo_scores.get(number, {}))
+            return {picture_check.SAME: "same", picture_check.DIFFERENT: "other"}.get(verdict)
 
         def conflicts(number: int) -> int:  # our own labels (no request): the tool's, or computed the same way
             fit = self.parameters.get(number) or self._fit(self.items[number], self._claim(number))
@@ -276,16 +278,20 @@ class RankJob:
         if reason not in REASONS:
             return False
         photo = self.photo_scores.get(number, {})
-        score, points = photo.get("score"), photo.get("points")
+        verdict = _verdict(photo) if number in self.photo_scores else None
         fit = self.parameters.get(number, {})
-        scores = [s.get("score") for s in self.photo_scores.values() if s.get("score") is not None]
-        same = bool(photo.get("same_design"))
+        compared = [s for s in self.photo_scores.values() if _verdict(s) != picture_check.NOT_COMPARED]
+        same_points = [s.get("points") or 0 for s in compared if _verdict(s) == picture_check.SAME]
+        same = verdict == picture_check.SAME
         return {
-            # Only a result of the photo's design can be the closest, and only among others compared.
-            "closest_to_photo": same and len(scores) > 1 and score >= max(scores) - CLOSEST_MARGIN,
+            # Only a result of the photo's design can be the closest (by points among those of the same design), and
+            # only among others compared.
+            "closest_to_photo": same and len(compared) > 1
+            and (photo.get("points") or 0) >= max(same_points) - CLOSEST_MARGIN * picture_check.FULL_SCORE,
             "looks_like_photo": same,
-            "differs_from_photo": points is not None and points < picture_check.OTHER_DESIGN,
-            "no_picture_to_compare": number in self.photo_scores and score is None,
+            # Only a comparison that could show another design (a large enough catalog picture), not few points.
+            "differs_from_photo": verdict == picture_check.DIFFERENT,
+            "no_picture_to_compare": verdict == picture_check.NOT_COMPARED,
             "face_value_fits": fit.get("face_value") == "match",
             "currency_fits": fit.get("currency") == "same",
             "currency_differs": fit.get("currency") == "different",
@@ -295,8 +301,14 @@ class RankJob:
             "design_fits": (fit.get("design_words_found") or 0) >= 0.3,
             "design_differs": fit.get("design_words_found") == 0,
             "colours_fit": (fit.get("colours_found") or 0) >= 0.5,
-            "free_picture_found": bool(self.found_pictures.get(number)),
+            # A picture for the card: when identifying one item it says nothing about which result is the customer's.
+            "free_picture_found": bool(self.found_pictures.get(number)) and not self.identifying,
         }[reason]
+
+
+def _verdict(result: dict) -> str:
+    """A comparison's verdict (app/agent/picture_check.py); a result without one was not compared."""
+    return result.get("verdict") or picture_check.NOT_COMPARED
 
 
 @dataclass
