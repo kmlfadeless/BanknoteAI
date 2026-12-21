@@ -18,6 +18,7 @@ from app.agent.memory import ShortTermMemory
 from app.agent.schemas import ItemDetails, ItemKind, ResultRef
 
 VIEW_KEY = "catalog_view"
+HISTORY_KEY = "history"  # a history message: {"number", "name", "text"} (our model's text, no catalog data)
 MODEL_TEXT_KEY = "model_text"  # a reply that names a catalog record: the same reply without its N# (for the model)
 
 
@@ -106,16 +107,24 @@ def results_message(refs: list[ResultRef], kind: ItemKind, intro: str | None = N
                     footer: str | None = None, mine_buttons: bool = True, revision: int = 0,
                     more_search: bool = False, mine_label: str | None = None,
                     model_intro: str | None = None) -> AIMessage:
-    """The list: every item with its details folded. mine_buttons: "This is mine" under each item (not for a
+    """The list: every item with its details folded. mine_buttons: "Confirm match" under each item (not for a
     currency overview: the customer asked about the whole collection)."""
     if intro is None:
         intro = (replies.RESULTS_INTRO_ONE if len(refs) == 1 else replies.RESULTS_INTRO).format(count=len(refs),
                                                                                                   kind=kind)
-    footer = footer or replies.RESULTS_FOOTER
+    # One result of an identification: saved as the answer without a confirmation; only "Not this one" under it.
+    not_mine = mine_buttons and mine_label is None and len(refs) == 1
+    footer = footer or (replies.RESULTS_FOOTER_ONE if not_mine else replies.RESULTS_FOOTER)
     text = "\n".join([intro, *(own_line(r) for r in refs), "", footer])
-    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons, revision=revision,
-                    more_search=more_search, mine_label=mine_label or "This is mine",
+    return _message(text, "results", refs, intro, footer, mine_buttons=mine_buttons and not not_mine,
+                    not_mine_button=not_mine, revision=revision,
+                    more_search=more_search, mine_label=mine_label or replies.MINE_LABEL,
                     **({"model_intro": model_intro} if model_intro else {}))
+
+
+def _mine_label(label: str | None) -> str:
+    """Lists saved before 21 Dec 2026 say "This is mine": shown with today's label."""
+    return replies.MINE_LABEL if not label or label == "This is mine" else label
 
 
 def _message(text: str, view: str, refs: list[ResultRef], intro: str, footer: str, **extra) -> AIMessage:
@@ -210,7 +219,9 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
                  "note": "A feature you described is on the other side."
                  if item is not None and item.match.side_mismatch else "", "status": status_label(ref),
                  "source": source(ref), "ai": ref.source == "ai",
-                 "checkable": ref.ai_only and ref.catalog_check == ""}  # "Check in catalog"
+                 "checkable": ref.ai_only and ref.catalog_check == "",  # "Check in catalog"
+                 # our own identification: History and Where to buy can work with it (no catalog data)
+                 "buyable": ref.identification is not None, "history_available": ref.identification is not None}
         if item is not None:
             entry |= {"title": item.title, "country": item.country, "years": item.years,
                       "images": item.image_urls[:2],  # Numista's, while the memory has them (replaced below)
@@ -224,7 +235,9 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
         items.append(entry)
     return {"intro": view["intro"], "footer": view["footer"] + _expired_note(view, memory, chat_id), "items": items,
             "mine_buttons": bool(view.get("mine_buttons")), "revision": view.get("revision", 0),
-            "mine_label": view.get("mine_label") or "This is mine",
+            "mine_label": _mine_label(view.get("mine_label")),
+            "saving": view.get("mine_label") == replies.SAVE_LABEL,  # a thematic list: "Save to Found"
+            "not_mine_button": bool(view.get("not_mine_button")), "not_mine_label": replies.NOT_MINE_LABEL,
             "more_search": bool(view.get("more_search"))}
 
 

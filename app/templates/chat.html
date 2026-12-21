@@ -27,6 +27,11 @@
     </div>
 </div>
 <div id="messages" class="messages" aria-live="polite"></div>
+<fieldset id="kind-wants" class="kind-wants" hidden>
+    <legend>Also, if you like (optional):</legend>
+    <label><input type="checkbox" data-want="history"> Tell me about its history</label>
+    <label><input type="checkbox" data-want="buy"> I want to buy one: show where</label>
+</fieldset>
 <div id="kind-picker" class="kind-picker" hidden>
     <button type="button" class="kind" data-kind="banknote">
         <img src="{{ url_for('static', filename='img/banknote.svg') }}" alt="">
@@ -98,6 +103,10 @@
         data-photo-url="{{ url_for('chat.submit_photo', chat_id=chat_id) }}"
         data-period-url="{{ url_for('chat.choose_period', chat_id=chat_id) }}"
         data-mine-url="{{ url_for('chat.mark_mine', chat_id=chat_id) }}"
+        data-not-mine-url="{{ url_for('chat.not_mine', chat_id=chat_id) }}"
+        data-show-held-url="{{ url_for('chat.show_held', chat_id=chat_id) }}"
+        data-offers-url="{{ url_for('chat.item_offers', chat_id=chat_id) }}"
+        data-history-url="{{ url_for('chat.item_history', chat_id=chat_id) }}"
         data-more-url="{{ url_for('chat.more_search', chat_id=chat_id) }}"
         data-verify-url="{{ url_for('chat.verify_candidate', chat_id=chat_id) }}"
         data-pictures-url="{{ url_for('chat.enrich_pictures', chat_id=chat_id) }}"

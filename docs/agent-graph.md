@@ -17,14 +17,16 @@ LLM). Three nodes contain a model that chooses its own tools: `search_catalog` /
 ```mermaid
 flowchart TD
     START([run]) --> first{route_start<br/><i>what came in? program logic, no LLM</i>}
-    first -->|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
+    first -->|button Confirm match| mine
+    first -->|button Not this one<br/>under the only result| notmine[not_mine<br/><i>out of Found and later searches;<br/>how to search again</i>]
+|new chat, no input| askkind[ask_item_kind<br/><i>greeting; buttons Banknote / Coin</i>]
     first -->|button Banknote / Coin| setkind[set_item_kind<br/><i>buttons Modern / Historical / Unknown</i>]
     first -->|button Modern / Historical / Unknown| setera[set_era] --> askdesc[ask_description]
     first -->|button By photo / By description| setmethod[set_method<br/><i>the upload step or the description</i>]
     first -->|photos read by the vision model<br/>before the run| photos[read_photos<br/><i>readings applied like the customer's words;<br/>each item a hypothesis</i>]
     first -->|button Modern / Old / I don't know<br/>when asked later| setperiod[set_period]
     first -->|button One more search| more[search_more<br/><i>exactly one more lookup</i>]
-    first -->|button This is mine| mine
+    first -->|button Confirm match| mine
     first -->|button Check in catalog| verify[verify_candidate<br/><i>one lookup for one AI suggestion</i>]
     first -->|text, mostly non-Latin letters| notenglish[reply_not_english]
     first -->|text| analyze[analyze_input<br/><i>LLM, structured output: intent, search mode,<br/>details, unknown / any / removed / excluded</i>]
@@ -62,6 +64,11 @@ flowchart TD
     search & more -->|catalog unavailable| searcherr[report_search_error]
     search & more -->|nothing| none[report_no_results]
     search & more --> compare[compare_results<br/><i>local ranking and presentation policy</i>]
+    compare -->|unclear: empty, weak, ambiguous,<br/>AI only, nothing linked| review[review_search<br/><i>review agent: one more search,<br/>one question, or show</i>]
+    review -->|search again| followup[search_follow_up<br/><i>one more request, allowed once per message</i>] --> compare
+    review -->|ask, results kept| clarify
+    review -->|show| unconfirmed & names
+    first -->|answer or Show the results now| held[rerank_held<br/><i>kept results, no new request</i>] --> compare
     compare -->|nothing linked| unconfirmed[report_unconfirmed]
     compare -->|identification, too many| clarify
     compare -->|nothing / no request| none & without
@@ -69,6 +76,8 @@ flowchart TD
     rank -->|pictures now| pics[find_pictures]
     rank -->|pictures later, lazy| list & overview
     pics --> list[present_results]
+    list & mine -->|a goal ticked: history, buy| goals[pursue_goals<br/><i>goals agent: history, shop offers</i>]
+    first -->|button History / Where to buy| goals
     pics --> overview[present_overview]
 
     askkind & setkind & setmethod & askdesc & askperiod & notenglish & offtopic & askmore & clarify & ack & insufficient & without & searcherr & none & noov & unconfirmed & considered & list & overview & mine & verify & qa & newchat & finish --> END([reply])
@@ -242,6 +251,43 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 - **Pictures**: Commons files whose names fit the suggestion's claim (value, years, currency or country), with
   author and licence. With no catalog picture to compare, they stay "unverified" and verify nothing.
 
+### The review step after an unclear search (`app/agent/review_agent.py`, `search_flow.review`)
+
+When a search ends empty, weak, ambiguous, with AI suggestions only, or with nothing linked to our hypotheses, the
+review agent (one LLM step, at most two rounds) decides what happens next, with tools checked by the server:
+
+- `search_again(option)`: one more catalog request from the options the search step did not try. The turn budget
+  is raised once (`TurnBudget.grant`, reason `review_search_again`), so a message makes **at most two** catalog
+  requests. Refused when the results are equal records (another page cannot tell them apart). The new hits come
+  first, then the first search's, and the outcome is not reviewed again.
+- `ask_before_showing(field, question)`: one question first (other side, years, value, country, colours, an
+  inscription, a catalogue number; never a serial number, which catalogues do not list). Not a field asked before,
+  not the other side when both are known. The results are **kept** (`held_hits`, with the hypotheses they were
+  linked to); the answer ranks them again without a new request, and **Show the results now** shows them at once.
+  The answer, a photo of the other side or typed words, is merged into those hypotheses by one rule
+  (`app/agent/evidence.py`): compatible facts are added (years inside a range narrow it); a photo reading never
+  replaces an established fact; a field the customer is unsure of (or approximate years) is not applied; the
+  customer's certain statement, an explicit correction included, replaces our model's inference, as in the
+  criteria. Another face value or country, or typed years outside those the results were looked up for, starts a
+  new search instead. A photo of the other side is kept with the first for the photo comparison. The state's
+  `clarification` records what was added, replaced or left out as uncertain (field names only).
+- `show_results`: the list as it is. A failed or undecided review shows it too.
+
+It sees our own data only (D27): list numbers, our names, Pick/KM, our scores and labels, the customer's details.
+One more search asked by the customer (**One more search**) is not reviewed.
+
+### The customer's goals: history and buying (`app/agent/goal_agent.py`, `app/services/offers.py`)
+
+Above Banknote / Coin the customer may tick **Tell me about its history** and **I want to buy one** (both off). The
+choice is kept in the chat (`wants`) and told to the review, goals and question agents. With a goal ticked, the
+**goals agent** (`pursue_goals`) runs after a new list and after **Confirm match**; **History** and **Where to buy**
+under a result run it for that request. It chooses its tools: short history introductions for several results in
+one AI request, the fuller story of a confirmed result, and shop searches with Tavily or OpenRouter's web search,
+reacting to each outcome (quota exhausted, nothing relevant, ...). Shop queries are built by the server from
+permitted facts in the customer's profile country; 20 shop searches per customer and day across both providers.
+History texts and offers are kept with the chat (a reload asks nothing). **More details** (Numista's technical
+data) opens only on the customer's click. Details: [agents.md](agents.md).
+
 ### Ranking and presentation (`app/domain/ranking.py`, `app/services/presentation.py`)
 
 The comparator links records to hypotheses but drops nothing: every record of the page is ranked. Separate statuses:
@@ -286,7 +332,7 @@ The presentation policy then sorts the page:
 - **Several records sharing one hypothesis**: grouped. Each gets a neutral label ("Possible catalog entry for …")
   instead of the same precise title and description.
 - **Counts**: raw hits, considered, presented, saved and confirmed by the customer are kept apart. Identification
-  lists are saved to Found as possible matches ("This is mine" narrows them). A thematic list saves nothing until
+  lists are saved to Found as possible matches ("Confirm match" narrows them). A thematic list saves nothing until
   the customer presses **Save to Found**. An overview states when it shows one catalog page, not the whole
   collection.
 
@@ -299,7 +345,7 @@ The presentation policy then sorts the page:
 | `describe` | describe; or click **By photo** (`await_photos`); answer clarifying questions | `choose_period`, `results` |
 | `await_photos` | send one or two photos (`read_photos`), or go back to the description | `describe`, `results` |
 | `choose_period` | click **Modern (still issued)**, **Old** (then: approximate years) or **I don't know**; or type the years | `describe`, then the search |
-| `results` | open **More details** on any item (one catalog request the first time, no graph run); click **This is mine** (no LLM) or say "number 3 is mine": Found keeps only that; ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
+| `results` | open **More details** on any item (one catalog request the first time, no graph run); click **Confirm match** (no LLM) or say "number 3 is mine": Found keeps only that; ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
 | `selected` | only in chats from before the list showed every item's details: treated like `results` | |
 
 A **different** item (another country, a coin instead of the banknote) gets "please start a new chat".
@@ -314,7 +360,7 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
 | Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |
 | The list is the answer | identification: `present_results` saves the list to Found as possible matches; thematic: nothing until **Save to Found**; `present_overview` saves the page and says when it is one page only; every item's details are folded under **More details** |
-| "This one is mine" | the **This is mine** button (`POST /api/chat/<id>/mine`, not shown in a currency overview: the customer asked about the whole collection) or the analyzer's `select` → `mark_mine`: Found keeps only the item(s) named, the list stays. Changing it later works the same way |
+| "This one is mine" | the **Confirm match** button (`POST /api/chat/<id>/mine`, not shown in a currency overview: the customer asked about the whole collection) or the analyzer's `select` → `mark_mine`: Found keeps only the item(s) named, the list stays. Changing it later works the same way |
 | A question about an item | intent `question` → `answer_question` with the items named (number, name, year) or all of them; Found is unchanged. If unclear, the agent asks which number |
 | Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
 | No misprints / printing defects | `WELCOME` text, and `defect_notice` whenever a message mentions them |
@@ -607,7 +653,19 @@ Every item of the list, in the browser (`render.result_items`, built when shown,
   watermark, demonetization, comments, and **Show printing figures** (one request on the click). Once the
   short-term memory has expired, opening it fetches the details again; if the catalog has nothing, our LLM's
   description
-- **This is mine** (green, not in a currency overview): Found keeps only that item, and a "Yours" badge marks it
+- **Confirm match** (green, for a list of several, not in a currency overview): Found keeps only that item, and a
+  "Yours" badge marks it
+- **Not this one** (instead of **Confirm match** when a list has one item: it is saved to Found without a
+  confirmation, and History and Where to buy work at once;
+  `POST /api/chat/<id>/not-mine`, no LLM): the item leaves Found and later searches of the chat, a "Not
+  yours" badge marks it, and the reply says what to tell for a new search (and offers **One more search** while a
+  plan is left). Saying "not this one" about the only result, with nothing new, does the same
+- **History** and **Where to buy** (quieter buttons in the same row, for results with our own identification): the
+  customer's request to the goals agent (`POST /api/chat/<id>/history`, `/offers`: a chat turn). With an
+  introduction shown the button says **Full history**, and it goes once the full story is in the chat; **Where to
+  buy** goes while offers are shown (it stays after a failed search, to try again). The pages decide this from the
+  saved chat, so a reload asks nothing again. Offers: a table (seller, listing, price or "see listing", link), on a
+  phone one small card per offer
 
 Older chats may still show item cards (`render.card_view`): drawn as they were, without buttons.
 

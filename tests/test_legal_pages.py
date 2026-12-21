@@ -76,3 +76,30 @@ def test_the_privacy_policy_is_honest_about_email_and_providers(client):
     assert "stored under a pseudonym" in page and "deleted automatically after the day (UTC) ends" in page
     assert "The app itself keeps no request log" in page and "size limit" not in page
     assert "Data Privacy Framework provides an adequate level of protection only" in page
+
+
+def test_the_signed_in_home_page_also_names_the_author_the_project_and_the_ai(client):
+    with client.session_transaction() as session:
+        session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann Lee"}
+    page = flat(client.get("/"))
+    assert page.index("<h1>Welcome back, Ann</h1>") < page.index('An educational AI project by <a href="https://lozhkin.dev"')
+    assert "free, non-commercial, experimental project" in page and "AI Engineering programme at Turing College" in page
+    assert "You are talking to an artificial intelligence" in page and "Sign in with Google" not in page
+
+
+def test_found_opens_a_catalog_record_with_a_button_and_keeps_the_attribution_as_text(client):
+    from flask import render_template
+
+    from types import SimpleNamespace
+
+    entry = SimpleNamespace(chat_id="c1", kind="banknote", title="A chat", chat_deleted=False, items=[
+        {"numista_id": "N#100", "item_id": "i1", "url": "https://en.numista.com/100", "title": "10 Dollars",
+                        "pictures": [], "open_sources": []},
+                       {"numista_id": "", "item_id": "i2", "url": "", "title": "An AI guess", "pictures": [],
+                        "open_sources": []}])
+    with client.application.test_request_context("/found"):
+        page = " ".join(render_template("found.html", entries=[entry]).split())
+    assert '<span class="source">Source: Numista · N#100</span>' in page
+    assert ('<a class="numista-button" href="https://en.numista.com/100" target="_blank" rel="noopener noreferrer">'
+            'Open on Numista') in page and page.count('class="numista-button"') == 1
+    assert "our AI's suggestion, not verified in the catalog" in page

@@ -42,6 +42,7 @@ def create_app(config_class: type = Config) -> Flask:
             numista_api_key=app.config["NUMISTA_API_KEY"], database_url=app.config["DATABASE_URL"],
             commons_user_agent=app.config["COMMONS_USER_AGENT"],
             open_source_settings={k: app.config[k] for k in ("SMITHSONIAN_API_KEY",)},
+            offer_settings={k: app.config[k] for k in ("TAVILY_API_KEY",)},
             quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
                                                       "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET",
                                                       "LLM_USER_DAILY_LIMIT")},

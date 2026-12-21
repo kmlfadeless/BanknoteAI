@@ -217,11 +217,22 @@ class PostgresQuota:
 #     the calls it made (an action may go a few calls over). Same table as the catalog's per-customer counts.
 MODEL_PROVIDER = "openrouter"
 MODEL_LIMIT_MESSAGE = "You have reached today's limit of AI answers. Please come back tomorrow."
+# Shop searches (Tavily and OpenRouter web search together) per customer and UTC day: the same table.
+SHOP_PROVIDER = "shop_search"
+SHOP_LIMIT_MESSAGE = "You have used today's shop searches. Please try again tomorrow."
+
+
+def _reason(provider: str) -> str:
+    return "model_daily" if provider == MODEL_PROVIDER else f"{provider}_daily"
 
 
 class InMemoryModelAllowance:
-    def __init__(self, daily_limit: int = 150, now=lambda: datetime.now(UTC), secret: str = "") -> None:
+    """Calls per customer and UTC day of one provider (the AI model by default; also the shop searches)."""
+
+    def __init__(self, daily_limit: int = 150, now=lambda: datetime.now(UTC), secret: str = "",
+                 provider: str = MODEL_PROVIDER, message: str = MODEL_LIMIT_MESSAGE) -> None:
         self.daily_limit = daily_limit
+        self.provider, self.message = provider, message
         self._now = now
         self._secret = secret
         self._lock = threading.Lock()
@@ -230,7 +241,7 @@ class InMemoryModelAllowance:
     def check(self, user_id: str) -> None:
         with self._lock:
             if self._used.get((counter_key(self._secret, user_id), day_of(self._now())), 0) >= self.daily_limit:
-                raise QuotaRefused("model_daily", MODEL_LIMIT_MESSAGE)
+                raise QuotaRefused(_reason(self.provider), self.message)
 
     def add(self, user_id: str, calls: int) -> None:
         if calls > 0:
@@ -245,30 +256,32 @@ class InMemoryModelAllowance:
 
 
 class PostgresModelAllowance:
-    def __init__(self, pool, daily_limit: int = 150, now=lambda: datetime.now(UTC), secret: str = "") -> None:
+    def __init__(self, pool, daily_limit: int = 150, now=lambda: datetime.now(UTC), secret: str = "",
+                 provider: str = MODEL_PROVIDER, message: str = MODEL_LIMIT_MESSAGE) -> None:
         self._pool = pool
         self.daily_limit = daily_limit
+        self.provider, self.message = provider, message
         self._now = now
         self._secret = secret
 
     def purge(self) -> None:
-        purge_user_counters(self._pool, MODEL_PROVIDER, day_of(self._now()), lambda u: counter_key(self._secret, u))
+        purge_user_counters(self._pool, self.provider, day_of(self._now()), lambda u: counter_key(self._secret, u))
 
     def check(self, user_id: str) -> None:
         try:
             with self._pool.connection() as conn:
                 row = conn.execute("SELECT used FROM api_quota_user WHERE provider = %s AND user_id = %s AND day = %s",
-                                   (MODEL_PROVIDER, counter_key(self._secret, user_id),
+                                   (self.provider, counter_key(self._secret, user_id),
                                     day_of(self._now()))).fetchone()
         except Exception as error:  # the count cannot be trusted: no model calls (fail closed)
             raise QuotaRefused("store_unavailable", "The assistant is paused: its usage counter is not available.") \
                 from error
         if row and row["used"] >= self.daily_limit:
-            raise QuotaRefused("model_daily", MODEL_LIMIT_MESSAGE)
+            raise QuotaRefused(_reason(self.provider), self.message)
 
     def add(self, user_id: str, calls: int) -> None:
         if calls > 0:
             with self._pool.connection() as conn:
                 conn.execute("INSERT INTO api_quota_user (provider, user_id, day, used) VALUES (%s, %s, %s, %s) "
                              "ON CONFLICT (provider, user_id, day) DO UPDATE SET used = api_quota_user.used + %s",
-                             (MODEL_PROVIDER, counter_key(self._secret, user_id), day_of(self._now()), calls, calls))
+                             (self.provider, counter_key(self._secret, user_id), day_of(self._now()), calls, calls))

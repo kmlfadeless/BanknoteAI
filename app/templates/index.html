@@ -4,6 +4,11 @@
     <img class="emblem" src="{{ url_for('static', filename='img/emblem.svg') }}" alt="">
     {% if session.user %}
     <h1>Welcome back, {{ session.user.name.split(' ')[0] if session.user.name else 'collector' }}</h1>
+    <p class="hero-byline">An educational AI project by <a href="https://lozhkin.dev" target="_blank"
+       rel="noopener">Kostiantyn Lozhkin</a></p>
+    <p class="hero-about">{{ app_name }} is a free, non-commercial, experimental project, developed as part of the AI
+       Engineering programme at Turing College. You are talking to an artificial intelligence: its answers and
+       identifications can be wrong, so check them before you rely on them.</p>
     <p>Show me a banknote or a coin: upload a photo or describe it in your own words, and I'll find it in the
        catalog.</p>
     <div class="actions">

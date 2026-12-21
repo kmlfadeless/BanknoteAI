@@ -36,6 +36,13 @@ site owner's decision).
 | score_parameters | local | ranking |
 | search_free_pictures | external (Wikimedia Commons) | ranking (needs find_pictures) |
 | finish_ranking | control: the order and reasons, checked by the server | ranking |
+| search_again | control: the review step chooses one more search (the server runs it, 1 metered request) | review (needs search_catalog) |
+| ask_before_showing | control: the review step asks before showing unclear results | review (always on) |
+| show_results | control: the review step shows the results as they are | review (always on) |
+| write_history_intros | llm (one request for several results) | goals, QA |
+| write_history | llm (one request) | goals, QA |
+| search_tavily_offers | external (Tavily, 1 credit; the customer's daily shop limit) | goals, QA (with TAVILY_API_KEY) |
+| search_openrouter_offers | external (OpenRouter web search / Exa; same daily limit) | goals, QA |
 """
 
 from __future__ import annotations
@@ -206,6 +213,44 @@ of this message."""
     return _search(config).run_number(number, country)
 
 
+# --- The review step after a search that was not clear (they act on the run's ReviewJob, app/agent/review_agent.py) --
+class ReviewSearchArgs(BaseModel):
+    option: int = Field(ge=0, description="the number of one of the offered search options not tried yet")
+
+
+class ReviewAskArgs(BaseModel):
+    field: Literal["other_side", "years", "value", "country", "colours", "inscription", "catalogue_number"] = Field(
+        description="what the answer would tell: other_side = the side the customer has not described or shown")
+    question: str = Field(max_length=300, description="one short, friendly question for the customer, ending with ?")
+
+
+def _review(config: RunnableConfig):
+    job = tool_context(config).services.get("review")
+    if job is None:
+        raise ToolRefused("show_results", "no search is being reviewed in this step")
+    return job
+
+
+@tool(args_schema=ReviewSearchArgs)
+def search_again(option: int, *, config: RunnableConfig) -> dict:
+    """Run ONE more catalog search with an option not tried yet (another issuer, a catalogue number, a text \
+search), because the first search found nothing that clearly fits. Only once per message."""
+    return _review(config).search_again(option)
+
+
+@tool(args_schema=ReviewAskArgs)
+def ask_before_showing(field: str, question: str, *, config: RunnableConfig) -> dict:
+    """Ask the customer ONE question before showing the results, when the answer would tell them apart (for \
+example the other side, when only one side was described or photographed). The results are kept."""
+    return _review(config).ask(field, question)
+
+
+@tool
+def show_results(*, config: RunnableConfig) -> dict:
+    """Show the results as they are: nothing better can be done now."""
+    return _review(config).show()
+
+
 @tool(args_schema=AskArgs)
 def ask_customer(field: str, question: str, *, config: RunnableConfig) -> dict:
     """Ask the customer ONE question instead of searching, when the answer would change the search (no catalog \
@@ -283,6 +328,74 @@ def finish_ranking(ranking: list[RankEntry], *, config: RunnableConfig) -> dict:
     return _ranking(config).finish([e.model_dump() for e in ranking])
 
 
+# --- The customer's goals: history and buying (app/agent/goal_agent.py; also offered to the QA agent) --------------
+class HistoryIntroArgs(BaseModel):
+    numbers: list[int] = Field(min_length=1, max_length=6,
+                               description="list numbers of the results that should get a short history introduction")
+
+
+class ShopArgs(BaseModel):
+    number: int = Field(description="the result's list number")
+    language: Literal["local", "english"] = Field(
+        "local", description="local: the words of the customer's market (\"kaufen\" in Germany); english: \"for sale\"")
+    currency_spelling: str = Field(
+        "", description="one of the result's search_options.currency_spellings (empty: the usual one for the language)")
+    include_year: bool = Field(True, description="false: any date of the issue (when the year found nothing)")
+    include_catalogue_reference: bool = Field(
+        True, description="the verified Pick / KM number, when the result has one (search_options)")
+
+
+def _shop(provider: str, config: RunnableConfig, number: int, language: str, currency_spelling: str,
+          include_year: bool, include_catalogue_reference: bool) -> dict:
+    return _goals(config).search_shops(provider, number, {
+        "language": language, "currency_spelling": currency_spelling, "include_year": include_year,
+        "include_catalogue_reference": include_catalogue_reference})
+
+
+def _goals(config: RunnableConfig):
+    job = tool_context(config).services.get("goals")
+    if job is None:
+        raise ToolRefused("goals", "history and shop tools are not available in this step")
+    return job
+
+
+@tool(args_schema=HistoryIntroArgs)
+def write_history_intros(numbers: list[int], *, config: RunnableConfig) -> dict:
+    """Write a short historical introduction (1-3 sentences) for several listed results at once (one AI request). \
+Uses only our own identification of each result; a result without one is skipped with a reason. Results that \
+already have an introduction are not written again."""
+    return _goals(config).write_intros(numbers)
+
+
+@tool(args_schema=ItemArgs)
+def write_history(number: int, *, config: RunnableConfig) -> dict:
+    """Write a fuller historical explanation (one or two paragraphs) of one listed result: why it was issued, the \
+political and economic circumstances, reforms or inflation, who or what is shown. One AI request; not written again \
+if it exists."""
+    return _goals(config).write_detail(number)
+
+
+@tool(args_schema=ShopArgs)
+def search_tavily_offers(number: int, language: str = "local", currency_spelling: str = "", include_year: bool = True,
+                         include_catalogue_reference: bool = True, *, config: RunnableConfig) -> dict:
+    """Search shops for one listed result with Tavily web search in the customer's profile country: fast (about 1 s),
+its own credit allowance; more international pages, more articles and category pages. The server builds the query from our verified facts and your options and checks
+every page it returns. Outcome: relevant_offers_found, partial_matches_only, no_relevant_offers,
+provider_quota_exhausted, provider_unavailable, temporary_failure, insufficient_identification, already_searched or
+daily_limit_reached, with the sites and what matched (the offers themselves are shown to the customer)."""
+    return _shop("tavily", config, number, language, currency_spelling, include_year, include_catalogue_reference)
+
+
+@tool(args_schema=ShopArgs)
+def search_openrouter_offers(number: int, language: str = "local", currency_spelling: str = "",
+                             include_year: bool = True, include_catalogue_reference: bool = True, *,
+                             config: RunnableConfig) -> dict:
+    """Search shops for one listed result with OpenRouter's web search (the Exa search engine): slower (4-15 s), paid
+from the AI balance; in some markets more single listings from shops in the customer's country. Same query building, checks and outcomes as
+search_tavily_offers."""
+    return _shop("openrouter", config, number, language, currency_spelling, include_year, include_catalogue_reference)
+
+
 # --- Registration: what the server decides about each tool -----------------------------------------------------------
 def register_builtin(registry: ToolRegistry) -> ToolRegistry:
     def has_catalog(deployment: dict) -> bool:
@@ -319,6 +432,19 @@ def register_builtin(registry: ToolRegistry) -> ToolRegistry:
         ToolSpec(search_free_pictures, cost="external", title="Free pictures by AI search", group="AI ranking",
                  requires=("find_pictures",), user_configurable=False),
         ToolSpec(finish_ranking, title="Rank the results", group="AI ranking", user_configurable=False),
+        ToolSpec(search_again, cost="catalog", title="One more search after an unclear result", group="AI review",
+                 requires=("search_catalog",), available=has_catalog, user_configurable=False),
+        ToolSpec(ask_before_showing, title="Ask before showing unclear results", group="AI review",
+                 user_configurable=False),
+        ToolSpec(show_results, title="Show the results", group="AI review", user_configurable=False),
+        ToolSpec(write_history_intros, cost="llm", title="Short history of each result", group="Customer goals",
+                 phases=QA_PHASES, user_configurable=False),
+        ToolSpec(write_history, cost="llm", title="History of a result", group="Customer goals", phases=QA_PHASES,
+                 user_configurable=False),
+        ToolSpec(search_tavily_offers, cost="external", title="Shop offers (Tavily)", group="Customer goals",
+                 phases=QA_PHASES, user_configurable=False),
+        ToolSpec(search_openrouter_offers, cost="external", title="Shop offers (OpenRouter web search)",
+                 group="Customer goals", phases=QA_PHASES, user_configurable=False),
     ):
         registry.register(spec)
     return registry
@@ -332,5 +458,8 @@ SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_cur
                       "search_theme_knowledge", "search_catalog", "search_by_catalog_number", "ask_customer",
                       "finish_without_catalog", "convert_calendar_year")
 RANKING_AGENT_TOOLS = ("compare_with_photo", "score_parameters", "search_free_pictures", "finish_ranking")
+REVIEW_AGENT_TOOLS = ("search_again", "ask_before_showing", "show_results")
+GOAL_TOOLS = ("write_history_intros", "write_history", "search_tavily_offers", "search_openrouter_offers")
+GOAL_AGENT_TOOLS = (*GOAL_TOOLS, "get_identification", "search_issuer_knowledge")
 QA_TOOLS = ("get_identification", "compare_identifications", "search_issuer_knowledge", "resolve_currency",
-            "convert_calendar_year")
+            "convert_calendar_year", *GOAL_TOOLS)
