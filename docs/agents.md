@@ -321,8 +321,10 @@ not commands: the agent decides whether and how to act.
   untrusted data): `page` (single offer?), `same_item` (`exact`, `same_type`, `other_issue`, `no`, `unclear`),
   `status` (sold?), `market`. A page it left out is not shown; if it is unavailable, what our title checks accept is
   shown as *variant not confirmed* with `checked: false`.
-- **Exact issue vs variant not confirmed**: `exact_issue` only from the exact catalogue number or a stated year equal
-  to our one year (or a one-year catalog entry); a year inside a multi-year range, or a `same_type` verdict, is shown
+- **Exact issue vs variant not confirmed**: `exact_issue` only with a known face value of ours (a zero face value,
+  as on souvenir notes, is known) and the exact catalogue number or a stated year equal to our one year (or a
+  one-year catalog entry); without a face value, a matching catalogue number or year still shows the offer, labelled
+  *variant not confirmed*. A year inside a multi-year range, or a `same_type` verdict, is shown
   labelled *variant not confirmed*. A missing fact is not a contradiction.
 - **Seller market**: `seller_in_country`, `ships_to_country`, `not_available_to_country` or `unknown`, from what the
   page states (a currency, domain or language alone never decides). Order: local sellers, sellers shipping here,
