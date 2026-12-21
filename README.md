@@ -1,143 +1,250 @@
 # BanknoteAI
 
 A chat assistant that helps people identify a **banknote or coin** from what they remember or can read on it
-(country, value, currency, years, inscriptions, a catalog number) or from one or two photos. It shows matching
-catalog entries with pictures, museum records and sources, and says how confident each match is.
-Live at https://banknote.lozhkin.dev (web) and as an Android app ([docs/mobile-app.md](docs/mobile-app.md)).
+(country, value, currency, years, inscriptions, a catalogue number) or from one or two photos. It shows matching
+catalogue entries with pictures and sources, says how sure each match is, and on request tells the item's history
+and looks for shop offers. English only.
 
-- **Problem:** catalogs such as Numista are searched with exact fields and numbers, which a person holding an
-  unknown note usually does not have. "A German note from 1923" or "it says Banco Nacional" is not a catalog query.
+**Contents:** [Purpose](#purpose-and-users) · [Capabilities](#main-capabilities) ·
+[Website and Android app](#website-and-android-app) · [Tech stack](#tech-stack) · [Architecture](#architecture) ·
+[AI agents and tools](#ai-agents-and-tools) · [Getting started](#getting-started-locally) ·
+[External services](#external-services) · [Configuration](#configuration) · [Tests](#tests) ·
+[Privacy](#privacy-and-data-handling) · [Limitations](#known-limitations) · [More documentation](#more-documentation)
+
+## Purpose and users
+
+- **Problem:** catalogues such as Numista are searched with exact fields and numbers, which a person holding an
+  unknown note usually does not have. "A German note from 1923" or "it says Banco Nacional" is not a catalogue query.
 - **Who it is for:** people who inherited or found notes and coins, beginner collectors, and anyone who wants to
-  know what an item is before searching marketplaces. English only.
+  know what an item is before looking at marketplaces.
 - **What the agent does:** it works out the issuer, period and currency, asks one question when the answer would
-  change the search, chooses how to search the catalog (one automatic catalog search per message), ranks the
-  results by evidence and explains it. It does not just run a keyword search.
+  change the search, chooses how to search the catalogue, ranks the results by evidence and explains them. It does
+  not just run a keyword search.
 
-## Using it
+## Main capabilities
 
-1. Sign in with Google, then **New chat** → **Banknote** or **Coin** → **Modern**, **Historical** or **Unknown**.
-2. Describe the item in your own words or type its catalog number (P-222, KM# 123, N# 201951), or click
-   **By photo** and send one or two photos (the front and the back).
-3. The list shows each result with its pictures and how sure the agent is (strong, tentative, ambiguous, weak).
-   **Confirm match** keeps it in **Found** (one result: **Not this one** says it is not yours); **More details** shows
-   the catalog's description; **History** and **Where to buy** ask the assistant for the item's story and shop
-   offers; an AI suggestion without a catalog record has **Check in catalog**. Tick **Tell me about its history**
-   or **I want to buy one** at the start of a chat, and the assistant does this by itself.
-   How the agents decide: [docs/agents.md](docs/agents.md).
-4. Ask about the results ("which one is older?"), add details, or say "none of these". **One more search**
-   offers another way to search.
-5. **Settings:** the AI model (two to choose from), **Save my photos** (off by default) and your country (where
-   shop offers are searched; Germany by default). The **Help** page has
-   examples; under each reply: the model calls, tokens and cost.
+1. Sign in with Google, then **New chat** → **Banknote** or **Coin** (optionally tick **Tell me about its history**
+   and/or **I want to buy one**) → **Modern**, **Historical** or **Unknown**.
+2. Describe the item in your own words or type its catalogue number (P-222, KM# 123, N# 201951), or choose
+   **By photo** and send one or two photos (front and back): choose files, drag and drop, or paste an image.
+3. The result list shows each match with pictures and how sure the agent is (strong, tentative, ambiguous, weak).
+   **Confirm match** keeps it in **Found**; **Not this one** says it is not yours; **More details** shows the
+   catalogue's description; **History** and **Where to buy** ask the assistant for the item's story and checked shop
+   offers; an AI suggestion without a catalogue record has **Check in catalog**.
+4. Ask about the results ("which one is older?"), add details, or say "none of these". **One more search** offers
+   another way to search.
+5. **Found** and **My photos** (only with **Save my photos** on, off by default) are paged, 20 per page; the chat
+   list loads 10 chats at a time.
+6. **Settings:** the AI model (two allowed models), **Save my photos**, the timezone, and your country (where shop
+   offers are searched; Germany by default); **Clear all data in the account** and **Remove my account**. Under
+   each reply: model calls, tokens and cost.
 
-### A short demonstration
+Worked examples: [docs/examples.md](docs/examples.md).
 
-| Step | You | What happens |
-|---|---|---|
-| 1 | New chat → Banknote → Modern, then "Ukrainian 100 hryvnias 2014" | One LLM call reads the message; local code resolves Ukraine and the year; the model proposes hypotheses; the search agent chooses one catalog request; the results are ranked by evidence, and the 100 hryvnia note of the right years comes first, with Wikimedia Commons pictures. |
-| 2 | "which one is older?" | The QA agent answers with its tools (`get_identification`, `compare_identifications`), from our own identification of the listed items, never from catalog text. |
-| 3 | New chat → Banknote → Unknown → **By photo**, then the front and the back | One vision call per photo reads country, value, years and inscriptions; the readings become the description; the search runs as above, and the ranking agent compares the photo with the catalog pictures locally (OpenCV). |
+## Website and Android app
 
-More cases: [docs/examples.md](docs/examples.md).
+- **Website:** https://banknote.lozhkin.dev runs the `main` branch; GitHub Actions
+  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Work on other branches (for
+  example the review and goals agents, shop offers and paging of this branch) reaches the site only after it is
+  merged and deployed.
+- **Android app:** a separate Kivy repository (`BanknoteAI-mobile`). It has no logic of its own: it calls this
+  backend's `/api/` routes with a Bearer token, so search, limits and data rules stay on the server. The APK is
+  offered on `/mobile-app`. API contract and sign-in: [docs/mobile-app.md](docs/mobile-app.md).
 
-## Running it
+## Tech stack
 
-Requirements: Docker, GNU Make (Git Bash on Windows), an OpenRouter key and a Google OAuth client. A Numista key
-is optional (without it the app shows made-up "Demo Republic" items); LangSmith tracing is optional.
+| Layer | Used |
+|---|---|
+| Web | Flask, Jinja templates and plain JavaScript (`app/templates/`, `app/static/`), gunicorn |
+| Agents | LangGraph (dialogue graph, PostgreSQL checkpointer), LangChain (`@tool`, `bind_tools`, `create_agent`, middleware) |
+| Models | OpenRouter (OpenAI-compatible API): a default model plus an allowlist the customer chooses from |
+| Data | PostgreSQL 17 (psycopg 3); without `DATABASE_URL` everything is kept in memory |
+| Images | Pillow, OpenCV (local photo comparison) |
+| External data | Numista API, Wikimedia Commons, optionally Smithsonian Open Access, Tavily and OpenRouter web search |
+| Observability | LangSmith (optional), redacted logs, a developer log per chat |
+| Delivery | Docker, Docker Compose locally, GitHub Actions → GHCR → VPS behind nginx (read-only container, uid 10001) |
 
-```sh
-cp .env.example .env      # fill in keys (never commit .env)
-make start                # web + PostgreSQL in Docker, http://localhost:5000
-make test-image           # build the test image once
-make test                 # unit tests, offline
-make test-integration     # graph, service, web app and a throwaway PostgreSQL, offline
-make knowledge            # rebuild and validate the reference data
+## Architecture
+
+```mermaid
+flowchart LR
+    U["Browser or Android app"] -->|"HTTPS, /api/"| F["Flask app (gunicorn, Docker)"]
+    F --> G["LangGraph dialogue graph"]
+    G --> L["Program logic: countries, periods, evidence ranking, quotas, budgets"]
+    G --> A["Tool-calling agents: search, ranking, review, goals, QA"]
+    A --> R["Tool registry: permissions, turn budget"]
+    R --> N["Numista API"]
+    R --> C["Wikimedia Commons"]
+    R --> W["Tavily or OpenRouter web search"]
+    G --> O["OpenRouter models"]
+    G --> M["Short-term memory: catalogue records, one hour"]
+    F --> P[("PostgreSQL: chats, Found, checkpoints, counters")]
+    G -.-> S["LangSmith traces (optional)"]
 ```
 
-The tests never read `.env`, block outbound network, use scripted models and fake HTTP sessions, and need no keys.
+One graph run is one customer action (a button or a message). Buttons go to program-logic nodes without any model
+call; text goes to one structured model call that reads the intent and the details. Later routers decide by phase,
+intent, the dialogue policy (ask one question, search, give an overview, or explain why there is not enough) and the
+search outcome. The full graph: [docs/agent-graph.md](docs/agent-graph.md).
 
-## How it works
+**Memory.** Short-term: catalogue (Numista) records live only in process memory per chat and expire after an hour
+without activity (`app/agent/memory.py`), as Numista's terms require. Long-term: PostgreSQL keeps each chat's graph
+state (thread id = chat id), messages, results shown (Found = the visible ones), saved photos (only with **Save my
+photos**), usage records and preferences; of a catalogue record only its N# and link (`app/db.py`).
 
-| Part | Where | Docs |
-|---|---|---|
-| Dialogue graph (LangGraph, PostgreSQL checkpointer) | `app/agent/graph.py` | [agent-graph.md](docs/agent-graph.md) |
-| Agents: search, ranking, QA | `app/agent/search_agent.py`, `ranking_agent.py`, `qa_agent.py` | [tools.md](docs/tools.md) |
-| Model-callable tools (`@tool`), registry, plugins | `app/tools/`, `app/plugins/` | [tools.md](docs/tools.md) |
-| Prompts / customer texts | `app/agent/prompts.py` / `app/agent/replies.py` | [tools.md](docs/tools.md) |
-| Agentic RAG over our own reference notes | `app/knowledge/` | [tools.md](docs/tools.md#retrieval) |
-| Numista requests: metered, budgeted, quota, fail closed | `app/integrations/`, `app/services/` | [operations.md](docs/operations.md) |
-| Evidence ranking and confidence | `app/domain/ranking.py` | [agent-graph.md](docs/agent-graph.md) |
-| Search by photo | `app/agent/vision.py`, `app/services/photos.py` | [images.md](docs/images.md) |
-| Usage, cost, model choice, daily limits, LangSmith | `app/services/usage.py`, `models.py`, `quota.py` | [operations.md](docs/operations.md) |
-| Decisions and their reasons | | [decisions.md](docs/decisions.md) |
-| Course requirements: done and not done | | [requirements-status.md](docs/requirements-status.md) |
+**Knowledge base (agentic RAG).** `app/knowledge/data/` holds our own sourced notes (countries and historical
+issuers with names in many scripts, issuer and currency notes, themes, motif notes). The search agent decides when to
+consult them; a hybrid retriever (aliases, fuzzy match, BM25, character n-grams, rank fusion) answers. Small by
+design: the absence of a note is never evidence. Details: [docs/tools.md](docs/tools.md#retrieval).
 
-**The graph and conditional routing.** One graph run is one customer action (a button or a message). The first
-router (`route_start`) decides by the state and the input alone: buttons go to program-logic nodes without any LLM;
-text goes to `analyze_input`, one structured LLM call that reads the intent and the details. Later routers decide
-by phase and intent (`route_after_analysis`), by the dialogue policy (`route_on_decision`: ask one question, search,
-give an overview, or explain why there is not enough) and by the search outcome. The diagram with every node is in
-[docs/agent-graph.md](docs/agent-graph.md).
-
-**Deterministic steps vs model-selected tools.** Most of the work is fixed program logic: the graph's routing, the
-country and period readers, quotas and budgets, ranking by evidence, the presentation. A model chooses its own tools
-in three places only, each with a fixed tool group: the search agent (`SEARCH_AGENT_TOOLS`: reference notes, the
-catalog searches, ask the customer, finish), the ranking agent (`RANKING_AGENT_TOOLS`: photo similarity, fit, free
-pictures, the final order) and the QA agent (`QA_TOOLS`). The server decides which tools an agent may use and checks
-every call; the model only chooses among them.
-
-**One function call, end to end** (`app/tools/builtin.py`):
-
-```python
-@tool(args_schema=CatalogPlanArgs)
-def search_catalog(option: int = 0, *, config: RunnableConfig) -> dict:
-    """Run ONE of the offered catalog search options (costs one catalog request; only one per message). Returns \
-how many items were found and which of our hypotheses they fit."""
-    return _search(config).run_option(option)
-```
-
-The docstring and `CatalogPlanArgs` are what the model sees. `register_builtin` registers it with its cost and
-availability; `search_agent.run` offers the search group with `model.bind_tools(...)`; the model answers
-`{"name": "search_catalog", "args": {"option": 1}}`; `registry.call` checks the permission again, charges the turn's
-tool budget once, validates the arguments and runs `search_catalog.invoke(args, config=...)`. The run's context
-(chat, the search in progress) travels in LangChain's `config`, so the model can neither see nor set it. The result
-(how many items, which hypotheses they confirm) goes back as a `ToolMessage`. Details: [docs/tools.md](docs/tools.md).
-
-**Memory.** Short-term: catalog (Numista) records live only in process memory per chat and expire after an hour
-without activity (`app/agent/memory.py`), as the Numista terms require. Long-term: PostgreSQL keeps each chat's graph
-state (LangGraph checkpointer, thread id = chat id), the chats, Found, saved photos (only when the customer allows)
-and preferences; never catalog text.
-
-**Catalog data and models.** Models get our own data: the customer's words, our hypotheses, scores and list
-numbers. From a catalog record, only the ranking model gets the item's name, years and Pick or KM number; no model
-gets the Numista N#, a record link or any other field (decision D27). The conversation reaches the models through
-`render.for_model`, which keeps the list numbers and our own names and drops the N# and links that the customer sees.
-
-**Agentic retrieval and the knowledge base.** `app/knowledge/data/` holds our own sourced notes: 284 countries and
-historical issuers in 21 regions (names in many languages and scripts), 16 issuer and currency notes, 28 themes and
-9 motif notes, each with sources. The search agent decides when to call `search_issuer_knowledge`,
-`resolve_currency` or `search_theme_knowledge`; a hybrid retriever (aliases, fuzzy match, BM25, character n-grams,
-rank fusion) answers. The knowledge is small by design: absence of a note is never evidence.
-
-**Observability.** LangSmith traces each message as a `banknote_chat` run with its graph nodes, model calls and
-tool calls, one thread per chat, sent to an agent environment (`LANGSMITH_AGENT_ID`, `LANGSMITH_AGENT_ENVIRONMENT`,
-EU endpoint). The ranking and vision calls appear as metadata only ([docs/operations.md](docs/operations.md)).
-
-**Error handling.** Catalog 429/5xx and timeouts pause the catalog and the reply says so; the request counter
+**Error handling.** Numista 429/5xx and timeouts pause the catalogue and the reply says so; the request counter
 refuses traffic when its store is unavailable (fail closed); a tool error or refusal goes back to the model as an
 observation; a failed ranking keeps the local order; a failed photo reading is an unread photo, not a failed chat;
-actions on an older list are refused; every request gets an answer the page can show. Logs and LangSmith traces
-are redacted; catalog data, photos and keys never reach them.
+actions on an older list are refused; every request gets an answer the page can show.
 
-**Known limitations.**
-- One automatic catalog search per message (2,000 requests a month in Numista's free tier; metadata lists and
-  detail requests are counted separately): a page may not cover everything, and the reply says so.
-- Our identification and the AI suggestions are hypotheses; only a catalog record confirms an item, and matching
-  pictures do not prove the year.
-- The knowledge base is small; no evaluation report (Ragas or DeepEval) measures the answer quality yet.
-- Customers cannot rate answers; nothing is learned from feedback.
+## AI agents and tools
+
+Most of the work is fixed program logic. At five points the graph hands a decision to a **tool-calling agent**, each
+with a fixed tool group that the server checks on every call:
+
+| Agent | Decides |
+|---|---|
+| Search | consult reference notes, which catalogue search to run, ask the customer, or stop |
+| Ranking | compare with the photo, look for free pictures, the final order with reasons |
+| Review | after an unclear search: one more search, one question, or show the results |
+| Goals | history texts and shop searches (provider, strategy), when to stop |
+| QA | answers questions about the listed results, with the same history and shop tools |
+
+**One function call, end to end** (`app/tools/builtin.py`): the model sees the docstring and argument schema of
+`search_catalog(option)`, answers `{"name": "search_catalog", "args": {"option": 1}}`; `registry.call` checks the
+permission, charges the turn's budget, validates the arguments and runs the tool with the run's context in
+LangChain's `config` (which the model can neither see nor set); the result goes back as a `ToolMessage`.
+
+- Agents, their decisions and what Python enforces: [docs/agents.md](docs/agents.md)
+- The graph, routing, state and database: [docs/agent-graph.md](docs/agent-graph.md)
+- Tools, registry, plugins, retrieval: [docs/tools.md](docs/tools.md)
+
+**What models see.** Our own data: the customer's words, our hypotheses, scores and list numbers. From a catalogue
+record only the item's name, years and Pick or KM number, and only where needed (decision D27 in
+[docs/decisions.md](docs/decisions.md)); never the Numista N#, a record link or any other field.
+
+## Getting started locally
+
+Requirements: Docker, GNU Make (Git Bash on Windows), an OpenRouter key and a Google OAuth client.
+
+```sh
+cp .env.example .env      # fill in the keys (never commit .env)
+make start                # web + PostgreSQL in Docker, http://localhost:5000
+make help                 # every command
+```
+
+`make stop`, `make restart`, `make logs` and `make build` manage the containers. `make knowledge` validates the
+reference data and builds the retrieval index offline. Without `OPENROUTER_API_KEY` the chat pages say the assistant
+is not configured. Without `FLASK_SECRET_KEY` the app starts only with `FLASK_DEBUG=1` (or in tests).
+
+## External services
+
+| Service | Needed for | Required? |
+|---|---|---|
+| Google OAuth | sign-in (website and Android app) | yes |
+| OpenRouter | every model call; also its web search for shop offers | yes (without it the chat is off) |
+| Numista API | the catalogue | no: without a key, made-up "Demo Republic" items are used |
+| Wikimedia Commons | free pictures of the results (no key) | used automatically |
+| Smithsonian Open Access | museum pictures and records | no: only with `SMITHSONIAN_API_KEY` |
+| Tavily | one of the two shop search providers | no: without it the agent has OpenRouter's web search only |
+| LangSmith | tracing | no |
+| PostgreSQL | persistence | locally via Docker Compose; without `DATABASE_URL`, memory only |
+
+## Configuration
+
+All settings are environment variables (`config.py`, documented in `.env.example`). In production they come from
+GitHub secrets and variables through the deploy workflow; empty ones are not written, so the defaults below apply.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_MODEL`, `LLM_MODEL_CHOICES` | `google/gemini-3.8-flash`; one Claude Haiku entry | default model; models a customer may choose (`id\|Label\|capabilities`, `;`-separated) |
+| `LLM_USER_DAILY_LIMIT` | 150 | AI model calls one customer may cause per UTC day |
+| `OFFERS_USER_DAILY_LIMIT` | 100 | shop provider requests (Tavily and OpenRouter web search together) per customer and UTC day |
+| `NUMISTA_MONTHLY_LIMIT`, `NUMISTA_SAFETY_RESERVE` | 2000, 100 | the app stops Numista requests at limit − reserve per calendar month (UTC) |
+| `NUMISTA_USER_DAILY_LIMIT` | 40 | Numista requests one customer may cause per UTC day |
+| `NUMISTA_USAGE_OFFSET` | empty | `YYYY-MM:N`: requests made that month outside the app's counter |
+| `DATABASE_URL` | empty (memory) | PostgreSQL connection |
+| `DEVELOPER_EMAILS` | empty | accounts that may download a chat's developer log |
+| `LANGSMITH_*` | tracing off | see [docs/operations.md](docs/operations.md#observability) |
+
+Limits, quotas and costs in detail: [docs/operations.md](docs/operations.md).
+
+## Tests
+
+Offline (no keys, no network, no cost). Build the test image once:
+
+```sh
+make test-image           # builds banknoteai-test (needs the network for pip)
+make test                 # unit tests: -m "not integration and not llm"
+make test-integration     # graph, chat service, web app and a throwaway PostgreSQL
+```
+
+Both run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
+is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models are scripted and HTTP sessions are
+fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the built image.
+
+**Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
+OpenRouter with the key from `.env`; nothing else is reachable (synthetic catalogue, no Numista, Commons, Google or
+LangSmith). They run only when invoked, never in CI, within their own budget: `LIVE_LLM_DAILY_LIMIT` (default 100
+requests per Europe/Berlin day) and `LIVE_LLM_RUN_LIMIT` (default 50 per run), counted in the git-ignored
+`.live-llm-budget.json`. `make llm-budget` shows usage, tokens and the reported cost; `make llm-budget-reset
+CONFIRM=yes` renews today's allowance by hand. `make test-llm-extended GROUP=<group>` runs the extended scenario
+groups (`tests/live/extended/README.md`). This budget is separate from the application's per-customer limits.
+
+## Privacy and data handling
+
+- **Sent to OpenRouter** (and the model provider it routes to): the customer's recent messages, our hypotheses and
+  list numbers, photos for a search by photo (reduced to at most 1280 px, re-encoded as JPEG without EXIF), and for
+  ranking the name, years and Pick/KM number of catalogue results. Never the account, name or e-mail.
+- **Sent to Numista:** search parameters only (issuer, years, face value, catalogue number, a few search words).
+- **Sent to shop search providers** (only when buying is a goal or asked for): search words built by the server from
+  our identification; page titles and snippets they return are checked by one model call.
+- **Kept only in memory:** catalogue records (one hour of inactivity), reduced photos for the picture check (one
+  hour), shop search candidates; never in the database, logs or model input beyond D27.
+- **Stored:** account (Google id, name, e-mail), chats, results and Found, settings, usage records without content,
+  photos only with **Save my photos** (off by default). Deleting a chat, **Clear all data in the account** and
+  **Remove my account** delete them; LangSmith traces and today's pseudonymous counters are not deleted with the
+  account.
+- **Logs and traces** are redacted (keys, tokens, e-mails); the ranking and photo steps are traced as metadata only.
+
+Full data flow, retention and deletion: [docs/operations.md](docs/operations.md#data-flow-and-privacy). The
+customer-facing text is the website's Privacy Policy (`/privacy`).
+
+## Known limitations
+
+- **Catalogue coverage:** one automatic Numista search per message (at most one more after an unclear result) on the
+  free plan's monthly allowance; one page of results may not cover everything, and the reply says so. Without a
+  Numista key only demo items exist.
+- **Visual comparison:** the local photo comparison (OpenCV) and the model's picture check help order results, but
+  matching pictures do not prove the year or the variant; blurred or partial photos read poorly.
+- **LLM errors:** our identification and AI suggestions are hypotheses and can be wrong; only a catalogue record
+  confirms an item. The server validates model output, but wording and judgement can still be off.
+- **Web search quality:** shop offers depend on what Tavily or Exa return; pages are checked by rules and one model
+  call, so a relevant offer may be missed and prices are shown only as the page states them.
+- **No evaluation report** (Ragas or DeepEval) measures answer quality yet; no answer ratings or learning from
+  feedback.
+- **Single process:** one gunicorn worker (short-term memory and sign-in codes live in that process).
 - English only.
 
-**Possible improvements:** an evaluation set with a Ragas or DeepEval report; answer ratings used to tune the
-prompts; a larger knowledge base with embeddings (e5, prepared in `requirements-e5.txt`, not measured); more
-catalog coverage per request where the terms allow.
+**Possible improvements:** an evaluation set with a Ragas or DeepEval report; answer ratings used to tune prompts; a
+larger knowledge base with embeddings (e5, prepared in `requirements-e5.txt`, not measured).
+
+## More documentation
+
+| Document | Content |
+|---|---|
+| [docs/agents.md](docs/agents.md) | the five agents, what they decide, what Python enforces |
+| [docs/agent-graph.md](docs/agent-graph.md) | LangGraph graph, routing, state, database, developer log |
+| [docs/tools.md](docs/tools.md) | tools, registry, plugins, retrieval |
+| [docs/images.md](docs/images.md) | search by photo |
+| [docs/operations.md](docs/operations.md) | limits, quotas, costs, data flow and privacy, observability, tests |
+| [docs/mobile-app.md](docs/mobile-app.md) | the Android app's API contract and sign-in |
+| [docs/nginx-logging.md](docs/nginx-logging.md) | reverse proxy logging |
+| [docs/examples.md](docs/examples.md) | common use cases |
+| [docs/decisions.md](docs/decisions.md) | decision records |
+| [docs/requirements-status.md](docs/requirements-status.md) | the course requirements: done and not done |
