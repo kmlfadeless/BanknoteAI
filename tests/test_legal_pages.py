@@ -26,7 +26,7 @@ def test_the_signed_out_home_page_names_the_author_the_project_and_the_ai(client
     heading = page.index("<h1>What is this banknote?</h1>")
     byline = page.index('An educational AI project by <a href="https://lozhkin.dev"')
     assert heading < byline < page.index("Upload a photo of a banknote")
-    assert "free, non-commercial, experimental project" in page and "AI Engineering programme at Turing College" in page
+    assert "free, non-commercial, experimental project" in page
     assert "You are talking to an artificial intelligence" in page and "can be wrong" in page
 
 
@@ -83,7 +83,7 @@ def test_the_signed_in_home_page_also_names_the_author_the_project_and_the_ai(cl
         session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann Lee"}
     page = flat(client.get("/"))
     assert page.index("<h1>Welcome back, Ann</h1>") < page.index('An educational AI project by <a href="https://lozhkin.dev"')
-    assert "free, non-commercial, experimental project" in page and "AI Engineering programme at Turing College" in page
+    assert "free, non-commercial, experimental project" in page
     assert "You are talking to an artificial intelligence" in page and "Sign in with Google" not in page
 
 

@@ -45,9 +45,9 @@ Worked examples: [docs/examples.md](docs/examples.md).
 
 - **Website:** https://banknote.lozhkin.dev is deployed from the `main` branch: GitHub Actions
   (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Publishing the image and
-  deploying run only in this repository (`kmlfadeless/BanknoteAI`); a copy elsewhere, such as the course submission
-  repository, builds, tests and checks the start-up only. Work on another branch reaches the site only once it is
-  merged into `main` and that deployment has succeeded.
+  deploying run only in this repository (`kmlfadeless/BanknoteAI`); a copy elsewhere, such as a fork, builds, tests
+  and checks the start-up only. Work on another branch reaches the site only once it is merged into `main` and that
+  deployment has succeeded.
 - **Android app:** a separate Kivy repository (`BanknoteAI-mobile`). It has no logic of its own: it calls this
   backend's `/api/` routes with a Bearer token, so search, limits and data rules stay on the server. The APK is
   offered on `/mobile-app`. API contract and sign-in: [docs/mobile-app.md](docs/mobile-app.md).
@@ -248,4 +248,4 @@ larger knowledge base with embeddings (e5, prepared in `requirements-e5.txt`, no
 | [docs/nginx-logging.md](docs/nginx-logging.md) | reverse proxy logging |
 | [docs/examples.md](docs/examples.md) | common use cases |
 | [docs/decisions.md](docs/decisions.md) | decision records |
-| [docs/requirements-status.md](docs/requirements-status.md) | the course requirements: done and not done |
+| [docs/features-and-limitations.md](docs/features-and-limitations.md) | what the app does, and what it does not do |

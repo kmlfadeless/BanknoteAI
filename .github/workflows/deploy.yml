@@ -4,7 +4,7 @@
 #   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
 #
 # Publishing and deploying run only in the production repository (kmlfadeless/BanknoteAI). A copy of this
-# repository elsewhere (for example the course submission repository) builds, tests and checks the start-up only.
+# repository elsewhere (for example a fork) builds, tests and checks the start-up only.
 #
 # The server side (user, forced command, Compose project, nginx, certificate) is the `banknote_app` role of the
 # infrastructure repository (docs/banknote-app.md). The deploy key can only run `/usr/local/bin/banknote-deploy`,

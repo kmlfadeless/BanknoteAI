@@ -848,4 +848,4 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 
 - Database backups on the production server (PostgreSQL runs there; it has no backups yet).
 - Rating of answers and an evaluation report (Ragas or DeepEval): see
-  [requirements-status.md](requirements-status.md).
+  [features-and-limitations.md](features-and-limitations.md).

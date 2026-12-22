@@ -49,7 +49,7 @@ refused.
 
 **D9. Models come from an allowlist with role defaults.**
 Customers choose from configured models only. Roles fall back when a capability is missing.
-*Why:* the course asks for model choice, but developer settings stay separate from the user experience.
+*Why:* customers get a simple choice of model, while developer settings stay separate from the user experience.
 
 **D10. The test suite runs offline by default.**
 *Why:* no keys, no paid calls and no live catalog requests during development.

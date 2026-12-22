@@ -1,6 +1,6 @@
 # AI architecture: agents, decisions and boundaries
 
-This is the reviewer's entry point to the AI side of BanknoteAI. The graph itself (nodes, edges, phases, the
+This is the entry point to the AI side of BanknoteAI. The graph itself (nodes, edges, phases, the
 dialogue policy) is drawn in [agent-graph.md](agent-graph.md); the tools, the registry, the photo-comparison
 measurements and the retrieval index are in [tools.md](tools.md).
 
