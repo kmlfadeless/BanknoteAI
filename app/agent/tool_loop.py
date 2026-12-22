@@ -58,7 +58,9 @@ def _checked(reply: object) -> AIMessage:
         raise MalformedReply
     seen = set()
     for call in reply.tool_calls:
-        if not isinstance(call, dict) or not isinstance(call.get("args") or {}, dict):
+        if not isinstance(call, dict):
+            raise MalformedReply
+        if call.get("args") is not None and not isinstance(call["args"], dict):  # none at all means no arguments
             raise MalformedReply
         if not all(isinstance(call.get(key), str) and call[key].strip() for key in ("name", "id")):
             raise MalformedReply

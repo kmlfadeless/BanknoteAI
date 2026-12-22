@@ -160,7 +160,7 @@ prompts:
     description. Never list an item you are not sure shows it, and never invent a physical trait (a vertical or large
     rectangular note is not an unusual shape): fewer items, or an empty list, is better than a guess.
 
-  # {reason} of CLARIFY_SYSTEM (app/agent/graph.py).
+  # {reason} of CLARIFY_SYSTEM (app/agent/nodes/clarify.py).
   REASON_TOO_BROAD: |-
     The description so far is too broad to search.
 

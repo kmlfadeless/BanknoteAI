@@ -205,3 +205,16 @@ def test_an_unusable_reply_is_a_provider_failure_and_none_of_its_calls_runs(repl
 def test_a_call_without_arguments_is_usable():
     loop = loop_of(Model(raw({"name": "picky", "args": None, "id": "c0"}, {"name": "picky", "id": "c1"})))
     assert [loop.run_tool(call).code for call in loop.next_calls()] == ["not_in_list"] * 2
+
+
+@pytest.mark.parametrize("args", [False, 0, 0.0, "", [], (), True, 1, "number=1", [1]], ids=repr)
+@pytest.mark.parametrize("batch", [
+    lambda bad: (bad,), lambda bad: (bad, GOOD), lambda bad: (GOOD, bad), lambda bad: (GOOD, bad, GOOD | {"id": "c2"})],
+    ids=["alone", "first", "last", "between"])
+def test_arguments_of_another_type_stop_the_whole_batch_also_when_empty(batch, args):
+    """Only missing arguments (or None) mean "no arguments": an empty value of another type is a malformed call."""
+    model, turn = Model(raw(*batch({"name": "look_up", "args": args, "id": "c1"}))), budget.TurnBudget()
+    loop = loop_of(model)
+    with budget.opened(turn):
+        assert drain(loop) == []
+    assert loop.outcome == "provider_error" and not RAN and turn.used == {"model_calls": 1}
