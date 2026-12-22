@@ -843,101 +843,132 @@ def _not_a_shop(site: str) -> bool:
             or bool(_REFERENCE_HOST.search(site)))
 
 
-def _check(c: Candidate, facts: ShopFacts) -> None:  # noqa: C901
-    """The deterministic layer: obvious conflicts, and the positive evidence a relevant offer needs."""
-    if not c.url.startswith("https://"):
-        return _reject(c, "not_https")
-    if _not_a_shop(c.site):
-        return _reject(c, "reference_site")
-    parsed = urlparse(c.url)
-    if _LIST_PATH.search(parsed.path) or any(p in parse_qs(parsed.query) for p in _LIST_PARAMS):
-        return _reject(c, "search_or_category_page")
-    if _ARTICLE_PATH.search(parsed.path):
-        return _reject(c, "informational_page")
-    if REPLICA.search(c.title) or REPLICA.search(c.snippet[:200]):
-        return _reject(c, "replica_or_souvenir")
-    if COMPLETED.search(f"{c.title} {c.snippet}"):
-        return _reject(c, "completed_listing")
-    if facts.kind == "banknote" and _COIN_WORDS.search(c.title) and not _NOTE_WORDS.search(c.title):
-        return _reject(c, "wrong_item_type")
-    if facts.kind == "coin" and _NOTE_WORDS.search(c.title) and not _COIN_WORDS.search(c.title):
-        return _reject(c, "wrong_item_type")
-    # Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion").
+def _check(c: Candidate, facts: ShopFacts) -> None:
+    """The deterministic layer: obvious conflicts, and the positive evidence a relevant offer needs. Each function
+    below judges one thing, notes what fits in `c.matches`, and names a conflict or a doubt by its reason code."""
+    if reason := _unusable_page(c) or _other_kind(c, facts):
+        return _reject(c, reason)
     value = facts.value.split()[0] if facts.value else ""
-    values = _face_values(c.title, facts.currency_pattern())
-    if value and values and value not in values:  # without our face value, a stated one is no conflict
+    if _value_conflicts(c, facts, value):
         return _reject(c, "other_denomination")
-    if value in values or (value and re.search(rf"(?<![\d.,]){re.escape(value)}(?![\d.,])", c.title)
-                           and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
-        c.matches.append("value")
     if _issuer_in(facts, f"{c.title} {c.snippet}"):
         c.matches.append("issuer")
-    # Year: the title's years against ours, then the type's (another date of the same type: a partial match);
-    # without ours, the title's years against the catalog entry's. Years elsewhere on the page (a shipping date, a
-    # copyright line) are never issue years, except where they fall in our own range (the snippet check below).
-    ours_years, type_years = facts.year_range(), facts.year_range(of_type=True)
-    years = [int(y) for y in _YEAR.findall(c.title)]
-    other_date = other_entry = False
-    entry = facts.entry_range()  # this catalog entry's own years: another entry of our identification differs
-    one_year = False  # the matched year is the one year of ours or of the entry (else only compatible)
-    if years and ours_years:
-        inside = [y for y in years if ours_years[0] <= y <= ours_years[1]]
-        if inside:
-            c.matches.append("year")
-            other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
-            one_year = ours_years[0] == ours_years[1] or (bool(entry) and entry[0] == entry[1])
-        elif type_years and any(type_years[0] <= y <= type_years[1] for y in years):
-            other_date = True
-        else:
-            return _reject(c, "other_year")
-    elif years and entry:  # no year of ours: the catalog entry's years (local only) against the title's years
-        if any(entry[0] <= y <= entry[1] for y in years):
-            c.matches.append("year")
-            one_year = entry[0] == entry[1]
-        else:  # stated, and outside this entry's issue period: never this entry's offer (another entry may be)
-            other_entry = True
-    elif ours_years and (inside := [int(y) for y in _YEAR.findall(c.snippet)
-                                    if ours_years[0] <= int(y) <= ours_years[1]]):
-        c.matches.append("year")
-        other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
-        one_year = ours_years[0] == ours_years[1]
-    # Catalogue reference (see ref_match): exact is strong evidence; the bare number of the type ("119" for 119A)
-    # is weaker; another number, or another variety without our year, is a conflict when the title says so.
-    ours = facts.reference()
-    pattern = _REF.get(facts.kind)
-    variety_differs = False
-    if ours and pattern:
-        in_title = [ref_match(ours, (m.group(1), m.group(2).lower())) for m in pattern.finditer(c.title)]
-        if in_title and "exact" not in in_title and "number" not in in_title:
-            if "other_variety" not in in_title or "year" not in c.matches:
-                return _reject(c, "other_catalogue_number")
-            variety_differs = True
-        found = [ref_match(ours, (m.group(1), m.group(2).lower()))
-                 for m in pattern.finditer(f"{c.title} {c.snippet}")]
-        if "exact" in found:
-            c.matches.append("catalogue_reference")
-        elif "number" in found:
-            c.matches.append("catalogue_number_only")
+    year_doubt, one_year = _year_evidence(c, facts)
+    if year_doubt == "other_year":
+        return _reject(c, year_doubt)
+    number_doubt = _reference_evidence(c, facts)
+    if number_doubt == "other_catalogue_number":
+        return _reject(c, number_doubt)
     if value and "value" not in c.matches:
         return _reject(c, "no_matching_face_value")
     if not value and "issuer" not in c.matches:  # no face value of ours: the issuer must be on the page
         return _reject(c, "no_matching_issuer")
-    if other_date:
-        c.verdict, c.reason = "partial", "other_date_of_this_type"
-    elif other_entry:
-        c.verdict, c.reason = "partial", "year_of_another_catalog_entry"
-    elif variety_differs:
-        c.verdict, c.reason = "partial", "catalogue_variety_differs"
+    return _grade(c, year_doubt or number_doubt, exact=bool(value) and one_year, known_value=bool(value))
+
+
+def _unusable_page(c: Candidate) -> str:
+    """Why this page cannot be a genuine listing for sale, whatever the item ("" when it can)."""
+    parsed = urlparse(c.url)
+    if not c.url.startswith("https://"):
+        return "not_https"
+    if _not_a_shop(c.site):
+        return "reference_site"
+    if _LIST_PATH.search(parsed.path) or any(p in parse_qs(parsed.query) for p in _LIST_PARAMS):
+        return "search_or_category_page"
+    if _ARTICLE_PATH.search(parsed.path):
+        return "informational_page"
+    if REPLICA.search(c.title) or REPLICA.search(c.snippet[:200]):
+        return "replica_or_souvenir"
+    if COMPLETED.search(f"{c.title} {c.snippet}"):
+        return "completed_listing"
+    return ""
+
+
+def _other_kind(c: Candidate, facts: ShopFacts) -> str:
+    """A title that names only the other kind of item: a coin for our banknote, a banknote for our coin."""
+    ours, other = (_NOTE_WORDS, _COIN_WORDS) if facts.kind == "banknote" else (_COIN_WORDS, _NOTE_WORDS)
+    named = facts.kind in ("banknote", "coin") and other.search(c.title) and not ours.search(c.title)
+    return "wrong_item_type" if named else ""
+
+
+def _value_conflicts(c: Candidate, facts: ShopFacts, value: str) -> bool:
+    """Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion"). Without
+    our face value (""), a stated one is no conflict."""
+    values = _face_values(c.title, facts.currency_pattern())
+    if value and values and value not in values:
+        return True
+    if value in values or (value and re.search(rf"(?<![\d.,]){re.escape(value)}(?![\d.,])", c.title)
+                           and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
+        c.matches.append("value")
+    return False
+
+
+def _year_evidence(c: Candidate, facts: ShopFacts) -> tuple[str, bool]:
+    """(the conflict or doubt, whether the matched year is the one year of ours or of the entry, else it is only
+    compatible). The title's years against ours, then the type's (another date of the same type: a partial match);
+    without ours, against the catalog entry's (local only). Years elsewhere on the page (a shipping date, a copyright
+    line) are never issue years, except where the title has none and they fall in our own range."""
+    ours, of_type = facts.year_range(), facts.year_range(of_type=True)
+    entry = facts.entry_range()  # this catalog entry's own years: another entry of our identification differs
+
+    def within(years: list[int], span: tuple[int, int] | None) -> list[int]:
+        return [y for y in years if span and span[0] <= y <= span[1]]
+
+    in_title = [int(y) for y in _YEAR.findall(c.title)]
+    if in_title and not ours:
+        if not entry:
+            return "", False
+        if not within(in_title, entry):  # never this entry's offer (another entry may be)
+            return "year_of_another_catalog_entry", False
+        c.matches.append("year")
+        return "", entry[0] == entry[1]
+    fitting = within(in_title or [int(y) for y in _YEAR.findall(c.snippet)], ours)
+    if not fitting:
+        if not in_title:
+            return "", False
+        return ("other_date_of_this_type" if within(in_title, of_type) else "other_year"), False
+    c.matches.append("year")
+    one_year = ours[0] == ours[1] or bool(in_title and entry and entry[0] == entry[1])
+    return ("year_of_another_catalog_entry" if entry and not within(fitting, entry) else ""), one_year
+
+
+def _reference_evidence(c: Candidate, facts: ShopFacts) -> str:
+    """The conflict or doubt in the catalogue number (see ref_match): exact is strong evidence; the bare number of the
+    type ("119" for 119A) is weaker; another number, or another variety without our year, is a conflict when the title
+    says so."""
+    ours, pattern = facts.reference(), _REF.get(facts.kind)
+    if not ours or not pattern:
+        return ""
+
+    def compared(text: str) -> list[str]:
+        return [ref_match(ours, (m.group(1), m.group(2).lower())) for m in pattern.finditer(text)]
+
+    in_title, doubt = compared(c.title), ""
+    if in_title and "exact" not in in_title and "number" not in in_title:
+        if "other_variety" not in in_title or "year" not in c.matches:
+            return "other_catalogue_number"
+        doubt = "catalogue_variety_differs"
+    found = compared(f"{c.title} {c.snippet}")
+    if "exact" in found:
+        c.matches.append("catalogue_reference")
+    elif "number" in found:
+        c.matches.append("catalogue_number_only")
+    return doubt
+
+
+def _grade(c: Candidate, doubt: str, exact: bool, known_value: bool) -> None:
+    """The verdict on a page without a conflict. exact: its year is the one year of our item. A year inside a range
+    of several years is compatible, not the exact variant (2013 in 2006-2015). Without a face value of ours (""
+    unknown; "0" is a known one) never exact, not even with our catalogue number."""
+    if doubt:
+        c.verdict, c.reason = "partial", doubt
     elif "year" in c.matches or "catalogue_reference" in c.matches:
-        # A year inside a range of several years is compatible, not the exact variant (2013 in 2006-2015).
-        # No face value of ours ("" unknown; "0" is a known one): never exact, not even with our catalogue number.
-        exact = bool(value) and ("catalogue_reference" in c.matches or one_year)
+        exact = exact or (known_value and "catalogue_reference" in c.matches)
         c.verdict, c.fit = "relevant", "exact_issue" if exact else "same_type"
     elif "catalogue_number_only" in c.matches:
         c.verdict, c.reason = "partial", "reference_less_specific"
     else:  # a missing fact is not a conflict: the semantic check may find it the same type (_apply_judgement)
         c.verdict, c.reason = "partial", "issue_not_stated"
-    return None
 
 
 def ref_match(ours: tuple[str, str], found: tuple[str, str]) -> str:

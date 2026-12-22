@@ -1,6 +1,8 @@
 """Shop offers (app/services/offers.py): ONE provider request per tool call; the query built by the server from
 permitted, verified facts in the customer's profile country; every page a provider returns is a candidate that is
 checked before it is shown. Regression cases from the first production test (Ukraine, 10 hryven 2013, P-119A)."""
+from dataclasses import replace
+
 import pytest
 import requests
 
@@ -302,3 +304,92 @@ def test_a_bare_type_number_is_weaker_evidence_than_the_exact_reference():
     assert verdict("Ukraine 10 Hryven 2013 P-119b UNC") == ("partial", "catalogue_variety_differs")
     assert verdict("Ukraine 10 Hryven P-119b UNC") == ("rejected", "other_catalogue_number")
     assert verdict("Ukraine 10 Hryven 2013 P-139 UNC") == ("rejected", "other_catalogue_number")
+
+
+# --- One check at a time ----------------------------------------------------------------------------------------------
+def listing(title="Ukraine 10 Hryven 2013", url="https://shop.example.de/item/1", snippet=""):
+    return offers._candidate(title, url, snippet)
+
+
+@pytest.mark.parametrize("fields, reason", [
+    ({}, ""), ({"url": "http://shop.example.de/item/1"}, "not_https"),
+    ({"url": "https://en.wikipedia.org/x"}, "reference_site"),
+    ({"url": "https://www.pinterest.de/pin/1"}, "reference_site"),
+    ({"url": "https://shop.example.de/search/10"}, "search_or_category_page"),
+    ({"url": "https://shop.example.de/all?q=10"}, "search_or_category_page"),
+    ({"url": "https://shop.example.de/blog/10"}, "informational_page"),
+    ({"title": "10 Hryven replica"}, "replica_or_souvenir"),
+    ({"snippet": "A replica of the note"}, "replica_or_souvenir"),
+    ({"snippet": "x" * 250 + " replica"}, ""),  # far down the page: about something else
+    ({"snippet": "This item has been sold"}, "completed_listing")])
+def test_a_page_that_is_no_listing_for_sale(fields, reason):
+    assert offers._unusable_page(listing(**fields)) == reason
+
+
+@pytest.mark.parametrize("kind, title, reason", [
+    ("banknote", "10 Hryven coin", "wrong_item_type"), ("banknote", "10 Hryven banknote and coin", ""),
+    ("banknote", "10 Hryven", ""), ("coin", "10 Hryven banknote", "wrong_item_type"), ("coin", "10 Hryven Münze", "")])
+def test_the_other_kind_of_item(kind, title, reason):
+    assert offers._other_kind(listing(title), replace(HRYVEN, kind=kind)) == reason
+
+
+@pytest.mark.parametrize("title, value, conflict, matches", [
+    ("10 Hryven", "10", False, ["value"]), ("50 Hryven", "10", True, []), ("Hryven UNC", "10", False, []),
+    ("Ukraine No. 10", "10", False, ["value"]), ("Lot 10", "10", False, []), ("50 Hryven", "", False, [])])
+def test_the_face_value_in_the_title(title, value, conflict, matches):
+    page = listing(title)
+    assert offers._value_conflicts(page, HRYVEN, value) is conflict and page.matches == matches
+
+
+OTHER_DATE, OTHER_ENTRY = "other_date_of_this_type", "year_of_another_catalog_entry"
+
+
+@pytest.mark.parametrize("ours, entry, title, snippet, doubt, one_year, matched", [
+    ("2013", "2006-2015", "10 Hryven 2013", "", "", True, True),
+    ("2006-2015", "2006-2015", "10 Hryven 2013", "", "", False, True),  # only compatible with a range
+    ("2006-2015", "2013", "10 Hryven 2013", "", "", True, True),  # the one year of the catalog entry
+    ("2006-2015", "2004-2006", "10 Hryven 2013", "", OTHER_ENTRY, False, True),
+    ("2013", "2006-2015", "10 Hryven 2006", "", OTHER_DATE, False, False),
+    ("2013", "2006-2015", "10 Hryven 1961", "", "other_year", False, False),
+    ("", "2013", "10 Hryven 2013", "", "", True, True), ("", "2013", "10 Hryven 2006", "", OTHER_ENTRY, False, False),
+    ("", "", "10 Hryven 2013", "", "", False, False), ("2013", "", "10 Hryven", "", "", False, False),
+    ("2013", "", "10 Hryven", "issued 2013", "", True, True),
+    ("2013", "", "10 Hryven", "shipped 2024", "", False, False),  # not an issue year: no conflict
+    ("2013", "2006-2015", "10 Hryven 2006", "issued 2013", OTHER_DATE, False, False),  # the title decides
+    ("2006-2015", "2013", "10 Hryven", "issued 2013", "", False, True)])
+def test_the_year(ours, entry, title, snippet, doubt, one_year, matched):
+    page = listing(title, snippet=snippet)
+    assert offers._year_evidence(page, replace(HRYVEN, years=ours, type_years=entry)) == (doubt, one_year)
+    assert ("year" in page.matches) is matched
+
+
+@pytest.mark.parametrize("title, snippet, known, doubt, matches", [
+    ("P-119A", "", [], "", ["catalogue_reference"]), ("P-119", "", [], "", ["catalogue_number_only"]),
+    ("P-119", "Pick 119A", [], "", ["catalogue_reference"]), ("P-119b", "", [], "other_catalogue_number", []),
+    ("P-119b", "", ["year"], "catalogue_variety_differs", ["year"]),
+    ("P-120", "", ["year"], "other_catalogue_number", ["year"]), ("UNC", "similar: P-120", [], "", [])])
+def test_the_catalogue_number(title, snippet, known, doubt, matches):
+    page = listing(title, snippet=snippet)
+    page.matches = list(known)
+    assert offers._reference_evidence(page, HRYVEN) == doubt and page.matches == matches
+
+
+@pytest.mark.parametrize("matches, doubt, exact, known_value, verdict", [
+    (["value", "year"], "", True, True, ("relevant", "", "exact_issue")),
+    (["value", "year"], "", False, True, ("relevant", "", "same_type")),
+    (["value", "catalogue_reference"], "", False, True, ("relevant", "", "exact_issue")),
+    (["issuer", "catalogue_reference"], "", False, False, ("relevant", "", "same_type")),
+    (["value", "year"], OTHER_ENTRY, True, True, ("partial", OTHER_ENTRY, "")),  # a doubt outweighs every match
+    (["value", "catalogue_number_only"], "", False, True, ("partial", "reference_less_specific", "")),
+    (["value"], "", False, True, ("partial", "issue_not_stated", ""))])
+def test_the_verdict_never_claims_more_than_the_evidence(matches, doubt, exact, known_value, verdict):
+    page = listing()
+    page.matches = matches
+    offers._grade(page, doubt, exact, known_value)
+    assert (page.verdict, page.reason, page.fit) == verdict
+
+
+def test_the_first_conflict_is_the_reason():
+    page = listing("50 Hryven replica 1961 P-7")
+    offers._check(page, HRYVEN)
+    assert (page.verdict, page.reason, page.matches) == ("rejected", "replica_or_souvenir", [])
