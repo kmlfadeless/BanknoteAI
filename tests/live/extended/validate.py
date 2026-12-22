@@ -305,6 +305,7 @@ def replay_controls():
         before = source.read_bytes()
         rows, model, extra = replay(source)
         assert source.read_bytes() == before and extra["source"]["rubric_version"] == 1
+        assert extra["prompt_version"] is None  # not the active one: the source did not record it
         legacy, changed, long, short = rows
         assert "legacy" in legacy["warnings"][0] and legacy["status"] == "PASS"  # no rule needed the pages
         assert changed["status"] == "PASS" and "fingerprint" in changed["replay"]  # copied, not re-scored
@@ -327,6 +328,7 @@ def report_controls():
         path = write_report(rows, "offline", Path(folder))
         data = json.loads(path.read_text())
         assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 5
+        assert data["prompt_version"] == prompts.version()
         assert data["git_commit"] == git_commit() and len(data["dataset_sha256"]) == 64
         assert write_report(rows, "offline", Path(folder)) != path and json.loads(path.read_text()) == data
 

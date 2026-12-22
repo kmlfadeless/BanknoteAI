@@ -267,12 +267,13 @@ class VisionAnalyzer:
 
 def _metadata_run(name: str, config: dict | None, inputs: dict):
     """A LangSmith run that only says a vision call happened: counts in, counts out, time and errors; never a
-    picture or a reading. The caller's chat (config metadata `thread_id`) puts it in the chat's thread."""
+    picture or a reading, and the prompt version. The caller's chat (config metadata `thread_id`) puts it in the
+    chat's thread."""
     from langsmith import trace
 
     thread = ((config or {}).get("metadata") or {}).get("thread_id")
     return trace(name, run_type="chain", inputs=inputs, tags=["metadata_only"],
-                 metadata={"thread_id": thread} if thread else None)
+                 metadata={"prompt_version": prompts.version()} | ({"thread_id": thread} if thread else {}))
 
 
 # --- From readings to the search ---------------------------------------------------------------------------------

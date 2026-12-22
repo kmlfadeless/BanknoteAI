@@ -41,7 +41,7 @@ transcripts are saved. Numbers are per-scenario deltas from the existing request
 reported USD subtotal with a missing-price count, or null when wholly unavailable. The retry count
 observes the application's shorter identification retry. Transport retries remain off.
 
-Each new report stores `run: "live"`, the SHA-256 of `scenarios.json`, rubric version 5, each row's scenario fingerprint and the
+Each new report stores `run: "live"`, the prompt version, the SHA-256 of `scenarios.json`, rubric version 5, each row's scenario fingerprint and the
 application Git HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive
 creation. Earlier reports retain their original rubric (rubric 1 reports have no version field) and
 should be compared by scenario and turn, or replayed (below).
@@ -193,6 +193,14 @@ source did not record (rubric 1 lacks pages, cached IDs and four signals) is mar
 unrecorded …` and is unverifiable. An independent recorded violation still fails. Rows without turns, from
 another dataset version or stopped by an error are copied unchanged with a `replay` note. Older reports
 have only usage counters, so their failed-call counts cannot exclude manual interrupts.
+
+## Comparing prompt versions
+
+`PROMPT_VERSION=1.1.0 make test-llm-extended GROUP=visual` runs the scenarios with another prompt version (paid).
+`make compare-prompts REPORTS="<report> <report> ..."` compares saved reports by version, offline (`compare.py`).
+Only scenarios with the same fingerprint that every version attempted count; reports of different models or rubrics
+are refused (replay older ones first). A replay keeps the prompt version of its source. See
+[docs/prompts.md](../../../docs/prompts.md).
 
 ## Offline validation
 

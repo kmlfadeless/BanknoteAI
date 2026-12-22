@@ -23,6 +23,7 @@ help:
 	$(info - test-integration  Offline integration tests: graph, chat service, web app, throwaway database)
 	$(info - api-fixtures      Write the synthetic /api/ responses to tests/fixtures/api (for the app's tests))
 	$(info - test-llm          Live model tests through OpenRouter: explicit only, within the daily and per-run limits)
+	$(info - compare-prompts   Compare prompt versions from saved evaluation reports: REPORTS="A.json B.json")
 	$(info - llm-budget        Live test budget: today's usage, remaining, limits, lifetime tokens and cost)
 	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
 	$(info )
@@ -123,6 +124,13 @@ lock: export MSYS_NO_PATHCONV := 1
 lock:
 	docker build --target uv -t banknoteai-uv .
 	docker run --rm -v "$(CURDIR):/app" banknoteai-uv uv lock $(ARGS)
+
+# Compare prompt versions on identical scenarios, from saved reports of test-llm-extended (docs/prompts.md): no model
+# calls. make compare-prompts REPORTS="tests/live/extended/reports/A.json tests/live/extended/reports/B.json"
+.PHONY: compare-prompts
+compare-prompts: export MSYS_NO_PATHCONV := 1
+compare-prompts:
+	$(CHECK_RUN) --network none -e BANKNOTEAI_NO_DOTENV=1 banknoteai-test python -m tests.live.extended.compare $(REPORTS)
 
 .PHONY: test-llm-extended
 EXTENDED_GROUPS := visual historical territories ambiguous denominations discovery dialogue

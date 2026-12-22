@@ -16,11 +16,12 @@ OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-$(sed -n 's/^OPENROUTER_API_KEY=//p' .e
 LLM_MODEL=${LLM_MODEL:-$(sed -n 's/^LLM_MODEL=//p' .env 2>/dev/null | tail -n 1 | tr -d '"\r')}
 LIVE_LLM_DAILY_LIMIT=${LIVE_LLM_DAILY_LIMIT:-$(sed -n 's/^LIVE_LLM_DAILY_LIMIT=//p' .env 2>/dev/null | tail -n 1 | tr -d '"\r ')}
 LIVE_LLM_RUN_LIMIT=${LIVE_LLM_RUN_LIMIT:-$(sed -n 's/^LIVE_LLM_RUN_LIMIT=//p' .env 2>/dev/null | tail -n 1 | tr -d '"\r ')}
+PROMPT_VERSION=${PROMPT_VERSION:-$(sed -n 's/^PROMPT_VERSION=//p' .env 2>/dev/null | tail -n 1 | tr -d '"\r ')}
 if [ -z "$OPENROUTER_API_KEY" ]; then echo "no OpenRouter key: live tests skipped"; exit 0; fi
-export OPENROUTER_API_KEY LLM_MODEL LIVE_LLM_DAILY_LIMIT LIVE_LLM_RUN_LIMIT
+export OPENROUTER_API_KEY LLM_MODEL PROMPT_VERSION LIVE_LLM_DAILY_LIMIT LIVE_LLM_RUN_LIMIT
 docker run --rm \
   -v "$ROOT:/app" -v "$ROOT/tests/empty.env:/app/.env:ro" -w /app \
-  -e BANKNOTEAI_NO_DOTENV=1 -e BANKNOTEAI_LIVE_LLM=1 -e OPENROUTER_API_KEY -e LLM_MODEL \
+  -e BANKNOTEAI_NO_DOTENV=1 -e BANKNOTEAI_LIVE_LLM=1 -e OPENROUTER_API_KEY -e LLM_MODEL -e PROMPT_VERSION \
   -e LIVE_LLM_DAILY_LIMIT -e LIVE_LLM_RUN_LIMIT \
   -e NUMISTA_API_KEY= -e GOOGLE_CLIENT_ID= -e GOOGLE_CLIENT_SECRET= -e DATABASE_URL= \
   -e LANGSMITH_TRACING=false -e LANGSMITH_API_KEY= -e LANGCHAIN_TRACING_V2=false -e COMMONS_USER_AGENT= \

@@ -26,7 +26,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from app.agent import compare, numista, state as graph_state
+from app.agent import compare, numista, prompts, state as graph_state
 from app.agent.memory import DEFAULT_TTL_SECONDS
 from app.services import failures
 from app.services.redaction import redact_obj
@@ -93,7 +93,9 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
         node = ", ".join(before.next)
         new_messages = _new_messages(before.values.get("messages", []), after.values.get("messages", []))
         if node == START or not turns:
-            turns.append({"at": after.created_at, "customer": None, "steps": [], "replies": []})
+            # The version this turn ran with (saved with its checkpoints; None: a turn from before the versions).
+            turns.append({"at": after.created_at, "prompt_version": (after.metadata or {}).get("prompt_version"),
+                          "customer": None, "steps": [], "replies": []})
         turn = turns[-1]
         if node == START:
             turn["customer"] = next((_text(m) for m in new_messages if isinstance(m, HumanMessage)), None)
@@ -113,6 +115,7 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
         "chat": {"id": chat_id, "kind": final.get("item_kind"), "method": final.get("method"),
                  "phase": final.get("phase"), "steps": len(snapshots)},
         "settings": (settings or {}) | {
+            "prompt_version": prompts.version(),  # active now; each turn has its own
             "min_specificity_to_search": graph_state.MIN_SPECIFICITY_TO_SEARCH,
             "max_clarification_rounds": graph_state.MAX_CLARIFICATION_ROUNDS,
             "max_results_shown": graph_state.MAX_RESULTS_SHOWN,

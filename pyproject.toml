@@ -20,6 +20,7 @@ dependencies = [
     "langsmith==0.17.0",
     "openai==3.74.1",  # imported directly (LengthFinishReasonError, app/agent/llm.py); langchain-openai's version
     "pydantic==2.14.4",  # the schemas of the tools, the state and the answers; langchain-core's version
+    "PyYAML==6.0.5",  # imported directly (the prompt files, app/agent/prompts.py); langchain-core's version
     "langgraph-checkpoint-postgres==3.3.0",
     "psycopg[binary]==3.3.10",
     "psycopg-pool==3.3.4",

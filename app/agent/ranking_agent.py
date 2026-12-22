@@ -75,7 +75,7 @@ CLOSEST_MARGIN = 0.02
 # Our labels of the required themes (ResultRef.theme_status), as RANK_THEMATIC explains them; else "unverified".
 THEME_LABELS = {label: label for label in ("verified", "not_found", "hypothesis", "reference")}
 # What the customer wants, for the prompt; any other mode is ranked as an identification.
-TASKS = {SearchMode.THEMATIC_SEARCH: prompts.RANK_THEMATIC, SearchMode.CATALOG_LOOKUP: prompts.RANK_LOOKUP}
+TASKS = {SearchMode.THEMATIC_SEARCH: "RANK_THEMATIC", SearchMode.CATALOG_LOOKUP: "RANK_LOOKUP"}  # names in prompts.py
 
 
 @dataclass
@@ -410,7 +410,8 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     bound = model.bind_tools(tools)
     reasons = applicable_reasons(job, photo=comparison == "done",
                                  free_pictures="search_free_pictures" in rank_run.tools_offered)
-    messages = [SystemMessage(prompts.RANKING_AGENT.format(task=TASKS.get(job.objective.mode, prompts.RANK_IDENTIFY))),
+    task = getattr(prompts, TASKS.get(job.objective.mode, "RANK_IDENTIFY"))
+    messages = [SystemMessage(prompts.RANKING_AGENT.format(task=task)),
                 HumanMessage(brief(job, comparison, reasons, checks))]
     turn = budget.current()
     with tracing_context(enabled=False):

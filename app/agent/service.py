@@ -20,7 +20,7 @@ from datetime import datetime
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent import devlog, evidence, goal_agent, render, vision
+from app.agent import devlog, evidence, goal_agent, prompts, render, vision
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
@@ -799,8 +799,10 @@ class ChatService:
 
     @staticmethod
     def _trace_config(chat_id: str) -> dict:
-        """How a run appears in LangSmith (when LANGSMITH_TRACING is on): one thread per chat. No user data."""
-        return {"run_name": "banknote_chat", "tags": ["chat"], "metadata": {"thread_id": chat_id}}
+        """How a run appears in LangSmith (when LANGSMITH_TRACING is on): one thread per chat. No user data.
+        LangGraph also saves this metadata with every checkpoint: the developer log reads each turn's version there."""
+        return {"run_name": "banknote_chat", "tags": ["chat"],
+                "metadata": {"thread_id": chat_id, "prompt_version": prompts.version()}}
 
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
@@ -809,6 +811,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
                         counter_secret: str = "", offer_settings: dict | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
     otherwise memory."""
+    prompts.load(prompts.version())  # a wrong PROMPT_VERSION or a broken prompt file stops the start
     # Every role uses the default model unless the customer chose another allowed one; reasoning "low" (measured:
     # most output tokens of the structured calls were hidden reasoning). Costs come from OpenRouter's accounting.
     chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url),

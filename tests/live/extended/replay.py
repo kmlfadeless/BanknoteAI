@@ -94,7 +94,9 @@ def replay(path):
     raw = Path(path).read_bytes()
     data = json.loads(raw)
     rows = [rescore(row) for row in data["scenarios"]]
-    extra = {"source": {"file": Path(path).name, "sha256": hashlib.sha256(raw).hexdigest(),
+    # The version the answers were given with, not the one active now (None: a report from before the versions).
+    extra = {"prompt_version": data.get("prompt_version"),
+             "source": {"file": Path(path).name, "sha256": hashlib.sha256(raw).hexdigest(),
                         "run": data.get("run", "live"), "rubric_version": data.get("rubric_version", 1),
                         "git_commit": data.get("git_commit"), "dataset_sha256": data.get("dataset_sha256"),
                         "dataset_matches": data.get("dataset_sha256") == dataset_sha256()
