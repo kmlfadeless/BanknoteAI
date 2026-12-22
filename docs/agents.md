@@ -209,13 +209,13 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
   `ai-…` = a hash of the whole claim, no N#, no link, "AI suggestion · not verified in the catalog"). In a discovery
   search they fill the list up to 5 cards (`presentation.THEMATIC_MAX`); when identifying one item they are shown
   only when no catalog record is presented. A suggestion the customer's own facts contradict
-  (`search_flow.candidate_conflicts`) is not offered.
+  (`search_results.candidate_conflicts`) is not offered.
 - **Check in catalog** (a button under an AI suggestion, `verify_candidate`): ONE targeted lookup for that
   suggestion (its own catalogue number, else its country's page for its years; never a text search), free when the
   same page is still in short-term memory. The card is updated in place with the matched record's N#, what it
   confirms and what it contradicts, or "not found in the catalog".
 
-Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-and-catalog-matches-one-result-list-search_flowai_suggestions-verify_candidate).
+Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-and-catalog-matches-one-result-list-search_resultsai_suggestions-verify_candidate).
 
 ## Merging evidence from several photos and answers (`app/agent/evidence.py`)
 
@@ -261,7 +261,7 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
    facts never stays before one that breaks fewer (a field the customer is unsure of or only prefers,
    `SearchObjective.soft_fields`, is never counted as broken), and a result of another design never stays before one of the
    photo's design; beside a same-design result, results of a reliable other-design verdict move to "Show the
-   others" and are not saved (`search_flow._by_photo_design`). Without such a photo the model's order stands.
+   others" and are not saved (`search_results._by_photo_design`). Without such a photo the model's order stands.
 
 ### The photo comparison and the picture checks
 
@@ -291,7 +291,7 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
 - A described side on the other side of the record is a flag, never a reason to drop a result.
 - An inconclusive photo comparison moves nothing; a free picture found is no evidence when identifying one item.
 - **More details** re-ranks the full record and says when it contradicts the face value, the unit our model expected
-  or a ruled-out design, or when the design could not be checked (`search_flow.recheck`).
+  or a ruled-out design, or when the design could not be checked (`search_results.recheck`).
 - Several equally good records for one hypothesis make the outcome `ambiguous`: the review agent can ask a
   distinguishing question but may not search again (another page cannot tell them apart).
 

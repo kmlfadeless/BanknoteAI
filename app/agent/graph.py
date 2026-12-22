@@ -7,7 +7,8 @@ choose_kind -> choose_era -> describe or await_photos (-> choose_period) -> resu
 
 This module only builds the graph: the nodes are in app/agent/nodes/, the conditional edges in routing.py, what they
 work with in dependencies.py. The decisions live in services: what a message changes and what to do
-next (app/services/dialogue.py), one search turn and the local ranking (app/services/search_flow.py), what is
+next (app/services/dialogue.py), one search turn and the local ranking (app/services/search_flow.py,
+search_results.py), what is
 presented (app/services/presentation.py). The persistent search objective (mode, constraint statuses, themes) is
 `state["objective"]` (app/domain/objective.py).
 

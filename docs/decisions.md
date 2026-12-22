@@ -279,3 +279,10 @@ use any other. Plain functions rather than node classes or a registry: a node ha
 arguments, changes only the turn's own copy of the objective, returns new criteria, and notes what it did in `changes`.
 *Why:* each rule can be read and tested alone, while the order stays visible in one place. No rule classes, registry or
 shared context object: the rules depend on each other's results, and arguments show how.
+
+**D42. Searching and presenting are two modules, and evidence is counted by kind.**
+`search_flow` plans, chooses and pays for a request; `search_results` turns the records into the list and depends on
+`search_flow`, never the reverse. In `ranking.score` each kind of evidence is a function that adds to one `Tally`.
+*Why:* what costs a request and what the customer sees change for different reasons, and are tested with different
+data. `run_search` stays the one place that shows the order of a search turn: it is still long, because splitting it
+further would only pass a dozen values between functions that are never used alone.

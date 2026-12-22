@@ -277,6 +277,10 @@ same field is never asked twice in one mode. Older chats get an objective built 
 
 ### The search step (`app/services/search_flow.py`, `app/agent/search_agent.py`)
 
+`run_search` is one search turn: plan (`planning_criteria`, `new_plans`), choose (a rule, or the search agent in
+`_agent_decision`), at most one request, then remember it (`_paid_requests`, `_kept_hits`). What becomes of the records
+is in `app/services/search_results.py`: `rank_and_present` makes the list, `rank_with_agent` lets the model order it.
+
 At most one catalog lookup per turn. Outcomes:
 - **searched**: the model chose a plan.
 - **clarify**: the model called `ask_customer`. Its question is sent, with no request.
@@ -317,7 +321,7 @@ details and the preload do not ask for it again. Failures (no answer) are never 
 `search_decision` records who decided (`model` or `deterministic`), the outcome, the code and whether a fallback
 rule was used.
 
-### AI suggestions and catalog matches: one result list (`search_flow.ai_suggestions`, `verify_candidate`)
+### AI suggestions and catalog matches: one result list (`search_results.ai_suggestions`, `verify_candidate`)
 
 Our model's hypotheses are results in their own right. A `ResultRef` has a `source`:
 
@@ -333,7 +337,7 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
   in the model's order of relevance. A suggestion must claim the theme asked for.
 - **Identification**: suggestions are shown only when no catalog record is presented. A list of suggestions only
   confirms nothing, so the dialogue keeps collecting facts as before a list (`graph.catalog_listed`).
-- **Excluded**: a suggestion the customer's own facts contradict (`search_flow.candidate_conflicts`): a ruled-out
+- **Excluded**: a suggestion the customer's own facts contradict (`search_results.candidate_conflicts`): a ruled-out
   country or design; another issuer, where a current country the customer named admits its predecessors but a
   historical issuer they named never admits a successor or sibling (`allowed_issuers`: an East German note is not
   a modern German one); outside the regions; another face value, unit or currency; outside the period; another
@@ -405,7 +409,7 @@ table match only by close spelling ("kapeek" / "kapeyek"); a missing or unknown 
 contradiction. The comparator (linking) and the ranking use the same rule (`compare_denominations` / `same_unit`), so
 a record the comparator rejects is never ranked as a match of that hypothesis.
 
-**More details re-evaluates the record** (`search_flow.recheck`). Opening an item's details fetches its full record
+**More details re-evaluates the record** (`search_results.recheck`). Opening an item's details fetches its full record
 (one request, the first time) and ranks it again with the same ranking: the customer's criteria and themes, the
 hypothesis it was linked to. The transient match in short-term memory is updated; the list, its numbers and its
 revision stay as published; no search, no model call. The customer gets a short note in our words when it matters:

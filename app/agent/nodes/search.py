@@ -1,5 +1,6 @@
 """From the facts to a ranked list: hypotheses, the catalog lookup (search agent), the review of an unclear outcome
-(review agent), names, order (ranking agent) and pictures. The work is in app/services/search_flow.py."""
+(review agent), names, order (ranking agent) and pictures. The work is in
+app/services/search_flow.py and search_results.py."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from app.agent.dependencies import Dependencies, tools_on
 from app.agent.schemas import CurrencyOverview, Identification, ResultRef, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
 from app.agent.state_view import analysis_of, criteria_of, typed_answer
-from app.services import search_flow
+from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
 from app.services.enrichment import attach_pictures
 
@@ -94,7 +95,7 @@ def rerank_held(state: SearchState) -> dict:
 
 def compare_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """Local ranking by independent evidence and the presentation policy (no LLM call)."""
-    return search_flow.rank_and_present(deps, state, runtime.context.chat_id, objective_of(state))
+    return search_results.rank_and_present(deps, state, runtime.context.chat_id, objective_of(state))
 
 
 def name_items(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -135,7 +136,7 @@ def rank_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCo
     """Our model orders the shown catalog results with tools (photo similarity, fit to the description, its own
     free-picture searches): app/agent/ranking_agent.py. Skipped for a currency overview, without a tool-calling
     model, or with fewer than two catalog results."""
-    return search_flow.rank_with_agent(deps, state, runtime.context.user_id, runtime.context.chat_id,
+    return search_results.rank_with_agent(deps, state, runtime.context.user_id, runtime.context.chat_id,
                                        tools_on(deps, runtime))
 
 

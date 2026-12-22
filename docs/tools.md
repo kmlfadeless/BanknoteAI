@@ -16,7 +16,7 @@ labels) is in `app/agent/replies.py`. Every model goes through OpenRouter:
 | Currency overview | none: structured `CurrencyOverview` | `OVERVIEW_SYSTEM` (+ `OVERVIEW_SHORTER`) | `LlmBrain.overview`, graph nodes `name_items`, `name_currency` |
 | Search agent | `SEARCH_AGENT_TOOLS` (`bind_tools`) | `SEARCH_AGENT`; the JSON brief `_brief` beside the loop | `search_agent.run`, called by `search_flow.run_search` (node `search_catalog`; not for **One more search** or a fast path) |
 | Review agent | `REVIEW_AGENT_TOOLS` (`bind_tools`) | `REVIEW_AGENT`; the JSON brief `ReviewJob.brief` | `review_agent.run`, called by `search_flow.review` (node `review_search`) |
-| Ranking agent | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT` with one of `RANK_*` (by search mode); the JSON brief `brief` with `local_checks` | `ranking_agent.run`, called by `search_flow.rank_with_agent` (node `rank_results`) |
+| Ranking agent | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT` with one of `RANK_*` (by search mode); the JSON brief `brief` with `local_checks` | `ranking_agent.run`, called by `search_results.rank_with_agent` (node `rank_results`) |
 | Goals agent | `GOAL_AGENT_TOOLS` (`bind_tools`) | `GOAL_AGENT`; the JSON brief `GoalJob.brief` | `goal_agent.run`, graph node `pursue_goals` |
 | Questions (QA) | `QA_TOOLS` (LangChain `create_agent`) | `QA_SYSTEM` (+ `QA_HISTORY`, `QA_SHOPPING` or `QA_NO_SHOPPING`, by the tools offered), set by `BanknoteQAMiddleware.wrap_model_call` (middleware.py) | `QAAgent.invoke` (qa_agent.py), graph node `answer_question` |
 | History writer | none: structured texts | `HISTORY_SYSTEM` (+ `HISTORY_INTRO`, `HISTORY_DETAIL`) | `LlmBrain.history`, through the tools `write_history_intros` / `write_history` |

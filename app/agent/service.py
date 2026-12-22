@@ -41,7 +41,7 @@ from app.agent.progress import Tracker
 from app.tools.graph import make_graph_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer
 from app.services.enrichment import attach_pictures
-from app.services import (app_tokens, budget, failures, models, offers, photos as photo_store, search_flow,
+from app.services import (app_tokens, budget, failures, models, offers, photos as photo_store, search_results,
                           timezones, usage)
 from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
@@ -641,7 +641,7 @@ class ChatService:
                 item = fetched
         if item is None:
             return render.details(ref, None)
-        item, note = search_flow.recheck(item, ref, state)  # the transient match; the list stays as published
+        item, note = search_results.recheck(item, ref, state)  # the transient match; the list stays as published
         self._memory.put(chat_id, [item])
         return render.details(ref, item) | {"check": note}
 

@@ -13,7 +13,7 @@ from app.agent.schemas import ResultRef
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
 from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, on_screen, plans_left, shown
 from app.domain.objective import SearchMode
-from app.services import search_flow
+from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
 
 
@@ -31,7 +31,7 @@ def present_results(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     thematic = objective.mode == SearchMode.THEMATIC_SEARCH
     _save_results(deps, state, runtime, refs, visible=not thematic)
     text = replies.results_texts(refs, state, objective, countries.name_of,
-                                 search_flow.unchecked_hypotheses(state), plans_left(state))
+                                 search_results.unchecked_hypotheses(state), plans_left(state))
     message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
                                      revision=state.get("result_revision", 0), more_search=plans_left(state),
                                      mine_label=replies.SAVE_LABEL if thematic else None)
@@ -77,7 +77,7 @@ def verify_candidate(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
         published = {**state, **update}
         objective = objective_of(state)
         text = replies.results_texts(refs, published, objective, countries.name_of,
-                                     search_flow.unchecked_hypotheses(published), plans_left(published))
+                                     search_results.unchecked_hypotheses(published), plans_left(published))
         thematic = objective.mode == SearchMode.THEMATIC_SEARCH
         message = render.results_message(refs, state["item_kind"], intro=update["verify"]["text"],
                                          model_intro=update["verify"].get("model_text"),
