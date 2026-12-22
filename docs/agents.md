@@ -426,8 +426,8 @@ and the chats themselves. See [agent-graph.md](agent-graph.md#database-postgresq
 | goals run | 3 provider requests, 2 history writer calls | `goal_agent` |
 | clarification | 3 rounds, each field once per mode | `state.py`, `dialogue.py` |
 | results | 8 shown when identifying (more: one question first while rounds are left), 5 cards in a discovery list (records and AI suggestions together), 5 examples in an overview (the rest under "Show the others") | `state.py`, `presentation.py`, `graph.py` |
-| per customer and UTC day | `NUMISTA_USER_DAILY_LIMIT` 40 catalog requests, `LLM_USER_DAILY_LIMIT` 150 model calls, `OFFERS_USER_DAILY_LIMIT` 100 shop searches | `config.py`, `quota.py` |
-| Numista per month | `NUMISTA_MONTHLY_LIMIT` 2000 minus `NUMISTA_SAFETY_RESERVE` 100 | `quota.py` |
+| per customer and UTC day | 300 catalog requests, 150 model calls, 100 shop searches (`limits.*.customer_daily`) | `config.yaml`, `quota.py` |
+| Numista per month | 2000 minus a reserve of 100 (`limits.numista`) | `config.yaml`, `quota.py` |
 | message length | 2,000 characters | `service.py` |
 
 The model-call allowance is checked before an action and counted after it (so it can be exceeded by at most the

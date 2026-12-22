@@ -8,13 +8,33 @@ Static analysis of BanknoteAI: what runs, what blocks a deployment, and the find
 
 | Command | Tools | In CI |
 |---|---|---|
-| `make lint` | Ruff (unused code, common mistakes, security, complexity) and Pylint R0801 (duplicated code) | **blocks** |
+| `make lint` | Ruff (unused code, common mistakes, security, complexity), Pylint R0801 (duplicated code), and the check of `config.yaml` and all prompt versions | **blocks** |
+| `make hooks` | the pre-commit hooks below, for this clone | – |
 | `make quality-report` | Radon (complexity), module sizes, Vulture (possibly unused code), shorter duplicates | advisory, on the run's summary page |
 | `make audit` | pip-audit (known vulnerabilities, needs the network) | advisory, with a warning |
 | `make lint-fix` | Ruff's safe fixes | – |
 
 Run `make test-image` first, and again after a dependency change: the tools, and the packages `make audit` checks, are
 the ones in that image. The optional `e5` packages are not in it, so they are not audited.
+
+## Pre-commit hooks
+
+`make hooks` installs them once per clone (`.pre-commit-config.yaml`). It needs uv and a running Docker. They check the
+staged changes, and a finding stops the commit:
+
+| Hook | Runs for | Time |
+|---|---|---|
+| Ruff | staged Python files | under 1 s |
+| YAML, configuration and prompt versions | YAML files, `config.py`, `prompts.py` | about 1 s |
+| Duplicated code | Python files of the app | about 8 s: it compares all modules |
+| Secrets (Gitleaks) | every commit | about 1 s |
+
+- The first three are the checks of `make lint` (`scripts/check.sh`) with the versions of `uv.lock`, run by uv in
+  `.venv-hooks`. The tests, the image and the reports stay in CI.
+- Gitleaks runs from its official Docker image, pinned by digest; without Docker the commit stops. Made-up credentials
+  in tests are allowed one by one in `.gitleaks.toml`. **CI does not scan for secrets**, so this hook is the only check.
+- `make hooks-run` runs all hooks on all files. Gitleaks then still looks at staged changes only.
+- `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 
 **Rules worth knowing**
 - **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). The twelve functions already

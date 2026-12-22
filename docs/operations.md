@@ -10,18 +10,22 @@
 
 Six different kinds of limit; they are independent of each other.
 
-| Kind | Where it is set | Default |
+| Kind | Where it is set | Value |
 |---|---|---|
 | Per-action budget (one message or button) | code, `app/services/budget.py` | see [below](#per-action-budget) |
-| AI model calls per customer and UTC day | `LLM_USER_DAILY_LIMIT` | 150 |
-| Shop provider requests per goals run, and per customer and UTC day | code (`goal_agent.MAX_SHOP_REQUESTS`); `OFFERS_USER_DAILY_LIMIT` | 3 per run; 100 per day |
-| Numista requests: monthly allowance of the app, per customer per day | `NUMISTA_MONTHLY_LIMIT` − `NUMISTA_SAFETY_RESERVE`; `NUMISTA_USER_DAILY_LIMIT` | 2000 − 100; 40 |
+| AI model calls per customer and UTC day | `limits.model_calls.customer_daily` | 150 |
+| Shop provider requests per goals run, and per customer and UTC day | code (`goal_agent.MAX_SHOP_REQUESTS`); `limits.shop_searches.customer_daily` | 3 per run; 100 per day |
+| Numista requests: monthly allowance of the app, per customer per day | `limits.numista`: `monthly` − `safety_reserve`; `customer_daily` | 2000 − 100; 300 |
 | External provider quotas (Numista plan, Tavily credits, OpenRouter credit, key spending limit) | at the provider | provider's terms |
-| Live automated tests (developer only) | `LIVE_LLM_DAILY_LIMIT`, `LIVE_LLM_RUN_LIMIT` | 100 per Berlin day, 50 per run |
+| Live automated tests (developer only) | `limits.live_tests`: `daily`, `per_run` | 100 per Berlin day, 50 per run |
 
-Production values come from the GitHub environment `production` through `.github/workflows/deploy.yml`; an empty
-variable is not written, so the defaults above apply. The workflow does not pass `OFFERS_USER_DAILY_LIMIT`, so
-production uses 100. A developer's local `.env` may set other values; they do not affect production.
+`limits.*` are in `config.yaml` in the repository root, which is part of the image: production runs with exactly these
+values, and a change is a commit and a deployment. A developer's `config.local.yaml` may set other values; it is
+git-ignored and excluded from images, so it cannot affect production. The app refuses to start with an invalid file.
+
+Until 22 December 2026 the limits were environment variables (`NUMISTA_USER_DAILY_LIMIT` and others). The app no longer
+reads them and logs a warning when one is still set. The GitHub variables and the server's deploy command are cleaned
+up in a fixed order: `docs/banknote-app.md`, "Limits", in the infrastructure repository.
 
 ## Per-action budget
 
@@ -55,10 +59,10 @@ devices; a third is refused with a message.
 
 - Every HTTP attempt goes through `MeteredTransport` (`app/integrations/numista_transport.py`) and is reserved
   **before** it is sent, whatever its outcome (success, 404, error, timeout, 429). No retries, no redirects.
-- The app stops at `NUMISTA_MONTHLY_LIMIT` (2000) minus `NUMISTA_SAFETY_RESERVE` (100) per calendar month in UTC (an
+- The app stops at `limits.numista.monthly` (2000) minus `safety_reserve` (100) per calendar month in UTC (an
   assumption: the provider's reset rule should be checked). `NUMISTA_USAGE_OFFSET` (`YYYY-MM:N`) adds requests
   made that month outside the counter.
-- `NUMISTA_USER_DAILY_LIMIT` (40): requests one customer may cause per UTC day.
+- `limits.numista.customer_daily` (300): requests one customer may cause per UTC day.
 - Usage is also counted per request family (search, metadata, details, figures).
 - When the counter's store cannot be reached, nothing is sent (fail closed).
 
@@ -72,15 +76,15 @@ HMAC-SHA256 with `FLASK_SECRET_KEY`, prefix `p:`), never the Google account id, 
 the janitor deletes earlier days. They are not deleted with the account, so removing it and signing in again does not
 reset today's limits. A new `FLASK_SECRET_KEY` starts today's counts again (and signs everyone out).
 
-- **AI model calls** (`LLM_USER_DAILY_LIMIT`, default 150; provider `openrouter`): checked before an action and
+- **AI model calls** (`limits.model_calls.customer_daily`, 150; provider `openrouter`): checked before an action and
   counted after it with the calls it made, so an action may go a few calls over; with at most two running actions
   the overshoot is bounded by two actions' budgets. Then: "You have reached today's limit of AI answers."
-- **Shop searches** (`OFFERS_USER_DAILY_LIMIT`, default 100 when unset or empty; provider `shop_search`): Tavily
+- **Shop searches** (`limits.shop_searches.customer_daily`, 100; provider `shop_search`): Tavily
   and OpenRouter web search requests together, reserved atomically before each request. When used up, the customer
   is told to try again tomorrow (midnight UTC) and no other provider is tried in that run. Independently, one goals
   run makes at most 3 provider requests (`goal_agent.MAX_SHOP_REQUESTS`) and 2 history-writer calls
   (`MAX_HISTORY_CALLS`), and a search already made in the chat (same provider, query and country) is not repeated.
-- **Numista requests**: `NUMISTA_USER_DAILY_LIMIT`, above.
+- **Numista requests**: `limits.numista.customer_daily`, above.
 
 ## External provider quotas
 
@@ -121,7 +125,7 @@ log.
 - Under each reply: model calls, tokens and cost. `GET /api/chat/<id>/usage` gives the chat's totals. These are
   stored without content (`chat_usage`) and removed with the chat.
 
-`PROMPT_VERSION` selects the prompts ([prompts.md](prompts.md)). An unknown version or a broken file stops the start.
+`prompts.version` in `config.yaml` selects the prompts ([prompts.md](prompts.md)). An unknown version or a broken file stops the start.
 
 Check the model ids in `.env.example` against the provider before production.
 
@@ -245,7 +249,7 @@ names, list numbers, outcomes and time.
 ## Tests
 
 - `make test` / `make test-integration` run `scripts/test-offline.sh`: an internal Docker network without a route
-  out, an empty `.env` and `BANKNOTEAI_NO_DOTENV=1`, a throwaway PostgreSQL in memory, fake HTTP sessions and
+  out, an empty `.env` and `BANKNOTEAI_NO_DOTENV=1`, no `config.local.yaml` (`BANKNOTEAI_NO_LOCAL_CONFIG=1`), a throwaway PostgreSQL in memory, fake HTTP sessions and
   scripted models. `make test` is `-m "not integration and not llm"`; `make test-integration` is `-m integration`
   (`tests/conftest.py` marks a test `integration` when it uses the `chat`, `fx`, `client`, `pool` or `app` fixture).
 - `tests/test_acceptance.py` covers the brief's acceptance list.
@@ -254,8 +258,8 @@ names, list numbers, outcomes and time.
   - Only `OPENROUTER_API_KEY` (and `LLM_MODEL`) are passed, read from `.env` without printing them; the `.env` itself
     is hidden. The socket guard blocks every host except OpenRouter. The catalogue is synthetic, the pictures and the
     QA agent are fakes, and tracing is off.
-  - `tests/live/budget.py`: requests per day (`LIVE_LLM_DAILY_LIMIT`, default 100; the Europe/Berlin calendar day)
-    and per run (`LIVE_LLM_RUN_LIMIT`, default 50). A request is counted before it is sent and refused at either
+  - `tests/live/budget.py`: requests per day (`limits.live_tests.daily`, 100; the Europe/Berlin calendar day)
+    and per run (`limits.live_tests.per_run`, 50). A request is counted before it is sent and refused at either
     limit; counts, tokens per stage and the reported cost are kept in `.live-llm-budget.json` (git-ignored). A spent
     budget stops the run cleanly (exit code 10 when nothing failed functionally). `make llm-budget` shows the usage;
     `make llm-budget-reset CONFIRM=yes` renews today's allowance (recorded). Retries are off (`max_retries=0`);

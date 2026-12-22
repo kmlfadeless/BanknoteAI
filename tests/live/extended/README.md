@@ -196,7 +196,7 @@ have only usage counters, so their failed-call counts cannot exclude manual inte
 
 ## Comparing prompt versions
 
-`PROMPT_VERSION=1.1.0 make test-llm-extended GROUP=visual` runs the scenarios with another prompt version (paid).
+The runs use `prompts.version` of `config.yaml`, or of `config.local.yaml` to try another version (paid).
 `make compare-prompts REPORTS="<report> <report> ..."` compares saved reports by version, offline (`compare.py`).
 Only scenarios with the same fingerprint that every version attempted count; reports of different models or rubrics
 are refused (replay older ones first). A replay keeps the prompt version of its source. See

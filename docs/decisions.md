@@ -162,7 +162,7 @@ configuration.
 Settings with one sensible value became code: every role uses the default model, reasoning is "low", the
 Wikimedia Commons User-Agent is built from the app's name and contact, and the session key must be set
 (`FLASK_SECRET_KEY`): without it the app does not start in production. A daily limit of AI model calls per
-customer (`LLM_USER_DAILY_LIMIT`, default 150) protects the OpenRouter key.
+customer (`limits.model_calls.customer_daily`, 150) protects the OpenRouter key.
 *Why:* every setting is a way to misconfigure production; a missing key must stop a deploy, not weaken it.
 
 **D27. The model ranks the shown results with tools; the server checks its reasons.**
@@ -203,10 +203,9 @@ discovery search. See [agents.md](agents.md).
 *Why:* the useful next step depends on why the result is unclear (another issuer, the other side, nothing to
 add); the model chooses among bounded options and the turn budget caps the cost.
 
-**D30. The daily shop limit per customer is configurable: `OFFERS_USER_DAILY_LIMIT`, default 100.**
+**D30. The daily shop limit per customer is configurable: `limits.shop_searches.customer_daily`, 100.**
 Tavily and OpenRouter web search requests together, per customer and UTC day, reserved atomically before each
 request, in the same pseudonymous counter table as the other daily limits. It replaces a limit fixed in code (20).
-Unset or empty means 100; production does not set it.
 *Why:* the right value is an operating decision, not code; the per-run limit (3) and the provider quotas still
 bound the cost.
 
@@ -232,9 +231,19 @@ neither uv nor the development packages. The test image is the production image 
 because Compose and the test scripts mount the repository there.
 
 **D34. Prompts are versioned YAML files.**
-The system prompts are in `app/prompts/v<version>.yaml`; `PROMPT_VERSION` selects one, default 1.0.0. Tools, output
+The system prompts are in `app/prompts/v<version>.yaml`; `prompts.version` in `config.yaml` selects one. Tools, output
 schemas, briefs and the choice of a prompt stay in Python. A released file is not edited; the version is in the
 developer log, LangSmith metadata and evaluation reports ([prompts.md](prompts.md)).
 *Why:* a wording can be tried, compared on the same scenarios and taken back without a code change, and a logged
 answer can be traced to the exact text. The loader checks names and placeholders at the start, because a misspelt
 placeholder would otherwise fail in the middle of a chat.
+
+**D35. Limits and versions are in `config.yaml`, not in environment variables.**
+`config.yaml` is committed and part of the image; `config.local.yaml` (git-ignored) overrides it on one machine. Every
+setting is required and unknown names are refused. Secrets, addresses and switches stay environment variables.
+*Why:* the limit production really used (300 catalogue requests per customer and day) was only visible in GitHub's
+settings, while the code and the documentation said 40. Now a limit has one place, with a history and a review.
+
+**D36. Prompt placeholders are a contract per version.**
+`CONTRACTS` records what each version introduced, and a prompt file is checked against the contract of its own time.
+*Why:* with one list for all versions, a new placeholder would have forced an edit of released files.

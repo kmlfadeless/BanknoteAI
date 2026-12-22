@@ -135,6 +135,7 @@ Requirements: Docker, GNU Make (Git Bash on Windows), an OpenRouter key and a Go
 
 ```sh
 cp .env.example .env      # fill in the keys (never commit .env)
+# optional: your own limits in config.local.yaml, see Configuration
 make start                # web + PostgreSQL in Docker, http://localhost:5000
 make help                 # every command
 ```
@@ -158,6 +159,7 @@ make build test-image                        # rebuild the images with the new l
 Direct dependencies are pinned with `==`: change the version in `pyproject.toml`. A build fails when `uv.lock` does not
 match it. In the images the packages are in `/opt/venv`, outside `/app`, because Docker Compose mounts the repository
 over `/app`. With uv installed, `uv sync` creates a local `.venv` (Python 3.13) for an editor; Docker never uses it.
+The git hooks have their own `.venv-hooks`.
 
 ## External services
 
@@ -174,17 +176,26 @@ over `/app`. With uv installed, `uv sync` creates a local `.venv` (Python 3.13) 
 
 ## Configuration
 
-All settings are environment variables (`config.py`, documented in `.env.example`). In production they come from
-GitHub secrets and variables through the deploy workflow; empty ones are not written, so the defaults below apply.
+Two places, both read and checked by `config.py` when the app starts:
+
+- **`config.yaml`**: the limits and the prompt version, the same values production runs with. It is part of the image,
+  so a change is a commit and a deployment. For your own values create `config.local.yaml` (git-ignored, never in an
+  image) with only the settings to change. A missing, unknown or invalid setting stops the app.
+- **Environment variables**: keys, addresses and switches (`.env.example`, table below). In production they come from
+  GitHub secrets and variables through the deploy workflow; empty ones are not written, so the defaults apply.
+
+| `config.yaml` | Value | Meaning |
+|---|---|---|
+| `prompts.version` | 1.0.0 | version of the model prompts ([docs/prompts.md](docs/prompts.md)) |
+| `limits.numista.monthly`, `.safety_reserve` | 2000, 100 | the app stops Numista requests at monthly − reserve per calendar month (UTC) |
+| `limits.numista.customer_daily` | 300 | Numista requests one customer may cause per UTC day |
+| `limits.model_calls.customer_daily` | 150 | AI model calls one customer may cause per UTC day |
+| `limits.shop_searches.customer_daily` | 100 | shop provider requests (Tavily and OpenRouter web search together) per customer and UTC day |
+| `limits.live_tests.daily`, `.per_run` | 100, 50 | developers' live model tests: requests per Europe/Berlin day and per run |
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLM_MODEL`, `LLM_MODEL_CHOICES` | `google/gemini-3.8-flash`; one Claude Haiku entry | default model; models a customer may choose (`id\|Label\|capabilities`, `;`-separated) |
-| `PROMPT_VERSION` | `1.0.0` | version of the model prompts ([docs/prompts.md](docs/prompts.md)) |
-| `LLM_USER_DAILY_LIMIT` | 150 | AI model calls one customer may cause per UTC day |
-| `OFFERS_USER_DAILY_LIMIT` | 100 | shop provider requests (Tavily and OpenRouter web search together) per customer and UTC day |
-| `NUMISTA_MONTHLY_LIMIT`, `NUMISTA_SAFETY_RESERVE` | 2000, 100 | the app stops Numista requests at limit − reserve per calendar month (UTC) |
-| `NUMISTA_USER_DAILY_LIMIT` | 40 | Numista requests one customer may cause per UTC day |
 | `NUMISTA_USAGE_OFFSET` | empty | `YYYY-MM:N`: requests made that month outside the app's counter |
 | `DATABASE_URL` | empty (memory) | PostgreSQL connection |
 | `DEVELOPER_EMAILS` | empty | accounts that may download a chat's developer log |
@@ -207,14 +218,15 @@ is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models ar
 fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the
 production image plus the development packages (the Dockerfile's `test` stage).
 
-**Code quality.** `make lint` (Ruff and duplicated code) must pass in CI. `make quality-report` (complexity, module
+**Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
+installs pre-commit hooks with the same checks plus secret detection (needs uv and Docker). `make quality-report` (complexity, module
 size, possibly unused code) and `make audit` (known vulnerabilities) only report. Rules and current findings:
 [docs/code-quality.md](docs/code-quality.md).
 
 **Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
 OpenRouter with the key from `.env`; nothing else is reachable (synthetic catalogue, no Numista, Commons, Google or
-LangSmith). They run only when invoked, never in CI, within their own budget: `LIVE_LLM_DAILY_LIMIT` (default 100
-requests per Europe/Berlin day) and `LIVE_LLM_RUN_LIMIT` (default 50 per run), counted in the git-ignored
+LangSmith). They run only when invoked, never in CI, within their own budget: `limits.live_tests` in
+`config.yaml` (100 requests per Europe/Berlin day, 50 per run), counted in the git-ignored
 `.live-llm-budget.json`. `make llm-budget` shows usage, tokens and the reported cost; `make llm-budget-reset
 CONFIRM=yes` renews today's allowance by hand. `make test-llm-extended GROUP=<group>` runs the extended scenario
 groups (`tests/live/extended/README.md`); `make compare-prompts` compares prompt versions from its reports, offline

@@ -5,7 +5,7 @@ and the code uses its texts as attributes (`prompts.QA_SYSTEM`).
 
 | | |
 |---|---|
-| Select a version | `PROMPT_VERSION=1.0.0`; empty or unset: `DEFAULT_VERSION` in `app/agent/prompts.py` |
+| Select a version | `prompts.version` in `config.yaml`; for this machine only: `config.local.yaml` |
 | Read | once per process, then cached; a change needs a restart |
 | Checked | at the start of the app: an unknown version or a broken file stops it with a message that says what to fix |
 | Recorded in | the developer log (`settings.prompt_version` and each turn's `prompt_version`), LangSmith metadata (`prompt_version`), live evaluation reports |
@@ -31,7 +31,7 @@ prompts:
 - `<<NAME>>` inserts a shared text when the file is loaded; `{name}` is filled in by the code at each call.
 - The blocks are literal: every line break reaches the model. `|` ends the text with a line break, `|-` does not.
 - The loader refuses a missing, unknown, empty or repeated prompt, an unknown `<<NAME>>`, and placeholders other than
-  those the code fills in (`PLACEHOLDERS` in `app/agent/prompts.py`). Prompts without placeholders may not contain
+  those of its contract (`CONTRACTS` in `app/agent/prompts.py`, see below). Prompts without placeholders may not contain
   braces.
 
 ## Add a version
@@ -41,15 +41,26 @@ prompts:
 2. See what changed; the paragraphs are long lines, so compare words:
    `git diff --no-index --word-diff app/prompts/v1.0.0.yaml app/prompts/v1.1.0.yaml`
 3. `make test` checks every file in the folder. Compare the versions (below).
-4. Try it with `PROMPT_VERSION=1.1.0`. To make it the default, change `DEFAULT_VERSION`; to go back, change it back or
-   set `PROMPT_VERSION`.
+4. Try it with `prompts: {version: 1.1.0}` in `config.local.yaml` and a restart. To use it in production, change
+   `config.yaml`; to go back, change it back. Both are a commit and a deployment.
 
-A new prompt or placeholder needs code as well: the names in `PLACEHOLDERS` hold for all versions in the folder, so the
-older files must get it too, or be removed.
+## New placeholders
 
-**Production:** the deploy workflow does not pass `PROMPT_VERSION`, so production uses `DEFAULT_VERSION`. Setting it
-there needs the name in `.github/workflows/deploy.yml` and in the server's list of accepted variables (infrastructure
-repository).
+`CONTRACTS` in `app/agent/prompts.py` lists the prompts and placeholders by the version that introduced them. A file is
+checked against the entries up to its own version, so older files stay valid and are never edited:
+
+```python
+CONTRACTS = {"1.0.0": {...}, "1.1.0": {"RANKING_AGENT": "task tone"}}   # {tone} is required from 1.1.0 on
+```
+
+- Add an entry, never change an existing one. An entry gives the complete list for its prompt, so it can also drop a
+  placeholder.
+- The code then passes the new value for every version: `prompts.RANKING_AGENT.format(task=…, tone=…)`. An older text
+  ignores it, so its model input stays the same.
+- A prompt that had no placeholders may get its first one: the code starts to call `.format` on it, which leaves the
+  older text unchanged, because such texts may not contain braces.
+- A completely new prompt does not exist in older versions, so the code has to work without it while such a version can
+  be selected: `getattr(prompts, "NEW_PROMPT", None)`.
 
 ## Compare versions
 
@@ -57,8 +68,9 @@ The extended live scenarios are the same for every version (`tests/live/extended
 money** and count against the live test budget; the comparison itself is offline.
 
 ```bash
-PROMPT_VERSION=1.0.0 make test-llm-extended GROUP=visual
-PROMPT_VERSION=1.1.0 make test-llm-extended GROUP=visual
+make test-llm-extended GROUP=visual          # with the version of config.yaml
+# then set prompts.version to 1.1.0 in config.local.yaml
+make test-llm-extended GROUP=visual
 make compare-prompts REPORTS="tests/live/extended/reports/<first>.json tests/live/extended/reports/<second>.json"
 ```
 
