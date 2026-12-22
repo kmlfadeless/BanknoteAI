@@ -120,11 +120,6 @@ OVERVIEW_FOOTER_PAGE = (
     "narrower period, a face value or what is shown."
 )
 
-OVERVIEW_PARTIAL = ("This is one page of the catalog: it has more for these years. Tell me the years you are "
-                    "interested in to see others.")
-
-OVERVIEW_ONE_PAGE = "This is one page of the catalog; there may be more. Tell me a narrower period to see others."
-
 CATALOG_PAUSED = (
     "Catalog lookups are paused right now (our request allowance is used up or the catalog asked us to slow down). "
     "I can still help with what I know: ask about the currency or the item, and try a catalog search later."

@@ -14,8 +14,8 @@ How to read a tool here:
   app/tools/graph.py.
 
 What goes back to the model is OUR OWN data only: country codes and names, years, our reference texts with sources,
-our model's hypotheses, counts and outcomes. Catalog (Numista) records found by a catalog tool are put into the
-run's `sink` for the graph (short-term memory, the customer's list); the model only learns how many were found and
+our model's hypotheses, counts and outcomes. Catalog (Numista) records found by a catalog tool stay in the
+run's `SearchJob.hits` for the graph (short-term memory, the customer's list); the model only learns how many were found and
 which of OUR hypotheses they agree with. The ranking tools return our own labels and numbers about the shown
 results; their names, years and Pick/KM numbers are the only catalog data the model gets, never the N# (D27, the
 site owner's decision).
