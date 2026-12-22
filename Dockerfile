@@ -1,6 +1,7 @@
 # BanknoteAI. Locally: docker compose (Makefile). Production: built by GitHub Actions, pushed to GHCR and run by the
 # infrastructure repository's `banknote_app` role (read-only root file system, uid 10001, behind nginx).
 #
+#   base        Python; its version is only here and in pyproject.toml (requires-python)
 #   uv          Python and uv, no packages (`make lock`)
 #   deps        the locked production packages in /opt/venv
 #   deps-dev    the same plus the development packages (pytest)
@@ -12,11 +13,13 @@
 # /app, which would hide an environment in /app/.venv (or replace it by the developer's own, made for another system).
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv-binary
 
-FROM python:3.13-slim AS uv
+FROM python:3.13-slim AS base
+
+FROM base AS uv
 COPY --from=uv-binary /uv /usr/local/bin/uv
 # The image's own Python, never a downloaded one; bytecode is compiled now, because the container is read-only later.
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
-    UV_PYTHON=/usr/local/bin/python3.13 \
+    UV_PYTHON=/usr/local/bin/python3 \
     UV_PYTHON_DOWNLOADS=never \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
@@ -40,7 +43,7 @@ FROM deps AS deps-dev
 # --inexact: keep the e5 packages when they were installed.
 RUN uv sync --locked --inexact --no-cache
 
-FROM python:3.13-slim AS app
+FROM base AS app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
