@@ -189,6 +189,7 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
   while there (`searched_pages`, up to 6 non-empty pages), and an empty page is remembered for the whole chat.
   This includes a catalogue number the agent looks up on its own (`search_by_catalog_number`): asked for again, its
   records come from short-term memory without a request; when they have expired, or there were none, the tool refuses.
+  The same holds for `title_words` (`search_catalog`, `search_again`): the same words and criteria are one request.
   A number lookup sends no years, so the same number and country is one request whatever the years.
 - **After a model failure** (`no_decision`, `provider_error`, `budget_exhausted`, `round_limit`) a
   deterministic search runs only in the two documented safe cases (`search_flow.safe_fallback`): the customer's own

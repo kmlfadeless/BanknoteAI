@@ -65,7 +65,7 @@ class SearchJob:
     objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
     decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
     already_searched: set = field(default_factory=set)  # request keys paid for earlier in this chat
-    earlier_hits: Callable[[tuple], list[dict]] | None = None  # request key -> its hits still in short-term memory
+    earlier_hits: Callable[[lookup.Plan], list[dict]] | None = None  # its hits still in short-term memory
     reused: list[dict] = field(default_factory=list)  # the hits of an earlier request, instead of a new one
     # The countries the customer named or their photo showed (with related issuers): what a page must stay within
     # to be preferred over a catalogue number our model inferred (lookup.stronger_page).
@@ -115,11 +115,25 @@ class SearchJob:
         self._open("search_catalog")
         if option >= len(self.plans):
             raise ToolRefused("search_catalog", f"no option {option}; options are 0-{len(self.plans) - 1}")
-        self._refuse_guess("search_catalog", self.plans[option])
+        plan = self.plans[option]
+        self._refuse_guess("search_catalog", plan)
         if title_words:
-            self.plans[option] = with_words(self.plans[option], title_words, self.candidates, self.criteria,
-                                            "search_catalog")
+            plan = with_words(plan, title_words, self.candidates, self.criteria, "search_catalog")
+        if earlier := self._earlier("search_catalog", plan):
+            return earlier
+        self.plans[option] = plan
         return self._execute(option)
+
+    def _earlier(self, tool: str, plan: lookup.Plan) -> dict | None:
+        """An equivalent request made earlier in this chat is never paid again: its page, while short-term memory
+        has it, else a refusal. None: a new request. plan: as it would be sent, title words included."""
+        if lookup.request_key(plan, self.criteria) not in self.already_searched:
+            return None
+        self.reused = self.earlier_hits(plan) if self.earlier_hits else []
+        if not self.reused:
+            raise ToolRefused(tool, "this was already looked up in this chat")
+        return {"outcome": "found", "items_found": len(self.reused),
+                "note": "looked up earlier in this chat: the same records again, without a new request"}
 
     def _stronger(self, plan: lookup.Plan) -> int | None:
         """A plan to run instead of this inferred catalogue number (only for the turn's automatic request)."""
@@ -155,13 +169,8 @@ class SearchJob:
         for index, known in enumerate(self.plans):
             if known.key() == plan.key():
                 return self._execute(index)
-        key = tuple(str(v) for v in plan.key())
-        if key in self.already_searched:  # never paid again: its page, while short-term memory has it
-            self.reused = self.earlier_hits(key) if self.earlier_hits else []
-            if self.reused:
-                return {"outcome": "found", "items_found": len(self.reused),
-                        "note": "looked up earlier in this chat: the same records again, without a new request"}
-            raise ToolRefused("search_by_catalog_number", "this number was already looked up in this chat")
+        if earlier := self._earlier("search_by_catalog_number", plan):
+            return earlier
         self.plans.append(plan)
         return self._execute(len(self.plans) - 1)
 

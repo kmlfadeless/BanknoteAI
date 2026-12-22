@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hashlib
-import json
+import functools
 from collections import Counter
+from collections.abc import Callable
 
 from app.agent import countries, lookup, replies
 from app.agent.catalog import CatalogError, numista_url
@@ -304,11 +304,11 @@ def _reused_search(hits: list[dict], decision: dict, last_search: dict) -> dict:
             "last_search": last_search | {"requests": 0, "reused_hits": len(hits)}}
 
 
-def _no_plan_left(deps, state: dict, chat_id: str, criteria: SearchCriteria, repeated: list[tuple],
+def _no_plan_left(reuse: Callable[[list[lookup.Plan]], list[dict]], repeated: list[lookup.Plan],
                   last_search: dict) -> dict:
-    """Every plan was run. repeated: the keys of this message's plans that were paid for earlier in the chat; their
-    pages are ranked again while short-term memory has them (no request)."""
-    if reused := _reuse(deps, state, chat_id, criteria, repeated):
+    """Every plan was run. repeated: this message's plans that were paid for earlier in the chat; their pages are
+    ranked again while short-term memory has them (`_reuse`, no request)."""
+    if reused := reuse(repeated):
         return _reused_search(reused, {"by": "deterministic"}, last_search)
     code = "equivalent_search_done" if repeated else "no_plan_left"
     return {"search_failed": False, "catalog_hits": [],
@@ -338,12 +338,16 @@ def _agent_decision(deps, state: dict, criteria: SearchCriteria, objective: Sear
     return decision, True
 
 
-def _paid_requests(state: dict, keys: list[tuple], hits: list[lookup.Hit]) -> dict:
-    """The chat's record of what was asked, so that no request is paid twice: its key, and the ids on its page (our
-    own references only) to rank the same page again."""
-    page = [{"id": h.item.id, "found_by": h.found_by} for h in hits]
-    return {"searched_keys": [list(k) for k in (*(state.get("searched_keys") or []), *keys)],
-            "searched_pages": trim_pages(dict(state.get("searched_pages") or {}) | {"|".join(k): page for k in keys})}
+def _remember_page(deps, state: dict, chat_id: str, executed: list[lookup.Plan], planning: SearchCriteria,
+                   hits: list[lookup.Hit], kept: list[lookup.Hit]) -> dict:
+    """The request that ran (at most one) and its page, so that it is never paid again. The whole page goes to
+    short-term memory, also what is left out of the results (not in `kept`): with a record missing it would look
+    expired. A left-out record already there stays as it is: it may be on a card, with its details and scores."""
+    items = [h.item for h in hits]
+    shown = {h.item.id for h in kept}
+    deps.memory.put(chat_id, [i for i in items if i.id in shown or deps.memory.get(chat_id, i.id) is None])
+    return page_update(state, lookup.request_key(executed[-1], planning), items, executed[-1].method) \
+        if executed else {}
 
 
 def _kept_hits(state: dict, criteria: SearchCriteria, hits: list[lookup.Hit]) -> list[lookup.Hit]:
@@ -382,18 +386,20 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         plans = [p for p in plans if p.method != lookup.BY_NUMBER]
     # Never pay twice for the same request in this chat: an equivalent plan already executed is skipped.
     searched_keys = [tuple(k) for k in state.get("searched_keys") or []]
-    repeated = [i for i, p in enumerate(plans) if i not in done and _key(p, planning) in searched_keys]
+    repeated = [i for i, p in enumerate(plans) if i not in done and lookup.request_key(p, planning) in searched_keys]
     done = list(dict.fromkeys([*done, *repeated]))
     left = [i for i in range(len(plans)) if i not in done]
     planned = {"search_plans": [p.to_dict() for p in plans], "plans_done": done}
+    reuse = functools.partial(_reuse, deps, state, chat_id, criteria, planning)
     if not left:
-        return planned | _no_plan_left(deps, state, chat_id, criteria, [_key(plans[i], planning) for i in repeated],
-                                       last_search | {"plans": len(plans)})
+        return planned | _no_plan_left(reuse, [plans[i] for i in repeated], last_search | {"plans": len(plans)})
+    if plan_index in repeated and (hits := reuse([plans[plan_index]])):  # the review step chose an earlier request
+        return planned | _reused_search(hits, {"by": "model"}, last_search | {"plans": len(plans)})
 
     # Choose: the review step, the customer, a rule, or the search agent.
     job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, [plans[i] for i in left],
                     trace, SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys),
-                    earlier_hits=lambda key: _reuse(deps, state, chat_id, criteria, [key]),
+                    earlier_hits=lambda plan: reuse([plan]),
                     observed_countries={*criteria.countries, *criteria.related_countries},
                     automatic=not more or plan_index is not None)
     fast = None if more else _fast_path(job.plans, criteria, objective)
@@ -416,7 +422,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         return planned | question | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
                                      "last_search": last_search | {"requests": 0}}
 
-    if job.reused:  # the agent asked for a number already looked up in this chat
+    if job.reused:  # the agent asked for something already looked up in this chat
         return planned | _reused_search(job.reused, decision, last_search | {"plans": len(plans)})
 
     # Look up, unless the agent did.
@@ -436,14 +442,12 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     left += range(len(plans), len(plans) + len(added))
     plans += added
     executed = [left[i] for i in job.done]
-    keys = [_key(plans[i], planning) for i in executed]
     kept = _kept_hits(state, criteria, job.hits)
-    deps.memory.put(chat_id, [h.item for h in kept])
-    by_customer = bool(executed) and plans[executed[-1]].source == "customer"
+    by_customer = any(lookup.from_customer(plans[i], criteria) for i in executed)
     done = done + executed
     requests = [q for q in trace if "hits" in q]
     return {"search_plans": [p.to_dict() for p in plans], "plans_done": done,
-            **_paid_requests(state, keys, job.hits),
+            **_remember_page(deps, state, chat_id, [plans[i] for i in executed], planning, job.hits, kept),
             "search_decision": decision, "search_error": None, "search_failed": False,
             "catalog_hits": [{"id": h.item.id, "found_by": h.found_by, "identification": h.identification,
                               "customer_number": by_customer} for h in kept],
@@ -539,7 +543,9 @@ def follow_up_search(deps, state: dict, user_id: str, chat_id: str, enabled: fro
     first = [h for h in state.get("catalog_hits") or [] if deps.memory.get(chat_id, h["id"]) is not None]
     new = result.get("catalog_hits") or []
     seen = {h["id"] for h in new}
-    merged = new + [h for h in first if h["id"] not in seen]
+    asked_for = {h["id"] for h in first if h.get("customer_number")}  # found again: still the customer's number
+    merged = [h | {"customer_number": True} if h["id"] in asked_for else h for h in new] \
+        + [h for h in first if h["id"] not in seen]
     if result.get("search_failed"):  # the follow-up failed: the first search's records are still shown
         result = {k: v for k, v in result.items() if k not in ("search_failed", "search_error")}
     return result | {"catalog_hits": merged, "search_failed": False, "follow_up_done": True, "review_next": None}
@@ -574,31 +580,24 @@ def cached_page(deps, state: dict, chat_id: str, key: tuple) -> list[ItemDetails
     return None if any(i is None for i in items) else items
 
 
-def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, keys: list[tuple]) -> list[dict]:
-    """The hits of an equivalent earlier request, while short-term memory still has them (no new request)."""
+def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, planning: SearchCriteria,
+           plans: list[lookup.Plan]) -> list[dict]:
+    """The hits of equivalent earlier requests, while short-term memory still has them (no new request). Whether a
+    record answers the customer's own catalogue number depends on what they say now, not on who asked for it then."""
     pages = state.get("searched_pages") or {}
     rejected = still_rejected(state, criteria, lambda item_id: deps.memory.get(chat_id, item_id))
     excluded = set(criteria.excluded_countries)
-    out, seen = [], set()
-    for key in keys:
-        for hit in pages.get("|".join(key), []):
+    out: dict[str, dict] = {}
+    for plan in plans:
+        by_customer = lookup.from_customer(plan, criteria)
+        for hit in pages.get("|".join(lookup.request_key(plan, planning)), []):
             item = deps.memory.get(chat_id, hit["id"])
-            if item is None or hit["id"] in seen or hit["id"] in rejected \
-                    or countries.identify_issuer(item.country) in excluded:
+            if item is None or hit["id"] in rejected or countries.identify_issuer(item.country) in excluded:
                 continue
-            seen.add(hit["id"])
-            out.append({"id": hit["id"], "found_by": hit["found_by"], "identification": None,
-                        "customer_number": False})
-    return out
-
-
-def _key(plan: lookup.Plan, criteria: SearchCriteria) -> tuple:
-    """What makes two requests equivalent. A text search sends the customer's words, so they are part of its key."""
-    key = tuple(str(v) for v in plan.key())
-    if plan.method == lookup.BY_DESCRIPTION:
-        words = criteria.model_dump(exclude={"observations"}, mode="json")
-        key += (hashlib.sha256(json.dumps(words, sort_keys=True).encode()).hexdigest()[:16],)
-    return key
+            known = out.setdefault(hit["id"], {"id": hit["id"], "found_by": hit["found_by"], "identification": None,
+                                               "customer_number": False})
+            known["customer_number"] |= by_customer
+    return list(out.values())
 
 
 # --- The customer's explicit check of one AI suggestion -------------------------------------------------------------
@@ -631,10 +630,10 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
         return _verified(refs, state, ref, None, {"code": "nothing_to_look_up", "requests": 0},
                          replies.VERIFY_NOTHING.format(number=number))
     plan = plans[0]
-    key = _key(plan, criteria)
+    key = lookup.request_key(plan, criteria)
     page = cached_page(deps, state, chat_id, key)  # [] (an empty page) is reused like any other
     if page is None and plan.value:  # the search's page of this country and years, not narrowed to one face value
-        page = cached_page(deps, state, chat_id, _key(dataclasses.replace(plan, value=None), criteria))
+        page = cached_page(deps, state, chat_id, lookup.request_key(dataclasses.replace(plan, value=None), criteria))
     reused = page is not None
     items = page or []
     log = {"plan": plan.to_dict(), "reused": reused, "queries": trace}

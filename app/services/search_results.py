@@ -95,7 +95,7 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
     hits = state.get("catalog_hits", [])
     entries = linked_records(deps, state, chat_id, candidates)
     found_links = {item.id: linked for item, linked, _ in entries}
-    keep_all = any(h.get("customer_number") for h in hits if h["id"] in found_links)
+    own_number = {h["id"] for h in hits if h.get("customer_number")}
     own_query = {h["id"] for h in hits if h.get("found_by") == lookup.BY_DESCRIPTION}
 
     def rank(entries):
@@ -103,7 +103,7 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
         ranked, outcome = evaluation.evaluate(entries, criteria, candidates, state["item_kind"],
                                               objective.required_themes(), objective.excluded_themes(),
                                               objective.soft_fields(), objective.preferred_themes())
-        return ranked, outcome, presentation.select(ranked, links, objective.mode, keep_all, SEARCH_LIMIT,
+        return ranked, outcome, presentation.select(ranked, links, objective.mode, own_number, SEARCH_LIMIT,
                                                     own_query), links
 
     ranked, outcome, selection, links = rank(entries)

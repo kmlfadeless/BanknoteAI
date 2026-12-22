@@ -278,7 +278,7 @@ same field is never asked twice in one mode. Older chats get an objective built 
 ### The search step (`app/services/search_flow.py`, `app/agent/search_agent.py`)
 
 `run_search` is one search turn: plan (`planning_criteria`, `new_plans`), choose (a rule, or the search agent in
-`_agent_decision`), at most one request, then remember it (`_paid_requests`, `_kept_hits`). What becomes of the records
+`_agent_decision`), at most one request, then remember it (`_remember_page`, `_kept_hits`). What becomes of the records
 is in `app/services/search_results.py`: `rank_and_present` makes the list, `rank_with_agent` lets the model order it.
 
 At most one catalog lookup per turn. Outcomes:
@@ -313,7 +313,12 @@ At most one catalog lookup per turn. Outcomes:
 
 An equivalent request already made in the chat (same plan, same title words, and for a text search the same
 criteria) is not sent again. A catalogue number the agent adds itself is recorded like a planned one, and years do
-not count for a number lookup, because they are not sent.
+not count for a number lookup, because they are not sent. The key (`lookup.request_key`) is taken from the request as
+it is sent, so title words an agent chose are checked too, in the search step and in the review step.
+A reused page is presented like a new one: whether its records answer the customer's own catalogue number
+(`customer_number`, always shown) follows from what they say now (`lookup.from_customer`), never from a number our model
+inferred, and holds for the records of that lookup only, not for others ranked with them. The whole page stays in
+short-term memory, also records the customer rejected (they are left out of the results, not of the page).
 Its page is ranked again from short-term memory while it is there. A successful empty answer is a result too: an
 empty page is remembered for the whole chat (`search_flow.page_update`, `cached_page`), so neither the search,
 the "Check in catalog" button nor a repeated currency overview (keyed by its countries and years) asks again. A

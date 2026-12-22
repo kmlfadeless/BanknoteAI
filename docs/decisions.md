@@ -286,3 +286,9 @@ shared context object: the rules depend on each other's results, and arguments s
 *Why:* what costs a request and what the customer sees change for different reasons, and are tested with different
 data. `run_search` stays the one place that shows the order of a search turn: it is still long, because splitting it
 further would only pass a dozen values between functions that are never used alone.
+
+**D43. A request is recognised by what is sent, and a reused page is presented like a new one.**
+`lookup.request_key` is the only key, taken from the final request (title words included, years left out where they are
+not sent). Whose catalogue number a record answers is worked out from the current criteria, for each record.
+*Why:* a key taken earlier, or a mark stored with the page, goes stale: the same words were paid for twice, and the
+customer's own record disappeared when it came from memory.

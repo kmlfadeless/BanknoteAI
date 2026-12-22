@@ -142,7 +142,7 @@ def test_rejected_records_and_ruled_out_countries_are_left_out_but_the_page_is_k
     assert [h["id"] for h in update["catalog_hits"]] == ["n2"] and update["last_search"]["left_out"] == 2
     [page] = update["searched_pages"].values()
     assert [h["id"] for h in page] == ["n1", "n2", "n3"] and "rubles" not in str(page)  # ids only
-    assert deps.memory.get("c", "n1") is None
+    assert deps.memory.get("c", "n1") is not None  # the whole page stays in memory: it is not taken for expired
 
 
 def test_the_chosen_plan_of_the_review_step_runs_only_while_it_is_left():
@@ -375,7 +375,7 @@ def test_a_reused_page_leaves_out_what_the_customer_rejected():
 def test_the_tool_says_no_catalogue_text_about_reused_records():
     key = lookup.Plan(lookup.BY_NUMBER, "hypothesis", codes=["soviet_union"], number="222").key()
     job = SearchJob(Shelf(), LocalComparator(), "banknote", [], SearchCriteria(), [], [],
-                    already_searched={tuple(str(v) for v in key)}, earlier_hits=lambda key: [{"id": "n222"}])
+                    already_searched={tuple(str(v) for v in key)}, earlier_hits=lambda plan: [{"id": "n222"}])
     told = job.run_number("P-222", "Soviet Union")
     assert told["items_found"] == 1 and "without a new request" in told["note"] and "n222" not in str(told)
     assert job.settled and job.catalog.requests == 0
@@ -398,3 +398,164 @@ def test_hypotheses_with_one_number_share_its_request():
     guesses = [guess(pick="P-222"), guess("50 Rubles 1991", year=1991, pick="P-222"), guess(pick="P-223")]
     plans = search_flow.new_plans(made(), "banknote", guesses, SearchCriteria(countries=["soviet_union"]), IDENTIFY, [])
     assert [(p.number, p.members) for p in plans if p.method == lookup.BY_NUMBER] == [("222", [0, 1]), ("223", [2])]
+
+
+# --- A reused page is presented like a new one, and costs nothing -----------------------------------------------------
+class Script:
+    """A search agent that makes one tool call per message: `call` = (tool, arguments)."""
+
+    def __init__(self):
+        self.call = None
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def invoke(self, messages):
+        if isinstance(messages[-1], ToolMessage):
+            return AIMessage("done")
+        name, args = self.call
+        return AIMessage("", tool_calls=[{"name": name, "id": "1", "args": args}])
+
+
+def numista_chat(criteria, *guesses):
+    """A chat on the real Numista adapter with a fake session and a counted quota; every /types page is the 5 Cents."""
+    session, quota, agent = FakeSession(search_results=[[hit(TYPE_420)] for _ in range(9)]), InMemoryQuota(), Script()
+    deps = made(NumistaCatalog("test-key", session=session, quota=quota), search_model=agent)
+    chat = SimpleNamespace(deps=deps, state=state(criteria, *guesses), quota=quota)
+
+    def turn(tool=None, more=False, **args):
+        agent.call = (tool, args)
+        chat.state.update(search(deps, chat.state, more=more))
+        return shown(chat)
+    chat.turn, chat.agent = turn, agent
+    chat.requests = lambda: [path for path, _ in session.calls].count("/types")
+    return chat
+
+
+def shown(chat):
+    """The catalog records the customer sees now."""
+    update = search_results.rank_and_present(chat.deps, chat.state, "c", IDENTIFY)
+    return [r["id"] for r in update.get("results", []) if r["source"] != "ai"]
+
+
+def says(chat, **criteria):
+    chat.state["criteria"] = SearchCriteria(**criteria).model_dump()
+
+
+ARKTIKUGOL = guess("10 Roubles Arktikugol 1993", "Spitsbergen", "10 roubles", 1993)
+MINE = {"year_from": 1993, "year_to": 1993}
+
+
+def text_option(chat):
+    plans = search_flow.new_plans(chat.deps, "banknote", [Identification(**g) for g in chat.state["identifications"]],
+                                  SearchCriteria(**chat.state["criteria"]), IDENTIFY, [])
+    return next(i for i, p in enumerate(plans) if p.method == lookup.BY_DESCRIPTION)
+
+
+def test_the_same_title_words_are_searched_once():
+    chat = numista_chat(MINE, ARKTIKUGOL)
+    first = chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol")
+    used, keys = dict(chat.quota.by_family), chat.state["searched_keys"]
+    assert first and chat.requests() == 1 and len(keys) == 1
+    for words in ("Arktikugol", "arktikugol"):
+        assert chat.turn("search_catalog", option=text_option(chat), title_words=words) == first
+        assert chat.state["search_decision"]["code"] == "reused_equivalent_search"
+    assert chat.requests() == 1 and chat.quota.by_family == used and chat.state["searched_keys"] == keys
+    chat.turn("search_catalog", option=text_option(chat), title_words="Spitsbergen")  # other words: another request
+    assert chat.requests() == 2 and len(chat.state["searched_keys"]) == 2
+
+
+def test_expired_title_words_are_refused_and_the_plain_text_search_stays_open():
+    chat = numista_chat(MINE, ARKTIKUGOL)
+    chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol")
+    chat.deps.memory.forget("c")
+    assert chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol") == []
+    assert chat.requests() == 1
+    [text] = [i for i, p in enumerate(chat.state["search_plans"]) if p["method"] == lookup.BY_DESCRIPTION]
+    assert chat.state["search_plans"][text]["words"] == "" and text not in chat.state["plans_done"]
+
+
+def test_the_review_step_reuses_title_words_too():
+    chat = numista_chat(MINE, ARKTIKUGOL)
+    first = chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol")
+    chat.turn("finish_without_catalog", reason="insufficient_information")  # a new message, nothing searched yet
+    used = dict(chat.quota.by_family)
+    assert chat.state["catalog_hits"] == []
+    chat.state["review"] = {"decision": {"action": "search", "plan": text_option(chat), "words": "Arktikugol"}}
+    with budget.opened(budget.TurnBudget()):
+        chat.state.update(search_flow.follow_up_search(chat.deps, chat.state, "u", "c", ALL, IDENTIFY))
+    assert chat.state["search_decision"] == {"by": "model", "outcome": "searched", "code": "reused_equivalent_search"}
+    assert shown(chat) == first and chat.requests() == 1 and chat.quota.by_family == used
+
+
+NUMBER = {"number": "P-222", "country": "Canada"}
+
+
+def test_the_customers_own_number_shows_the_same_record_again():
+    chat = numista_chat({"catalog_number": "P-222"})
+    assert chat.turn("search_by_catalog_number", **NUMBER) == ["numista-420"]
+    used = dict(chat.quota.by_family)
+    assert chat.turn("search_by_catalog_number", **NUMBER) == ["numista-420"]
+    assert chat.state["search_decision"]["code"] == "reused_equivalent_search"
+    assert chat.requests() == 1 and chat.quota.by_family == used
+
+
+def test_the_customers_own_number_is_shown_again_when_every_plan_was_run():
+    chat = numista_chat({"catalog_number": "P-222", "countries": ["ca"]})
+    chat.deps.search_model = None
+    assert chat.turn() == ["numista-420"]
+    chat.turn(more=True)  # the text search
+    requests = chat.requests()
+    assert chat.turn() == ["numista-420"] and chat.requests() == requests == 2
+    assert chat.state["catalog_hits"][0]["customer_number"]
+
+
+def test_whose_number_it_is_follows_what_the_customer_says_now():
+    chat = numista_chat({})
+    assert chat.turn("search_by_catalog_number", **NUMBER) == []  # our model's idea: nothing supports the record
+    assert chat.turn("search_by_catalog_number", **NUMBER) == []  # and a reused one is no better
+    says(chat, catalog_number="P-222")
+    assert chat.turn("search_by_catalog_number", **NUMBER) == ["numista-420"]
+    says(chat, catalog_number="P-9")  # corrected: P-222 is not their number any more
+    assert chat.turn("search_by_catalog_number", **NUMBER) == []
+    assert chat.requests() == 1
+
+
+@pytest.mark.parametrize("source, number, given, expected", [
+    ("customer", "222", "P-222", True), ("customer", "222", "P-222a", False), ("customer", "222", None, False),
+    ("hypothesis", "222", "P-222", False)])
+def test_a_number_from_the_customer(source, number, given, expected):
+    plan = lookup.Plan(lookup.BY_NUMBER, source, codes=["ca"], number=number)
+    assert lookup.from_customer(plan, SearchCriteria(catalog_number=given)) is expected
+
+
+def test_a_follow_up_that_finds_the_customers_record_again_keeps_it_and_adds_no_unrelated_ones():
+    number_page, country_page = [item("mine")], [item("mine"), item("other", country="Canada", value="7 marks")]
+    deps = made(Shelf(number_page))
+    given = state({"countries": ["soviet_union"], "catalog_number": "P-222"}, guess(value="3 rubles"))
+    given |= search(deps, given)
+    deps.catalog.items = country_page
+    given["review"] = {"decision": {"action": "search", "plan": 1}}
+    with budget.opened(budget.TurnBudget()):
+        given |= search_flow.follow_up_search(deps, given, "u", "c", ALL, IDENTIFY)
+    assert {h["id"]: h["customer_number"] for h in given["catalog_hits"]} == {"mine": True, "other": False}
+    update = search_results.rank_and_present(deps, given, "c", IDENTIFY)
+    assert [r["id"] for r in update["results"] if r["source"] != "ai"] == ["mine"]
+
+
+def test_checking_a_suggestion_reuses_a_page_with_a_rejected_record():
+    ours, deps = guess(), made(Shelf([item("n1"), item("n2")]))
+    given = state(SOVIET | {"year_from": 1961, "year_to": 1961}, ours, rejected_item_ids=["n1"])
+    given |= search(deps, given)
+    card = ResultRef(id=ai_id(ours), number=1, kind="banknote", numista_id="", found_by="", identification=ours,
+                     source="ai")
+    with budget.opened(budget.TurnBudget()):
+        update = search_flow.verify_candidate(deps, {**given, "results": [card.model_dump()]}, "c", 1, ALL)
+    assert update["last_verify"]["reused"] and deps.catalog.requests == 1
+
+
+def test_a_left_out_record_already_in_memory_keeps_its_details():
+    deps = made(Shelf([item("n1"), item("n2")]))
+    deps.memory.put("c", [item("n1").model_copy(update={"record": "full", "obverse": "Lenin"})])  # opened before
+    search(deps, state(SOVIET, guess(), rejected_item_ids=["n1"]))
+    assert deps.memory.get("c", "n1").obverse == "Lenin" and deps.memory.get("c", "n2") is not None

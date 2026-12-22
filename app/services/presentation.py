@@ -36,11 +36,12 @@ class Selection:
                 "shared_hypotheses": {str(k): v for k, v in self.shared.items() if v > 1}}
 
 
-def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode, keep_all: bool = False,
-           limit: int = 24, own_query: set[str] | frozenset[str] = frozenset()) -> Selection:
-    """links: item id -> the hypothesis it was linked to when found (or None). keep_all: a lookup of a catalogue
-    number the customer gave (everything it returned is relevant). own_query: records the catalog returned for the
-    customer's OWN words (a text search): relevant when identifying one item, not proof of a theme."""
+def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
+           own_number: set[str] | frozenset[str] = frozenset(), limit: int = 24,
+           own_query: set[str] | frozenset[str] = frozenset()) -> Selection:
+    """links: item id -> the hypothesis it was linked to when found (or None). own_number: the records a lookup
+    of the customer's own catalogue number returned (always relevant). own_query: records the catalog returned for
+    the customer's OWN words (a text search): relevant when identifying one item, not proof of a theme."""
     selection = Selection()
     # A text hit that contradicts the customer's facts (a 1 ruble coin for "1 kopeika") is a near miss: shown only
     # when no record fits without a contradiction, never next to one that does.
@@ -57,7 +58,7 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
             # A text hit for the customer's words is relevant, unless the defining feature they asked about (a
             # required theme) is not visible in it: then it is considered, not presented as a possible match.
             theme_ok = r.theme_status in ("not_required", "verified")
-            show = not excluded and (keep_all or linked is not None or supported
+            show = not excluded and (r.item_id in own_number or linked is not None or supported
                                      or (r.item_id in own_query and theme_ok and (r.conflicts == 0 or not clean)))
         if excluded:
             selection.ruled_out += 1
@@ -65,8 +66,8 @@ def select(ranked: list[Ranked], links: dict[str, int | None], mode: SearchMode,
         (selection.presented if show else selection.considered).append(r)
         if show:
             links[r.item_id] = linked
-    if mode == SearchMode.IDENTIFICATION and not keep_all:
-        _beside_a_clear_match(selection, links)
+    if mode == SearchMode.IDENTIFICATION:
+        _beside_a_clear_match(selection, links, own_number)
     if mode == SearchMode.THEMATIC_SEARCH:
         # Evidence decided what may be shown; among those, the hypothesis model's order (relevance, notability,
         # variety) decides which examples come first, before the cap. Items no hypothesis named come after them.
@@ -94,16 +95,18 @@ def clear_match(r: Ranked) -> bool:
     return r.conflicts == 0 and r.confidence == "strong" and r.verification == "verified"
 
 
-def _beside_a_clear_match(selection: Selection, links: dict[str, int | None]) -> None:
+def _beside_a_clear_match(selection: Selection, links: dict[str, int | None],
+                          own_number: set[str] | frozenset[str]) -> None:
     """One item identified: a record that contradicts one of the customer's facts is not presented next to a clear
     match for the same hypothesis (e.g. the 2013 issue the back showed is not listed with four issues of other
     years, all saved in Found). They stay considered ("Show the others"). Per hypothesis, so two items
     on two photos are judged apart; without a clear match nothing moves: near misses and several equally good
-    records are honest alternatives."""
+    records are honest alternatives. What the customer's own catalogue number returned (own_number) always stays."""
     clear = {links.get(r.item_id) for r in selection.presented if clear_match(r)}
     if not clear:
         return
-    moved = [r for r in selection.presented if r.conflicts > 0 and links.get(r.item_id) in clear]
+    moved = [r for r in selection.presented if r.conflicts > 0 and links.get(r.item_id) in clear
+             and r.item_id not in own_number]
     if moved:
         selection.presented = [r for r in selection.presented if r not in moved]
         selection.considered = moved + selection.considered

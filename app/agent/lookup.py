@@ -21,6 +21,8 @@ independent evidence (app/services/evaluation.py).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -72,6 +74,22 @@ class Plan:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def request_key(plan: Plan, criteria: SearchCriteria) -> tuple:
+    """What makes two requests equivalent (never paid twice in a chat). A text search sends the customer's words, so
+    they are part of its key. Taken from the plan as it is sent: with the title words an agent chose."""
+    key = tuple(str(v) for v in plan.key())
+    if plan.method == BY_DESCRIPTION:
+        words = criteria.model_dump(exclude={"observations"}, mode="json")
+        key += (hashlib.sha256(json.dumps(words, sort_keys=True).encode()).hexdigest()[:16],)
+    return key
+
+
+def from_customer(plan: Plan, criteria: SearchCriteria) -> bool:
+    """Is this a lookup of the catalogue number the customer gives now (not of one our model inferred)?"""
+    return plan.method == BY_NUMBER and plan.source == "customer" \
+        and plan.number == catalog_number(criteria.catalog_number)
 
 
 def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: SearchCriteria,

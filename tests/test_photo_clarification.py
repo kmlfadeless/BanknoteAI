@@ -292,7 +292,7 @@ def test_the_rule_is_for_one_item_only_not_a_discovery_list_or_another_items_rec
     two_items = _select([_ranked("a", 0, *CLEAR, hypothesis=0), _ranked("x", 1, *OTHER_YEAR, hypothesis=1)])
     assert [r.item_id for r in two_items.presented] == ["a", "x"]
     lookup = presentation.select([_ranked("a", 0, *CLEAR), _ranked("b", 1, *OTHER_YEAR)], {"a": 0, "b": 0},
-                                 SearchMode.IDENTIFICATION, keep_all=True)
+                                 SearchMode.IDENTIFICATION, own_number={"a", "b"})
     assert [r.item_id for r in lookup.presented] == ["a", "b"]  # a catalogue number the customer gave: all of it
 
 
