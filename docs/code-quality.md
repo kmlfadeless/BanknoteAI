@@ -72,13 +72,12 @@ staged changes, and a finding stops the commit:
 
 ### Priority 2: overly complex functions
 
-Average complexity is good (5.1, rank B). 39 functions have rank D or worse. The first three hold central decisions, so
+Average complexity is good (5.1, rank B). 38 functions have rank D or worse. The first two hold central decisions, so
 a mistake there is likely and expensive:
 
 | Function | Radon | Lines | Suggested step |
 |---|---|---|---|
 | `search_flow.run_search` | 95 | 169 | Separate choosing the plan, running it and building the state update. |
-| `ranking.score` | 84 | 128 | One scorer per kind of evidence (country, value, years, design), summed up. |
 | `offers._check` | 72 | 95 | A list of small page checks, each returning its matches and conflicts. |
 | `replies.results_texts` | 71 | 83 | One function per search outcome. |
 | `search_flow.rank_and_present` | 56 | 87 | Move the presentation part to `presentation.py`. |
@@ -98,6 +97,9 @@ The processing of a message (done) is one function per rule, called in order:
 
 The densest extracted rules are `examples_wanted` (18), `answered_fields` and `with_places` (17 each): conditions that
 belong together. `dialogue._next_mode` (34, C901 11) was already a function of its own and is unchanged.
+
+`ranking.score` (done) is one function per kind of evidence, which add to a shared `Tally`: Radon 84 -> 8, C901 42 -> 4,
+128 -> 23 lines. The densest is `hypothesis_evidence` (17).
 
 ### Priority 3: large modules
 
@@ -140,5 +142,4 @@ parameter of `lookup._linked`, and a duplicated import. Left for a decision:
   around New Year.
 - **34 functions with more than five parameters**, mostly in the search and ranking steps.
 
-The suggested order is: `ranking.score`, then `search_flow.run_search`. Each is a change of its own, with the offline
-tests as the safety net.
+Next is `search_flow.run_search`: a change of its own, with the offline tests as the safety net.
