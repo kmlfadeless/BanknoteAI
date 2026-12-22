@@ -18,6 +18,7 @@ from langchain_core.runnables import RunnableLambda
 from openai import LengthFinishReasonError
 from openai.types.chat import ChatCompletion
 
+import config
 from app.agent import goal_agent, prompts, ranking_agent, review_agent, search_agent, vision
 from app.agent.llm import LlmBrain
 from app.agent.middleware import QAContext
@@ -29,6 +30,7 @@ from app.tools import build_registry
 from app.tools.registry import ToolContext
 
 GOLDEN = Path(__file__).parent / "fixtures" / "prompt_inputs_v1.0.0.json"
+VERSION_1 = config.SETTINGS.model_copy(update={"prompts": config.PromptSettings(version="1.0.0")})
 NAMES = (
     "CUSTOMER_LANGUAGE", "PHOTO_SYSTEM", "SAME_NOTE_SYSTEM", "DENOMINATION_RULE", "FIRST_DESCRIPTION_SYSTEM",
     "ANALYZE_SYSTEM", "OVERVIEW_SYSTEM", "CLARIFY_SYSTEM", "IDENTIFY_SYSTEM", "IDENTIFY_SHORTER", "OVERVIEW_SHORTER",
@@ -170,7 +172,7 @@ def collect() -> dict:
 
 
 def test_version_1_0_0_gives_the_models_what_the_python_constants_gave(monkeypatch):
-    monkeypatch.setenv("PROMPT_VERSION", "1.0.0")
+    monkeypatch.setattr(config, "SETTINGS", VERSION_1)
     golden, now = json.loads(GOLDEN.read_text(encoding="utf-8")), collect()
     assert now["texts"] == golden["texts"]
     assert now["inputs"] == golden["inputs"]
@@ -178,4 +180,5 @@ def test_version_1_0_0_gives_the_models_what_the_python_constants_gave(monkeypat
 
 
 if __name__ == "__main__":
+    config.SETTINGS = VERSION_1
     print(json.dumps(collect(), indent=1))

@@ -1,7 +1,10 @@
+import logging
+import os
+
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from config import Config
+from config import RETIRED_VARIABLES, SETTINGS, Config
 
 
 def create_app(config_class: type = Config) -> Flask:
@@ -31,6 +34,13 @@ def create_app(config_class: type = Config) -> Flask:
     redaction.install_logging(("", "gunicorn.error", "gunicorn.access", "werkzeug", app.logger.name))
     redaction.install_tracing()
 
+    from app.agent import prompts
+
+    prompts.load(SETTINGS.prompts.version)  # an unknown version or a broken prompt file stops the start
+    if ignored := [name for name in RETIRED_VARIABLES if os.environ.get(name)]:
+        logging.getLogger(__name__).warning("ignored environment variables, now set in config.yaml: %s",
+                                            ", ".join(ignored))
+
     # The chat (LangGraph agent) needs an AI model key; without one the chat pages say it is not configured.
     if app.config["OPENROUTER_API_KEY"]:
         from app.agent.service import create_chat_service
@@ -43,9 +53,7 @@ def create_app(config_class: type = Config) -> Flask:
             commons_user_agent=app.config["COMMONS_USER_AGENT"],
             open_source_settings={k: app.config[k] for k in ("SMITHSONIAN_API_KEY",)},
             offer_settings={k: app.config[k] for k in ("TAVILY_API_KEY",)},
-            quota_settings={k: app.config[k] for k in ("NUMISTA_MONTHLY_LIMIT", "NUMISTA_SAFETY_RESERVE",
-                                                      "NUMISTA_USER_DAILY_LIMIT", "NUMISTA_USAGE_OFFSET",
-                                                      "LLM_USER_DAILY_LIMIT", "OFFERS_USER_DAILY_LIMIT")},
+            limits=SETTINGS.limits, numista_usage_offset=app.config["NUMISTA_USAGE_OFFSET"],
             model_choices=app.config["LLM_MODEL_CHOICES"],
             counter_secret=app.config["SECRET_KEY"],
         )

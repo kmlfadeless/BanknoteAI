@@ -265,13 +265,15 @@ def test_the_quota_refuses_before_anything_is_sent():
 
 def test_the_usage_offset_counts_requests_used_elsewhere():
     from app.services.quota import period_of
+    from config import NumistaLimits
     from datetime import UTC, datetime
 
     period = period_of(datetime.now(UTC))
-    policy = QuotaPolicy.from_settings("2000", "100", "40", f"{period}:1900")
+    limits = NumistaLimits(monthly=2000, safety_reserve=100, customer_daily=40)
+    policy = QuotaPolicy.from_settings(limits, f"{period}:1900")
     assert policy.usable(period) == 0
     with pytest.raises(ValueError):
-        QuotaPolicy.from_settings("2000", "100", "40", "300")
+        QuotaPolicy.from_settings(limits, "300")
 
 
 def test_timeouts_and_errors_are_not_retried():

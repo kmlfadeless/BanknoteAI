@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 # every other key is still removed and every other host still blocked (no Numista, no Commons, no tracing).
 LIVE_LLM = os.environ.get("BANKNOTEAI_LIVE_LLM") == "1"
 os.environ["BANKNOTEAI_NO_DOTENV"] = "1"
+if not LIVE_LLM:  # the live tests keep the developer's own limits (config.local.yaml)
+    os.environ["BANKNOTEAI_NO_LOCAL_CONFIG"] = "1"
 for _name in ("NUMISTA_API_KEY", "OPENROUTER_API_KEY", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "GOOGLE_CLIENT_SECRET"):
     if not (LIVE_LLM and _name == "OPENROUTER_API_KEY"):
         os.environ[_name] = ""

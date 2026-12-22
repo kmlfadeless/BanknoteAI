@@ -4,7 +4,7 @@ endif
 APP_PORT ?= 5000
 
 .PHONY: help start stop restart logs build test test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
-	knowledge lock lint lint-fix quality-report audit
+	knowledge lock lint lint-fix quality-report audit hooks hooks-run
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
 help:
@@ -28,7 +28,9 @@ help:
 	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
 	$(info )
 	$(info Code quality (in the test image; docs/code-quality.md))
-	$(info - lint              Blocking in CI: Ruff and duplicated code, offline)
+	$(info - hooks             Install the pre-commit hooks for this clone, once; needs uv on this machine)
+	$(info - hooks-run         Run the hooks on all files)
+	$(info - lint              Blocking in CI: Ruff, duplicated code, configuration and prompts, offline)
 	$(info - lint-fix          Let Ruff fix what it can fix safely)
 	$(info - quality-report    Advisory: complexity, module size, possibly unused code, short duplicates)
 	$(info - audit             Advisory in CI: known vulnerabilities of the installed packages (needs the network))
@@ -76,16 +78,15 @@ test-integration:
 api-fixtures:
 	sh scripts/test-offline.sh tests/test_api_contract.py --export-api-fixtures
 
-# Live model tests through OpenRouter: only when invoked, within LIVE_LLM_DAILY_LIMIT and LIVE_LLM_RUN_LIMIT (never
-# in CI). Exit code 10: the budget stopped the run and nothing failed functionally.
+# Live model tests through OpenRouter: only when invoked, within limits.live_tests of config.yaml or config.local.yaml
+# (never in CI). Exit code 10: the budget stopped the run and nothing failed functionally.
 test-llm:
 	sh scripts/test-live.sh
 
-# The live test budget (tests/live/budget.py), offline in the test image: no key, no network. The limits come from
-# .env (included above). A reset renews today's allowance only on CONFIRM=yes and is recorded.
+# The live test budget (tests/live/budget.py), offline in the test image: no key, no network. A reset renews
+# today's allowance only on CONFIRM=yes and is recorded.
 LIVE_BUDGET_RUN = docker run --rm --network none -v "$(CURDIR):/app" -w /app -e BANKNOTEAI_NO_DOTENV=1 \
-	-e LIVE_LLM_DAILY_LIMIT=$(LIVE_LLM_DAILY_LIMIT) -e LIVE_LLM_RUN_LIMIT=$(LIVE_LLM_RUN_LIMIT) banknoteai-test \
-	python -m tests.live.budget
+	banknoteai-test python -m tests.live.budget
 
 # Git Bash would rewrite the container paths ("/app") into Windows paths; no effect elsewhere.
 llm-budget llm-budget-reset: export MSYS_NO_PATHCONV := 1
@@ -112,6 +113,16 @@ quality-report:
 
 audit:
 	$(CHECK_RUN) banknoteai-test sh scripts/check.sh audit
+
+# Git hooks: the same checks before a commit (.pre-commit-config.yaml), with the local uv instead of Docker.
+ifeq ($(OS),Windows_NT)
+hooks hooks-run: export PATH := $(PATH);C:\Program Files\Git\bin
+endif
+hooks:
+	sh scripts/hooks.sh install
+
+hooks-run:
+	sh scripts/hooks.sh all
 
 # Validate the reference data (app/knowledge/data) and build the retrieval index, offline (no .env, no network).
 knowledge:

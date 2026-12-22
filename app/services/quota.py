@@ -5,12 +5,12 @@ counted: tool calls, cache hits, trace entries. Only aggregate numbers are store
 catalog content, no customer text.
 
 Configuration (see docs/operations.md):
-* NUMISTA_MONTHLY_LIMIT: the plan's allowance per period (default 2000).
-* NUMISTA_SAFETY_RESERVE: kept back for the owner (default 100): the app stops at limit - reserve.
-* NUMISTA_USAGE_OFFSET: "YYYY-MM:N": N requests made in that period OUTSIDE this app's counting (the dashboard
+* limits.numista.monthly (config.yaml): the plan's allowance per period.
+* limits.numista.safety_reserve: kept back for the owner: the app stops at limit - reserve.
+* limits.numista.customer_daily: requests one customer may cause per UTC day.
+* NUMISTA_USAGE_OFFSET (environment): "YYYY-MM:N": N requests made in that period OUTSIDE this app's counting (the dashboard
   showed more than we counted). Applies to that period only, so it never becomes a recurring offset, and it
   replaces (never adds to) an earlier offset for the same period.
-* NUMISTA_USER_DAILY_LIMIT: requests one customer may cause per UTC day (default 40).
 The period is the calendar month in UTC (an assumption: check the provider's reset rule).
 
 `InMemoryQuota` is for local runs and tests (per process). `PostgresQuota` is for deployments: one row per
@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+from config import NumistaLimits
+
 PROVIDER = "numista"
 
 
@@ -54,16 +56,15 @@ class QuotaPolicy:
     offset: int = 0
 
     @classmethod
-    def from_settings(cls, monthly_limit: str | int | None, reserve: str | int | None, user_daily: str | int | None,
-                      usage_offset: str | None) -> QuotaPolicy:
+    def from_settings(cls, limits: NumistaLimits, usage_offset: str | None) -> QuotaPolicy:
         period, offset = None, 0
         if usage_offset:
             period, _, count = usage_offset.partition(":")
             if not (len(period) == 7 and period[4] == "-" and count.strip().isdigit()):
                 raise ValueError("NUMISTA_USAGE_OFFSET must look like 2026-12:300")
             offset = int(count)
-        return cls(monthly_limit=int(monthly_limit or 2000), safety_reserve=int(reserve or 100),
-                   user_daily_limit=int(user_daily or 40), offset_period=period, offset=offset)
+        return cls(monthly_limit=limits.monthly, safety_reserve=limits.safety_reserve,
+                   user_daily_limit=limits.customer_daily, offset_period=period, offset=offset)
 
     def usable(self, period: str) -> int:
         """What this app may still use in the period, before counting its own requests."""

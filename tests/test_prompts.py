@@ -5,11 +5,18 @@ import shutil
 
 import pytest
 
+import config
 from app.agent import prompts, vision
-from app.agent.service import ChatService, create_chat_service
+from app.agent.service import ChatService
 from tests.live.extended.compare import compare
 
-RELEASED = sorted(p.stem[1:] for p in prompts.FOLDER.glob("v*.yaml"))
+RELEASED = prompts.available()
+
+
+def use(monkeypatch, number):
+    """Makes a version the active one."""
+    selected = config.PromptSettings.model_construct(version=number)
+    monkeypatch.setattr(config, "SETTINGS", config.SETTINGS.model_copy(update={"prompts": selected}))
 
 
 @pytest.fixture
@@ -31,29 +38,27 @@ def new_version(folder, number, *changes):
 
 
 def test_every_released_version_is_valid():
-    assert prompts.DEFAULT_VERSION in RELEASED
+    assert config.load_settings(local=False).prompts.version in RELEASED
     for number in RELEASED:
         texts = prompts.load(number)
-        assert set(prompts.PLACEHOLDERS) <= set(texts) and not any("<<" in text for text in texts.values())
+        assert set(prompts.contract(number)) <= set(texts) and not any("<<" in text for text in texts.values())
 
 
-def test_the_version_comes_from_the_environment_and_is_read_once(folder, monkeypatch):
-    monkeypatch.delenv("PROMPT_VERSION", raising=False)
-    assert prompts.version() == "1.0.0"
-    monkeypatch.setenv("PROMPT_VERSION", "")  # an empty line in .env
+def test_the_version_comes_from_the_configuration_and_is_read_once(folder, monkeypatch):
+    use(monkeypatch, "1.0.0")
     assert prompts.version() == "1.0.0"
     new_version(folder, "1.1.0", ("Write 1-3 sentences per item.", "Write 1-2 sentences per item."))
-    monkeypatch.setenv("PROMPT_VERSION", "1.1.0")
+    use(monkeypatch, "1.1.0")
     assert prompts.HISTORY_INTRO == "Write 1-2 sentences per item."
     (folder / "v1.1.0.yaml").unlink()
     assert prompts.HISTORY_INTRO == "Write 1-2 sentences per item."  # cached
-    monkeypatch.setenv("PROMPT_VERSION", "1.0.0")
+    use(monkeypatch, "1.0.0")
     assert prompts.HISTORY_INTRO == "Write 1-3 sentences per item."
 
 
 def test_a_shared_text_changes_in_every_prompt_that_uses_it(folder, monkeypatch):
     new_version(folder, "2.0.0", ("Always write to the customer in English", "Write to the customer in English"))
-    monkeypatch.setenv("PROMPT_VERSION", "2.0.0")
+    use(monkeypatch, "2.0.0")
     for text in (prompts.QA_SYSTEM, prompts.CLARIFY_SYSTEM, prompts.HISTORY_SYSTEM, prompts.REVIEW_AGENT,
                  prompts.SEARCH_AGENT):
         assert prompts.CUSTOMER_LANGUAGE in text and "Always write to the customer" not in text
@@ -80,10 +85,39 @@ def test_a_broken_version_is_refused_with_what_to_fix(folder, change, message):
 
 
 @pytest.mark.parametrize("number", ["9.9.9", "1.0", "latest", "../prompts/v1.0.0"])
-def test_an_unknown_version_stops_the_start_and_names_the_available_ones(monkeypatch, number):
-    monkeypatch.setenv("PROMPT_VERSION", number)
-    with pytest.raises(prompts.PromptError, match=r"unknown PROMPT_VERSION .*available: .*1\.0\.0"):
-        create_chat_service("key", "model", "https://or.example")
+def test_an_unknown_version_is_refused_and_the_available_ones_are_named(number):
+    with pytest.raises(prompts.PromptError, match=r"unknown prompt version .*available: .*1\.0\.0"):
+        prompts.load(number)
+
+
+# --- Versions stay as they are when the code asks for more ----------------------------------------------------------
+def test_an_older_version_needs_no_edit_when_a_newer_one_gets_placeholders(folder, monkeypatch):
+    before = dict(prompts.load("1.0.0"))
+    monkeypatch.setattr(prompts, "CONTRACTS", prompts.CONTRACTS | {
+        "1.10.0": {"RANKING_AGENT": "task tone", "HISTORY_INTRO": "length"},  # one more; a first one
+        "1.11.0": {"RANKING_AGENT": "tone"}})  # one dropped again
+    new_version(folder, "1.10.0", ("for a customer who {task}", "for a customer who {task}, {tone}"),
+                ("Write 1-3 sentences per item.", "Write {length} per item."))
+    new_version(folder, "1.11.0", ("for a customer who {task}", "in a {tone} way"),
+                ("Write 1-3 sentences per item.", "Write {length} per item."))
+    new_version(folder, "1.9.0")  # older than the new contract: 1.10.0 is later than 1.9.0, not a decimal number
+    prompts.load.cache_clear()
+    assert prompts.available() == ["1.0.0", "1.9.0", "1.10.0", "1.11.0"]
+    assert dict(prompts.load("1.0.0")) == before and prompts.load("1.9.0")
+    # The code gives every version all values; an older one uses what it knows, so its model input does not change.
+    values = {"task": "wants a note.", "tone": "calm", "length": "two lines"}
+    first = prompts.load("1.0.0")
+    assert first["RANKING_AGENT"].format(**values) == before["RANKING_AGENT"].format(task="wants a note.")
+    assert first["HISTORY_INTRO"].format(**values) == before["HISTORY_INTRO"]  # no braces: formatting changes nothing
+    assert "calm" in prompts.load("1.10.0")["RANKING_AGENT"].format(**values)
+    assert "wants a note" not in prompts.load("1.11.0")["RANKING_AGENT"].format(**values)
+
+
+def test_a_newer_version_must_use_the_placeholders_of_its_time(folder, monkeypatch):
+    monkeypatch.setattr(prompts, "CONTRACTS", prompts.CONTRACTS | {"1.1.0": {"RANKING_AGENT": "task tone"}})
+    new_version(folder, "1.1.0")
+    with pytest.raises(prompts.PromptError, match=r"RANKING_AGENT uses the placeholders \['task'\]"):
+        prompts.load("1.1.0")
 
 
 def test_an_unknown_name_is_an_ordinary_attribute_error():
@@ -94,9 +128,9 @@ def test_an_unknown_name_is_an_ordinary_attribute_error():
 # --- Logs and traces ------------------------------------------------------------------------------------------------
 def test_the_developer_log_names_the_active_version_and_the_one_each_turn_ran_with(chat, folder, monkeypatch):
     new_version(folder, "1.1.0")
-    monkeypatch.setenv("PROMPT_VERSION", "1.0.0")
+    use(monkeypatch, "1.0.0")
     chat.start()
-    monkeypatch.setenv("PROMPT_VERSION", "1.1.0")  # the app was started again with another version
+    use(monkeypatch, "1.1.0")  # the app was started again with another version
     chat.say("something old", intent="describe", criteria_update={"era": "old"})
     log = chat.service.developer_log(chat.id)
     assert log["settings"]["prompt_version"] == "1.1.0"
@@ -104,7 +138,7 @@ def test_the_developer_log_names_the_active_version_and_the_one_each_turn_ran_wi
 
 
 def test_langsmith_runs_carry_the_version(monkeypatch):
-    monkeypatch.setenv("PROMPT_VERSION", "1.0.0")
+    use(monkeypatch, "1.0.0")
     assert ChatService._trace_config("c-1")["metadata"] == {"thread_id": "c-1", "prompt_version": "1.0.0"}
     seen = []
     monkeypatch.setattr("langsmith.trace", lambda name, **run: seen.append(run["metadata"]))

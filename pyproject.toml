@@ -48,6 +48,8 @@ dev = [
     "vulture==2.16",
     "pip-audit==2.10.1",
 ]
+# Only for the git hooks on a developer's machine (scripts/hooks.sh), in no image.
+hooks = ["pre-commit==4.7.0"]
 
 [tool.uv]
 package = false

@@ -3,11 +3,13 @@
 .idea
 .vscode
 .venv
+.venv-hooks
 venv
 __pycache__
 *.py[cod]
 .env
 .env.*
+config.local.yaml
 Dockerfile
 docker-compose.yml
 Makefile

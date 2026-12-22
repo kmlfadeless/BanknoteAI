@@ -1,0 +1,32 @@
+# Checks before every commit, on the staged files only (docs/code-quality.md). Install once: make hooks.
+# The tests, the full lint and the image are checked in CI (.github/workflows/deploy.yml).
+repos:
+  # The same checks and locked tool versions as in CI (scripts/check.sh, uv.lock).
+  - repo: local
+    hooks:
+      - id: ruff
+        name: Ruff
+        entry: sh scripts/hooks.sh ruff
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: yaml
+        name: YAML, configuration and prompt versions
+        entry: sh scripts/hooks.sh yaml
+        language: system
+        files: '\.ya?ml$|^config\.py$|^app/agent/prompts\.py$'
+        require_serial: true
+      # Compares all modules with each other, so it cannot look at the staged files alone (about 8 seconds).
+      - id: duplicates
+        name: Duplicated code
+        entry: sh scripts/hooks.sh duplicates
+        language: system
+        files: '^(app/.*|config|wsgi)\.py$'
+        pass_filenames: false
+      # Secrets in the staged changes; made-up values of the tests: .gitleaks.toml. The official image (Docker must be
+      # running), because building it with Go is blocked by Windows Application Control.
+      - id: gitleaks
+        name: Secrets (Gitleaks)
+        language: docker_image
+        entry: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git --pre-commit --staged --redact --no-banner --verbose
+        pass_filenames: false

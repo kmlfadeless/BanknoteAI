@@ -64,8 +64,8 @@ log = logging.getLogger(__name__)
 
 PREFERENCE = "country"  # models.Preferences key: the customer's profile country
 DEFAULT = "DE"
-# Shop searches (provider requests) per customer and UTC day, across both providers: the default when
-# OFFERS_USER_DAILY_LIMIT is not set (config.py).
+# Shop searches (provider requests) per customer and UTC day, across both providers: only for an
+# allowance that names no limit of its own (tests). The app's limit is limits.shop_searches in config.yaml.
 DAILY_LIMIT = 100
 OUTCOMES = ("relevant_offers_found", "partial_matches_only", "no_relevant_offers", "provider_unavailable",
             "provider_quota_exhausted", "temporary_failure", "insufficient_identification", "already_searched",

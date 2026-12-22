@@ -44,6 +44,7 @@ from app.tools import build_registry
 from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
 from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
                                 QuotaPolicy, QuotaRefused, SHOP_LIMIT_MESSAGE, SHOP_PROVIDER)
+from config import SETTINGS, Limits
 
 MAX_MESSAGE_LENGTH = 2000
 # Actions (each a graph run with its own budget of model calls) one customer may have running at once, over all
@@ -807,25 +808,23 @@ class ChatService:
 
 def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key: str = "",
                         database_url: str = "", commons_user_agent: str = "", open_source_settings: dict | None = None,
-                        quota_settings: dict | None = None, model_choices: str | None = None,
+                        limits: Limits | None = None, numista_usage_offset: str = "", model_choices: str | None = None,
                         counter_secret: str = "", offer_settings: dict | None = None) -> ChatService:
     """With a database URL: PostgreSQL for chats, the Found list, the graph checkpoints and the request counter;
-    otherwise memory."""
-    prompts.load(prompts.version())  # a wrong PROMPT_VERSION or a broken prompt file stops the start
+    otherwise memory. limits: config.yaml's when not given."""
     # Every role uses the default model unless the customer chose another allowed one; reasoning "low" (measured:
     # most output tokens of the structured calls were hidden reasoning). Costs come from OpenRouter's accounting.
     chat_model = models.ModelPool(lambda model_id: create_chat_model(api_key, model_id, base_url),
                                   models.parse_choices(model_choices, model), model)
     prices = usage.PriceTable("unset", {})
-    settings = quota_settings or {}
-    policy = QuotaPolicy.from_settings(settings.get("NUMISTA_MONTHLY_LIMIT"), settings.get("NUMISTA_SAFETY_RESERVE"),
-                                       settings.get("NUMISTA_USER_DAILY_LIMIT"), settings.get("NUMISTA_USAGE_OFFSET"))
+    limits = limits or SETTINGS.limits
+    policy = QuotaPolicy.from_settings(limits.numista, numista_usage_offset)
     # Per-customer daily counters are stored under a keyed pseudonym of the account (app/services/quota.py).
     quota: Quota = InMemoryQuota(policy, secret=counter_secret)
-    daily_model_calls = int(settings.get("LLM_USER_DAILY_LIMIT") or 150)
+    daily_model_calls = limits.model_calls.customer_daily
     model_allowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
-    # Shop searches per customer and UTC day (OFFERS_USER_DAILY_LIMIT; unset or empty: offers.DAILY_LIMIT).
-    daily_shop_searches = int(settings.get("OFFERS_USER_DAILY_LIMIT") or offers.DAILY_LIMIT)
+    # Shop searches per customer and UTC day (both providers together).
+    daily_shop_searches = limits.shop_searches.customer_daily
     shop_allowance = InMemoryModelAllowance(daily_shop_searches, secret=counter_secret, provider=SHOP_PROVIDER,
                                             message=SHOP_LIMIT_MESSAGE)
     tokens = app_tokens.InMemoryAppTokens()

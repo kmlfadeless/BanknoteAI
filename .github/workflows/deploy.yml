@@ -149,7 +149,8 @@ jobs:
       # The app secrets go to the server on stdin (KEY=value lines); the server stores them root-only.
       # The Flask session key (FLASK_SECRET_KEY) and the database password are generated on the server and never
       # leave it. OPENROUTER_API_KEY is required; the other keys and settings (environment secrets and variables) are
-      # optional: empty ones are not written on the server, so the app's defaults apply.
+      # optional: empty ones are not written on the server, so the app's defaults apply. The limits and the prompt
+      # version are not here: they are in config.yaml, part of the image.
       - name: Deploy the image
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -160,10 +161,6 @@ jobs:
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           DEVELOPER_EMAILS: ${{ secrets.DEVELOPER_EMAILS }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
-          NUMISTA_MONTHLY_LIMIT: ${{ vars.NUMISTA_MONTHLY_LIMIT }}
-          NUMISTA_SAFETY_RESERVE: ${{ vars.NUMISTA_SAFETY_RESERVE }}
-          NUMISTA_USER_DAILY_LIMIT: ${{ vars.NUMISTA_USER_DAILY_LIMIT }}
-          LLM_USER_DAILY_LIMIT: ${{ vars.LLM_USER_DAILY_LIMIT }}
           LANGSMITH_TRACING: ${{ vars.LANGSMITH_TRACING }}
           LANGSMITH_ENDPOINT: ${{ vars.LANGSMITH_ENDPOINT }}
           LANGSMITH_AGENT_ID: ${{ vars.LANGSMITH_AGENT_ID }}
@@ -177,8 +174,7 @@ jobs:
           {
             printf 'GHCR_USER=%s\nGHCR_TOKEN=%s\n' "${GITHUB_ACTOR}" "${GHCR_TOKEN}"
             for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OPENROUTER_API_KEY NUMISTA_API_KEY SMITHSONIAN_API_KEY TAVILY_API_KEY \
-                        DEVELOPER_EMAILS LANGSMITH_API_KEY NUMISTA_MONTHLY_LIMIT NUMISTA_SAFETY_RESERVE \
-                        NUMISTA_USER_DAILY_LIMIT LLM_USER_DAILY_LIMIT LANGSMITH_TRACING LANGSMITH_ENDPOINT \
+                        DEVELOPER_EMAILS LANGSMITH_API_KEY LANGSMITH_TRACING LANGSMITH_ENDPOINT \
                         LANGSMITH_AGENT_ID LANGSMITH_AGENT_ENVIRONMENT; do
               printf '%s=%s\n' "${name}" "${!name}"
             done

@@ -1,7 +1,7 @@
 """The request budget of the live tests (real OpenRouter calls), and their token and cost statistics.
 
-Limits (from .env, passed by scripts/test-live.sh): LIVE_LLM_DAILY_LIMIT requests per day (default 100) and
-LIVE_LLM_RUN_LIMIT requests per test run (default 50). Each request is counted BEFORE it is sent; at a limit it is
+Limits (`limits.live_tests` in config.yaml or config.local.yaml): `daily` requests per day and `per_run` requests per
+test run. Each request is counted BEFORE it is sent; at a limit it is
 never sent. The day is the Europe/Berlin calendar day: the allowance renews by itself at midnight there, and only
 then. A manual renewal of today's allowance (`make llm-budget-reset CONFIRM=yes`) needs that explicit confirmation
 and is recorded; nothing here ever resets a budget to get past an exhausted one.
@@ -9,7 +9,7 @@ and is recorded; nothing here ever resets a budget to get past an exhausted one.
 The counts live in one small JSON file (LIVE_BUDGET_FILE, git-ignored): our own numbers only, never prompts,
 answers or keys. Every update holds a lock file (created exclusively, so concurrent runs wait for each other) and
 replaces the file atomically. It fails closed: an existing file that cannot be read or does not hold valid counters,
-invalid limits, or a lock that cannot be taken in time stop every request. Only a missing file starts at zero.
+or a lock that cannot be taken in time stop every request. Only a missing file starts at zero.
 
 Command line (run by the Make targets, inside the test image, offline):
     python -m tests.live.budget show
@@ -34,6 +34,8 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.callbacks import BaseCallbackHandler
 
+from config import SETTINGS
+
 FILE = Path(os.environ.get("LIVE_BUDGET_FILE", ".live-llm-budget.json"))
 LOCK_WAIT = 30.0  # seconds to wait for another run's lock before failing closed
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -50,7 +52,7 @@ class LiveBudgetExhausted(RuntimeError):
 
 
 class LiveBudgetUnavailable(RuntimeError):
-    """The counter cannot be trusted (unreadable, corrupted, locked, invalid limits): no request is sent."""
+    """The counter cannot be trusted (unreadable, corrupted, locked): no request is sent."""
 
 
 def now() -> datetime:
@@ -61,23 +63,12 @@ def today() -> str:
     return now().date().isoformat()
 
 
-def _limit(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip() or str(default)
-    try:
-        value = int(raw)
-    except ValueError:
-        raise LiveBudgetUnavailable(f"{name} is not a whole number") from None
-    if value < 0:
-        raise LiveBudgetUnavailable(f"{name} is negative")
-    return value
-
-
 def daily_limit() -> int:
-    return _limit("LIVE_LLM_DAILY_LIMIT", 100)
+    return SETTINGS.limits.live_tests.daily
 
 
 def run_limit() -> int:
-    return _limit("LIVE_LLM_RUN_LIMIT", 50)
+    return SETTINGS.limits.live_tests.per_run
 
 
 # --- Storage -----------------------------------------------------------------------------------------------------------
