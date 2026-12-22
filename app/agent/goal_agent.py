@@ -584,6 +584,12 @@ def _stop(job: GoalJob) -> dict:
             "last_search_outcome": last.get("outcome"), "last_search_quality": last.get("quality")}
 
 
+def instructions(offered: list[str]) -> str:
+    """The system prompt for the tools this run is offered: how to shop only when a shop can be searched."""
+    shopping = prompts.GOAL_SHOPPING if any(name in PROVIDERS for name in offered) else prompts.GOAL_NO_SHOPPING
+    return prompts.GOAL_AGENT.format(shopping=shopping)
+
+
 def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:
     """The shared loop (tool_loop.py) until finish_goals or an answer without a tool call (its words are not shown:
     the customer reads our fixed English replies). A successful finish_goals ends the run at once: later calls of
@@ -600,7 +606,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> Go
     if not any(n in names for n in ("write_history_intros", "write_history", *PROVIDERS)):
         result.outcome = "no_tools"
         return result
-    loop = ToolLoop("goals", model, tools, registry, context, prompts.GOAL_AGENT, job.brief(), MAX_ROUNDS,
+    loop = ToolLoop("goals", model, tools, registry, context, instructions(names), job.brief(), MAX_ROUNDS,
                     tracebacks=True)
     while calls := loop.next_calls():
         for call in calls:  # nothing runs after finish_goals: no budget, request or allowance used

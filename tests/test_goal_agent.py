@@ -1,5 +1,6 @@
 """The goals agent (app/agent/goal_agent.py) in whole chats: the customer's goals and requests reach the model, the
 model chooses tools and reacts to their observations, the server enforces scope, privacy, country and limits."""
+import hashlib
 import json
 from dataclasses import replace
 
@@ -8,10 +9,11 @@ import requests
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.agent import goal_agent
+from app.agent import goal_agent, prompts
 from app.services import offers
 from app.services.quota import InMemoryModelAllowance
-from app.tools.registry import ToolRefused
+from app.tools import build_registry
+from app.tools.registry import ToolContext, ToolRefused
 from tests.test_graph import OUR_50, texts
 from tests.test_offers import CITED, TAVILY, Response, Session
 from tests.test_tools import ScriptedToolModel, call
@@ -468,3 +470,52 @@ def test_an_item_without_our_identification_is_not_searched():
     job = shopping(items={1: goal_agent.GoalItem(1, "r1", "", None)})
     assert job.search_shops("tavily", 1, {})["outcome"] == "insufficient_identification"
     assert job.blocked == {"r1": "insufficient_identification"} and counted(job) == (0, 0)
+
+
+# --- The shopping instructions follow the shop tools --------------------------------------------------------------------
+# SHA-256 of the whole system prompt before the shopping instructions became a text of their own.
+FULL_PROMPT = "9792272e57010f08f5e4c8f8cd59084c76c26135a1d6004c43396b27339a9ed5"
+SHOPS = ["search_tavily_offers", "search_openrouter_offers"]
+
+
+@pytest.mark.parametrize("shops", [SHOPS, SHOPS[:1], SHOPS[1:]])
+def test_with_any_shop_tool_the_instructions_are_complete_and_unchanged(shops):
+    text = goal_agent.instructions(["write_history", *shops, "finish_goals"])
+    assert hashlib.sha256(text.encode()).hexdigest() == FULL_PROMPT
+
+
+def test_without_a_shop_tool_only_the_shopping_part_is_left_out():
+    full, short = goal_agent.instructions(SHOPS), goal_agent.instructions(["write_history", "finish_goals"])
+    assert short == full.replace(prompts.GOAL_SHOPPING, prompts.GOAL_NO_SHOPPING) and len(short) < len(full) / 2
+    assert "search_tavily_offers" not in short and "search_openrouter_offers" not in short
+    for kept in ("- History:", "- The only result of a list", "- Do nothing for a goal", "finish_goals ONCE",
+                 prompts.UNTRUSTED_DATA):
+        assert kept in short
+
+
+@pytest.mark.parametrize("wants, event, keys, off, shops", [
+    ({"buy": True}, {"type": "new_list"}, ("t", "o"), (), SHOPS),
+    ({"history": True, "buy": True}, {"type": "new_list"}, ("t", ""), (), SHOPS[:1]),
+    ({}, {"type": "customer_asked", "goal": "buy", "number": 1}, ("", "o"), (), SHOPS[1:]),  # Where to buy
+    ({"history": True}, {"type": "new_list"}, ("t", "o"), (), []),  # buying is no goal
+    ({"buy": True}, {"type": "new_list"}, ("", ""), (), []),  # no provider here
+    ({"buy": True}, {"type": "new_list"}, ("t", ""), SHOPS[:1], [])])  # its tool is switched off
+def test_the_instructions_are_those_for_the_tools_of_the_run(wants, event, keys, off, shops):
+    seen = {}
+
+    class Model:
+        def bind_tools(self, tools):
+            seen["tools"] = [t.name for t in tools]
+            return self
+
+        def invoke(self, messages):
+            seen["system"] = messages[0].content
+            return AIMessage("")
+
+    job = shopping(wants=wants, event=event, offer_search=offers.OfferSearch(*keys, session=Session()))
+    registry = build_registry()
+    enabled = frozenset(registry.names()) - set(off)
+    goal_agent.run(Model(), registry, ToolContext("u", "c", "results", enabled), job)
+    assert [name for name in seen["tools"] if name in SHOPS] == shops
+    assert (prompts.GOAL_SHOPPING in seen["system"]) is bool(shops)
+    assert (prompts.GOAL_NO_SHOPPING in seen["system"]) is not bool(shops)

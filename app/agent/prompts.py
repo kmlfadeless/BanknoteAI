@@ -38,7 +38,8 @@ CONTRACTS = {"1.0.0": {
     "IDENTIFY_SYSTEM": "kind number example", "IDENTIFY_SHORTER": "", "IDENTIFY_THEMATIC": "kind",
     "QA_SYSTEM": "kind goals", "QA_HISTORY": "", "QA_SHOPPING": "tools again", "QA_NO_SHOPPING": "",
     "RANKING_AGENT": "task", "RANK_IDENTIFY": "", "RANK_LOOKUP": "", "RANK_THEMATIC": "",
-    "SEARCH_AGENT": "", "REVIEW_AGENT": "", "GOAL_AGENT": "", "OFFER_CHECK": "",
+    "SEARCH_AGENT": "", "REVIEW_AGENT": "", "GOAL_AGENT": "shopping", "GOAL_SHOPPING": "",
+    "GOAL_NO_SHOPPING": "", "OFFER_CHECK": "",
     "HISTORY_SYSTEM": "length", "HISTORY_INTRO": "", "HISTORY_DETAIL": "",
 }}
 

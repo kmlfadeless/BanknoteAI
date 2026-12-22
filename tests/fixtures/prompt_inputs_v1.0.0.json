@@ -25,7 +25,9 @@
   "RANK_THEMATIC": "a2e44df4b2586ff369a7f8542d7049003d52374a1ba063f8a5ac26c42f208170",
   "SEARCH_AGENT": "b1f6c5ae518bc690088871eb0a12ac96c8a52a8bcabd184ba7c3fb47ca77c7b6",
   "REVIEW_AGENT": "b6665621b012ac034a5419cd45510a61ea236b059d6ce3c90864b8894089c2aa",
-  "GOAL_AGENT": "9792272e57010f08f5e4c8f8cd59084c76c26135a1d6004c43396b27339a9ed5",
+  "GOAL_AGENT": "52310bfa856217886c4313ff7bedee9faab6385da049505da0fb2e8542463185",
+  "GOAL_SHOPPING": "e5d60dc397d5798f0d391309aebf965fd6d888d49088ec5c41452fefce5bcdbc",
+  "GOAL_NO_SHOPPING": "e5adcca4bfa0b78dbb47fa1bd7e69689ace735bd04e1cda2614a79a681bf5111",
   "OFFER_CHECK": "a3b3f5248ef4860dfc256bf847fd8216d2281614ce300b0ffaf481f31a0ab0be",
   "HISTORY_SYSTEM": "ccfaee467e573c737a89f8fd8184de57786f04ee514cd151c530197d26ea93db",
   "HISTORY_INTRO": "b8bee6f6eee69f8648ad1fd495f1b8f7e21bfba3da08d85b82e8deaa157cedf8",
@@ -188,8 +190,20 @@
   ],
   "goal_agent": [
    [
-    "system 9792272e57010f08f5e4c8f8cd59084c76c26135a1d6004c43396b27339a9ed5",
+    "system 7ac2cecb567fdaa50f4b07574d319f82de303d4246570dd31f15b6bddaa834ad",
     "human c67a421c4ec578b9ba0cc110bfb275d18299ba1d4db3c7755cd41199e4b79183"
+   ]
+  ],
+  "goal_agent_shopping": [
+   [
+    "system 9792272e57010f08f5e4c8f8cd59084c76c26135a1d6004c43396b27339a9ed5",
+    "human 8a73b9707eeadbcdfccabb9629d9de96b85aecbfd5a6356bcb7baf3736c4c613"
+   ]
+  ],
+  "goal_agent_no_provider": [
+   [
+    "system 7ac2cecb567fdaa50f4b07574d319f82de303d4246570dd31f15b6bddaa834ad",
+    "human 44f1c39a53d6d36e613f52413a9416dc32959e065fcac5ca0605c1ab4d9f19b7"
    ]
   ],
   "ranking_agent_identification": [

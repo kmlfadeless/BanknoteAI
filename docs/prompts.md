@@ -109,6 +109,22 @@ budgets, what a tool returns, and typed answers ([agents.md](agents.md#data-prot
 `tests/fixtures/prompt_inputs_v1.0.0.json`, so nothing a model reads changes unnoticed. The same calls are repeated
 with an attack in every field that can hold the customer's words: the system prompts must stay identical.
 
-**1.0.0 was changed in place once**, before its first release: the data moved out of the system prompts, and the values
-were recorded again. Live reports made with 1.0.0 before that change describe the earlier texts (their Git commit tells
-which). No live model run has been made with the changed texts yet.
+**1.0.0 was changed in place twice**, both times before its first release, and the values were recorded again: the data
+moved out of the system prompts, and the goals agent's shopping instructions became a text of their own (below). Live
+reports made with 1.0.0 before that describe the earlier texts (their Git commit tells which). No live model run has been
+made with the changed texts yet.
+
+## Instructions follow the tools
+
+`GOAL_AGENT` has the placeholder `{shopping}`, filled by `goal_agent.instructions` from the tools the run is really
+offered: `GOAL_SHOPPING` with at least one shop tool, else the one line `GOAL_NO_SHOPPING`. The question agent does the
+same (`{goals}`: `QA_HISTORY`, `QA_SHOPPING`, `QA_NO_SHOPPING`).
+
+| Goals agent, first call of a run | System prompt | Brief | Tools | Input tokens (estimated) |
+|---|---|---|---|---|
+| with shop tools (unchanged, byte for byte) | 5,817 characters | 1,309 | 5,286 | about 3,000 |
+| history only, before | 5,817 | 1,309 | 1,963 | about 2,330 |
+| history only, now | 2,278 | 1,309 | 1,963 | about 1,370 (-41%) |
+
+Characters are measured. Tokens are estimated from them: 0.27 per character of text, fitted to saved live calls, and
+roughly 0.2 for tool definitions. Every further call of the run saves the same 960 tokens.
