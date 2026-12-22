@@ -19,6 +19,9 @@ Makefile
 docs
 **/*.md
 
+# Saved reports of the live model tests
+tests/live/extended/reports
+
 # Local tool caches and counters
 .pytest_cache
 .ruff_cache
