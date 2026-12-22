@@ -1,0 +1,201 @@
+"""Reading what the customer sent, words or photos, and applying it to the search: one model call reads a message
+(`analyze_input`); local code validates it and changes the criteria and the objective (`apply_message`)."""
+
+from __future__ import annotations
+
+from app.agent import countries, evidence, render, replies, vision
+from app.agent.dependencies import Dependencies
+from app.agent.llm import criteria_facts
+from app.agent.periods import valid_years
+from app.agent.render import say
+from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis, SearchCriteria
+from app.agent.state import SearchState
+from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
+from app.domain.denomination import face_value
+from app.domain.objective import SearchMode
+from app.services import dialogue
+from app.services.dialogue import objective_of
+
+
+def reply_not_english(state: SearchState) -> dict:
+    return say(replies.NOT_ENGLISH)
+
+
+def analyze_input(deps: Dependencies, state: SearchState) -> dict:
+    items = "; ".join(
+        f"{n}: {r.identification.title if r.identification else 'a catalog item (no name of ours)'}"
+        for n, r in on_screen(state).items()
+    )
+    # The analyzer sees what we know so far (our own data: the objective, the criteria, the fields we asked):
+    # one structured call reads the message in that context; local code below validates and applies it.
+    known = objective_of(state).summary() | {"details": criteria_facts(criteria_of(state))}
+    history = [render.for_model(m) for m in state["messages"]]  # without N# and record links (D27)
+    analysis = deps.brain.analyze(history, state["phase"], state.get("item_kind"), items,
+                                  objective=known)
+    if analysis is None:  # the model failed: the search, an open question and kept results stay as they are
+        return {**say(replies.ANALYSIS_FAILED), "analysis": None}
+    return {"analysis": analysis.model_dump(), "search_failed": False, "agent_question": None,
+            "search_decision": None, "photo_offered": False}
+
+
+def defect_notice(state: SearchState) -> dict:
+    analysis = analysis_of(state).model_copy(update={"mentions_defect": False})
+    return {**say(replies.DEFECT_NOTICE), "analysis": analysis.model_dump()}
+
+
+def reply_off_topic(state: SearchState) -> dict:
+    return say(replies.OFF_TOPIC.format(target=state["item_kind"]))
+
+
+def suggest_new_chat(state: SearchState) -> dict:
+    return say(replies.NEW_CHAT.format(kind=state["item_kind"]))
+
+
+def finish(state: SearchState) -> dict:
+    return say(replies.FINISH)
+
+
+def _find_places(deps: Dependencies, text: str, criteria: SearchCriteria) -> dict:
+    return deps.tools["find_country"].invoke(
+        {"text": text, "year_from": criteria.year_from, "year_to": criteria.year_to})
+
+
+def _fuzzy_place(text: str, criteria: SearchCriteria) -> dict | None:
+    """A misspelt country name ("Ukrane"): one clear close match among single-word country names (local)."""
+    code = countries.fuzzy_country(text)
+    if code is None:
+        return None
+    return {"countries": [code], "regions": [],
+            "related_countries": countries.related_for([code], criteria.year_from, criteria.year_to)}
+
+
+def _place_codes(text: str) -> list[str]:
+    return countries.find_places(text).countries
+
+
+def _zero_euro_scope(criteria: SearchCriteria) -> bool:
+    """Is the search about zero euro souvenir notes (their issuer, or a face value of 0 euro)?"""
+    money = f"{criteria.currency or ''} {criteria.denomination or ''}".lower()
+    return countries.ZERO_EURO in criteria.countries or (face_value(criteria.denomination) == 0 and "euro" in money)
+
+
+def apply_message(deps: Dependencies, state: SearchState, scan_text: bool = True) -> tuple[dict, dialogue.TurnResult]:
+    """Applies the analyzer's typed reading of the message (what is the issuer, where it was bought, what is ruled
+    out, the period), validated by local code: countries come from our country finder, years are checked. Then
+    updates the search objective (app/services/dialogue.py) and chooses the next step. scan_text: a place the
+    reading left out may be taken from the customer's words (not for a question or a selection: a country they
+    ask about is not a fact they state)."""
+    analysis = analysis_of(state)
+    update = analysis.criteria_update or CriteriaUpdate()
+    before = criteria_of(state)
+    criteria = before.merged(update, correction=analysis.intent == "correct")
+    text = last_customer_text(state)
+    if update.year_from or update.year_to or update.era:  # a new period replaces the earlier one
+        year_from, year_to = valid_years(update.year_from, update.year_to)
+        if year_from or year_to or update.era:
+            criteria = criteria.with_period(year_from, year_to, update.era,
+                                            bool(year_from and year_to and year_to - year_from > 1))
+        else:  # impossible years: never searched, the earlier period stays
+            criteria = criteria.model_copy(update={"year_from": before.year_from, "year_to": before.year_to})
+    excluded = _find_places(deps, update.not_place, criteria)["countries"] if update.not_place else []
+    if update.place:  # the issuer as the analyzer read it, resolved (and a misspelling corrected) locally
+        places = _find_places(deps, update.place, criteria)
+        if not (places["countries"] or places["regions"]):
+            places = _fuzzy_place(update.place, criteria) or places
+    elif scan_text and not (update.bought_in or update.not_place):  # safeguard: a country the reading left out
+        places = _find_places(deps, text, criteria)
+        if not (places["countries"] or places["regions"]):
+            places = _fuzzy_place(text, criteria) or places  # "Ukrane"
+    else:
+        places = {"countries": [], "related_countries": [], "regions": []}
+    places = {**places, "countries": [c for c in places["countries"] if c not in excluded],
+              "related_countries": [c for c in places["related_countries"] if c not in excluded]}
+    kept_out = [c for c in dict.fromkeys([*criteria.excluded_countries, *excluded]) if c not in places["countries"]]
+    criteria = criteria.model_copy(update={"excluded_countries": kept_out})
+    if places["countries"] or places["regions"]:
+        codes, related, regions = places["countries"], places["related_countries"], places["regions"]
+        words = update.place or (criteria.place_words if codes == criteria.countries else None)
+        if not codes and criteria.countries and all(countries.in_regions(c, regions) for c in criteria.countries):
+            # "used in Europe" after "German": a geographic restriction next to the issuer, not a new place.
+            codes, related = criteria.countries, criteria.related_countries
+            words = "; ".join(w for w in dict.fromkeys((criteria.place_words, update.place)) if w) or None
+        if codes and countries.ZERO_EURO not in codes and _zero_euro_scope(before):
+            # "Only Germany" about zero euro notes: the souvenir notes stay the issuer (the catalog lists them
+            # all under it); the country narrows them (browse_currency keeps the notes that name it).
+            codes, related = [countries.ZERO_EURO, *codes], []
+        criteria = criteria.with_place(codes, related, regions, None, words)
+    elif update and update.place:  # not a place we know (a fantasy name, a typo): kept as the customer said it
+        criteria = criteria.with_place([], [], [], update.place)
+    elif criteria.countries:  # no new place: the related countries may change with new years
+        related = countries.related_for(criteria.countries, criteria.year_from, criteria.year_to)
+        criteria = criteria.model_copy(update={"related_countries": related})
+    if _zero_euro_scope(criteria) and (countries.ZERO_EURO not in criteria.countries or "eu" in criteria.countries):
+        # A face value of 0 euro: the souvenir notes are the issuer, never the Eurozone ("euro banknote" names
+        # it); a country the customer named narrows them (browse_currency keeps the notes that name it).
+        kept = [c for c in criteria.countries if c not in (countries.ZERO_EURO, "eu")]
+        criteria = criteria.model_copy(update={"countries": [countries.ZERO_EURO, *kept], "related_countries": [
+            c for c in criteria.related_countries if c != "eu"]})
+    proposed = SearchMode(analysis.search_mode) if analysis.search_mode else (
+        SearchMode.CURRENCY_OVERVIEW if analysis.intent == "overview" else None)
+    turn = dialogue.apply_turn(objective_of(state), before, criteria, update, text, proposed, _place_codes,
+                               analysis.intent)
+    objective, criteria = turn.objective, turn.criteria
+    # A rejection changes what may be shown, so a list follows even without new details.
+    decision = next_step(state, objective, criteria, material=turn.material or analysis.intent == "reject")
+    result = {"criteria": criteria.model_dump(), "objective": objective.model_dump(mode="json"),
+              "dialogue": {"intent": analysis.intent, "proposed_mode": str(proposed) if proposed else None,
+                           "turn": turn.changes, "decision": decision.to_dict(),
+                           "statuses": dialogue.statuses(objective, criteria)}}
+    if any(turn.changes.get(k) for k in ("added", "removed", "relaxed", "unknown", "withdrawn", "softened",
+                                         "themes_added", "themes_removed", "themes_excluded")):
+        result["identifications"] = []  # hypotheses from the facts before a change never outlive them
+    return result, turn
+
+
+def merge_criteria(deps: Dependencies, state: SearchState) -> dict:
+    """The message describes, refines or corrects the search: apply it, then the policy's next step."""
+    result, _ = apply_message(deps, state)
+    if state["phase"] in ("choose_period", "choose_era"):  # typed instead of clicking
+        result["phase"] = "describe"
+    if state["phase"] in AFTER_RESULTS and result["dialogue"]["decision"]["action"] != "acknowledge":
+        result |= {"selected_item_ids": [], "pending_question": None}  # a fresh list follows
+    return result
+
+
+def note_details(deps: Dependencies, state: SearchState) -> dict:
+    """A message after a list that selects, asks, compares or asks for more AND states details ("number 2 is
+    close, but mine is 50"): the details are kept (they are never lost to the routing), then the message's own
+    intent is handled. Only "more results" with a material change searches again with them."""
+    result, turn = apply_message(deps, state, scan_text=False)
+    research = analysis_of(state).intent == "request_more_results" and turn.material
+    result["dialogue"] |= {"kept_for": analysis_of(state).intent, "search_again": research}
+    if research:
+        result |= {"selected_item_ids": [], "pending_question": None}
+    return result
+
+
+def read_photos(deps: Dependencies, state: SearchState) -> dict:
+    """The photos' readings (app/agent/vision.py; read by the service before this run) as a description: the
+    facts they show are applied like the customer's words, and each item on them is a hypothesis for the
+    search (no further LLM call). Nothing usable: say why and wait for other photos."""
+    kind = state["item_kind"]
+    readings = [vision.PhotoReading.model_validate(r) for r in state.get("photo_readings") or []]
+    found = vision.groups(readings, kind)
+    # Why a photo of this message was not read (a code per failed call, for the developer log; no retry).
+    failed = {"photo_failures": [r.failure for r in readings if r.failure] or None}
+    if not found:
+        reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
+        return {**say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None,
+                **failed}
+    analysis = InputAnalysis(intent="describe", criteria_update=vision.criteria_update(found))
+    result, _ = apply_message(deps, {**state, "analysis": analysis.model_dump(), "phase": "describe"}, scan_text=False)
+    hypotheses = [i.model_dump() for i in (vision.identification(g) for g in found) if i]
+    if "identifications" in result:  # the photo's facts changed the criteria: stale hypotheses go, except the
+        # earlier ones this photo continues (another side of the same item: identify_item keeps the more
+        # specific one, completed). Another face value, country or period: dropped as before.
+        result["identifications"] = [i.model_dump() for i in evidence.still_held(
+            [Identification.model_validate(i) for i in state.get("identifications") or []],
+            [Identification.model_validate(h) for h in hypotheses])]
+    return {**result, "analysis": analysis.model_dump(), "phase": "describe", "photo_readings": None, **failed,
+            "photo_offered": False, "photo_hypotheses": hypotheses, "search_failed": False,
+            "agent_question": None, "search_decision": None}

@@ -139,7 +139,7 @@ def route_on_decision(state: SearchState) -> str:
         return "ask_years"
     return {"ask": "ask_clarification", "ask_period": "ask_period", "overview": "name_currency",
             "acknowledge": "acknowledge", "insufficient": "explain_insufficient"}.get(decision.action,
-                                                                                     "identify_item")
+                                                                                      "identify_item")
 
 
 def route_after_photos(state: SearchState) -> str:

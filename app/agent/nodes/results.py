@@ -1,0 +1,200 @@
+"""The list the customer sees, what they do with it (mine, not mine, check in the catalog, show the others), and the
+replies when there is no list."""
+
+from __future__ import annotations
+
+from langgraph.runtime import Runtime
+
+from app.agent import countries, render, replies
+from app.agent.catalog import numista_url
+from app.agent.dependencies import Dependencies, has_goals, tools_on
+from app.agent.render import say
+from app.agent.schemas import ResultRef
+from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
+from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, on_screen, plans_left, shown
+from app.domain.objective import SearchMode
+from app.services import search_flow
+from app.services.dialogue import objective_of
+
+
+def _save_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext], refs: list[ResultRef],
+                  visible: bool = True) -> None:
+    """A list shown: saved (our own data only). visible: in the customer's Found list now."""
+    deps.store.add(runtime.context.chat_id, runtime.context.user_id, state["item_kind"], refs, visible=visible)
+
+
+def present_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """The list with honest statuses. Identification: saved in Found as the chat's outcome ("This is mine"
+    narrows it). Thematic search: a bounded list of candidates, saved only when the customer saves one."""
+    objective = objective_of(state)
+    refs = list(shown(state).values())
+    thematic = objective.mode == SearchMode.THEMATIC_SEARCH
+    _save_results(deps, state, runtime, refs, visible=not thematic)
+    text = replies.results_texts(refs, state, objective, countries.name_of,
+                                 search_flow.unchecked_hypotheses(state), plans_left(state))
+    message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
+                                     revision=state.get("result_revision", 0), more_search=plans_left(state),
+                                     mine_label=replies.SAVE_LABEL if thematic else None)
+    return {"messages": [message], "phase": "results", "selected_item_ids": [], "results_saved": True,
+            "published_revision": state.get("result_revision", 0)}
+
+
+def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """"Show the others": the records of the last page that were ranked but not shown (no new request)."""
+    considered = [c for c in state.get("considered") or [] if deps.memory.get(runtime.context.chat_id, c["id"])]
+    revision = state.get("result_revision", 0) + 1
+    refs = []
+    for number, c in enumerate(considered[:MAX_RESULTS_SHOWN], 1):
+        item = deps.memory.get(runtime.context.chat_id, c["id"])
+        numista_id = item.catalog_ids.numista or item.id
+        refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
+                              url=numista_url(numista_id, item.kind), found_by=c.get("found_by", ""),
+                              confidence="weak", verification="unverified",
+                              theme_status="unverified" if objective_of(state).required_themes() else "",
+                              revision=revision))
+    if not refs:
+        return say(replies.NOTHING_ELSE_ON_PAGE)
+    message = render.results_message(refs, state["item_kind"], intro=replies.CONSIDERED_INTRO,
+                                     footer=replies.CONSIDERED_FOOTER, revision=revision,
+                                     mine_label=replies.SAVE_LABEL)
+    _save_results(deps, state, runtime, refs, visible=False)
+    return {"messages": [message], "results": [r.model_dump() for r in refs], "result_revision": revision,
+            "published_revision": revision, "considered": considered[MAX_RESULTS_SHOWN:], "phase": "results",
+            "overview": False, "results_saved": True}
+
+
+def verify_candidate(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """"Check in catalog" under an AI suggestion: ONE targeted lookup for that suggestion only (none when the
+    same request's page is still in short-term memory). The suggestion keeps its id and number; it gets the
+    catalog record it matches (N#, link, what is confirmed or contradicted) or "not found". The list is
+    published again with that one card updated; no other result changes."""
+    update = search_flow.verify_candidate(deps, state, runtime.context.chat_id, state["verify_number"],
+                                          tools_on(deps, runtime))
+    refs = [ResultRef(**r) for r in update.get("results", state.get("results", []))]
+    if update.get("results"):
+        checked = next(r for r in refs if r.number == state["verify_number"])
+        deps.store.update(runtime.context.chat_id, checked)
+        published = {**state, **update}
+        objective = objective_of(state)
+        text = replies.results_texts(refs, published, objective, countries.name_of,
+                                     search_flow.unchecked_hypotheses(published), plans_left(published))
+        thematic = objective.mode == SearchMode.THEMATIC_SEARCH
+        message = render.results_message(refs, state["item_kind"], intro=update["verify"]["text"],
+                                         model_intro=update["verify"].get("model_text"),
+                                         footer=text["footer"], revision=update["result_revision"],
+                                         mine_label=replies.SAVE_LABEL if thematic else None)
+        return {**update, "messages": [message], "published_revision": update["result_revision"],
+                "pictures_revision": update["result_revision"], "verify_number": None}
+    return {**say(update["verify"]["text"], update["verify"].get("model_text")),
+            **{k: v for k, v in update.items() if k != "verify"},
+            "verify_number": None}
+
+
+def mark_mine(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """"This is mine" (identification) or "Save" (thematic): a button (program logic, no LLM) or a message.
+    Identification: Found keeps only those items. Thematic: each saved item is added to Found."""
+    listed = shown(state)
+    numbers = [state["mine_number"]] if state.get("mine_number") else analysis_of(state).selected_numbers
+    if len(listed) == 1 and not numbers:
+        numbers = list(listed)  # "this is it" about the only item
+    mine = [listed[n] for n in dict.fromkeys(numbers) if n in listed]
+    if not mine:
+        return {**say(replies.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
+    thematic = objective_of(state).mode == SearchMode.THEMATIC_SEARCH
+    chosen = [ref.id for ref in mine]
+    if thematic:  # added to what was saved before (also from earlier lists)
+        deps.store.save(runtime.context.chat_id, chosen)
+        chosen = list(dict.fromkeys([*state.get("selected_item_ids", []), *chosen]))
+    else:
+        deps.store.choose(runtime.context.chat_id, chosen)
+    names = ", ".join(render.own_name(ref) for ref in mine)
+    model_names = ", ".join(render.own_name(ref, catalog_id=False) for ref in mine)
+    goals = has_goals(deps, state)
+    reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED_GOALS if goals else replies.MINE_SAVED
+    them = "them" if len(mine) > 1 else "it"
+    return {**say(reply.format(names=names, kind=state["item_kind"], them=them),
+                  model_text=reply.format(names=model_names, kind=state["item_kind"], them=them)),
+            "mine_number": None,
+            "selected_item_ids": chosen, "goal_event": "confirmed" if goals and not thematic else None}
+
+
+def _rejected(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext], rejected: list[str],
+              overview: bool = False) -> dict:
+    """Hidden from Found and left out of later searches, each with the facts it was rejected under."""
+    deps.store.hide(runtime.context.chat_id, rejected)
+    basis = search_flow.rejection_basis(criteria_of(state))
+    if overview:
+        # A whole overview rejected: its summaries showed no design. A design clue named later may bring back the
+        # one record that shows it (search_flow.reconsidered), never the others.
+        basis = {**basis, search_flow.OVERVIEW_DESIGN: search_flow.design_terms(criteria_of(state))}
+    return {"rejected_item_ids": list(dict.fromkeys([*state.get("rejected_item_ids", []), *rejected])),
+            "rejected_under": {**(state.get("rejected_under") or {}), **{i: basis for i in rejected}},
+            "selected_item_ids": []}
+
+
+def reject_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """Leaves out the items named, the ones marked "mine", or the whole list when the customer rejects all of it
+    (refers_to_all). A vague "not it" about several items rejects none of them: the new details decide.
+    Each rejection keeps the facts it was made under (search_flow.still_rejected: a later correction of one of
+    them may justify showing the item again, with a note)."""
+    screen = on_screen(state)
+    analysis = analysis_of(state)
+    named = [screen[n].id for n in analysis.selected_numbers if n in screen]
+    alone = [ref.id for ref in screen.values()] if len(screen) == 1 else []  # "not this one": the only result
+    everything = [ref.id for ref in screen.values()] if analysis.refers_to_all else []
+    rejected = named or everything or list(state.get("selected_item_ids", [])) or alone
+    overview = bool(everything) and objective_of(state).mode == SearchMode.CURRENCY_OVERVIEW
+    update = analysis.criteria_update
+    if alone and rejected == alone and not (update and update.states_something()):
+        # "not this one" about the only result: the same as the Not this one button
+        return {"not_mine_number": next(iter(screen)), "pending_question": None}
+    return {**_rejected(deps, state, runtime, rejected, overview), "pending_question": None}
+
+
+def not_mine(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """"This is not mine" under the only item of a list (a button: program logic, no LLM): it leaves Found and
+    later searches, and the reply says how to search again (what to tell, or One more search)."""
+    listed = shown(state)
+    ref = listed.get(state["not_mine_number"])
+    update = _rejected(deps, state, runtime, [ref.id]) if ref is not None else {}
+    text = replies.NOT_MINE + ("\n\n" + replies.NOT_MINE_MORE if plans_left(state) else "")
+    return {**update, **say(text), "not_mine_number": None}
+
+
+def report_search_error(state: SearchState) -> dict:
+    return say(state.get("search_error") or replies.SEARCH_FAILED)
+
+
+def report_without_catalog(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """The search step (or a rule) decided that a catalog request would not help now: say why, with our sourced
+    notes when we have some. No request was sent."""
+    objective, criteria = objective_of(state), criteria_of(state)
+    reason = (state.get("search_decision") or {}).get("reason") or (state.get("search_decision") or {}).get("code")
+    notes = search_flow.knowledge_notes(deps, criteria, objective, tools_on(deps, runtime))
+    text = replies.without_catalog(reason, objective, state["item_kind"])
+    if notes:
+        text += "\n\n" + "\n".join([replies.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
+    if reason in ("no_plan_left", "equivalent_search_done"):
+        text = replies.NO_MORE_SEARCHES.format(kind=state["item_kind"])
+    return say(text)
+
+
+def report_no_results(state: SearchState) -> dict:
+    if state.get("last_search", {}).get("no_plan_left"):
+        return say(replies.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
+    text = replies.NO_RESULTS.format(kind=state["item_kind"])
+    if plans_left(state):
+        text += "\n\n" + replies.MORE_SEARCH_OFFER
+    return {**say(text), "phase": "describe" if state.get("phase") not in AFTER_RESULTS else state["phase"]}
+
+
+def report_unconfirmed(state: SearchState) -> dict:
+    """The lookup returned records, but none could be linked to the description or a hypothesis: not presented
+    as matches (they stay available: "show the others", no new request)."""
+    objective = objective_of(state)
+    count = len(state.get("considered") or [])
+    text = replies.unconfirmed(count, replies.describe_objective(objective, criteria_of(state),
+                                                                 state["item_kind"], countries.name_of))
+    if plans_left(state):
+        text += "\n\n" + replies.MORE_SEARCH_OFFER
+    return {**say(text), "phase": "results" if state.get("published_revision") else "describe"}

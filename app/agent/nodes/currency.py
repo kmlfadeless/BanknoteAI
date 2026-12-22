@@ -1,0 +1,159 @@
+"""A currency in general: its banknotes or coins in one overview (app/agent/overview.py), from one catalog request."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from langgraph.runtime import Runtime
+
+from app.agent import countries, overview, render, replies
+from app.agent.catalog import CatalogError, numista_url
+from app.agent.dependencies import Dependencies, tools_on
+from app.agent.periods import search_years
+from app.agent.render import say
+from app.agent.schemas import CurrencyOverview, ResultRef
+from app.agent.state import ChatContext, SearchState
+from app.agent.state_view import criteria_of
+from app.domain.denomination import face_value
+from app.services import evaluation, search_flow
+from app.services.dialogue import objective_of
+from app.services.search_flow import unavailable_reply
+
+UNCERTAIN_YEAR_SPAN = 5  # "approximately 2015": an overview searches this many years either side
+BROAD_EXAMPLES = 5  # a broad answer (overview) shows this many ranked examples, the rest on request
+
+
+def _country_codes(deps: Dependencies, text: str, year_from: int | None, year_to: int | None) -> list[str]:
+    return deps.tools["find_country"].invoke({"text": text, "year_from": year_from, "year_to": year_to})["countries"]
+
+
+def name_currency(deps: Dependencies, state: SearchState) -> dict:
+    """A currency in general: all its banknotes / coins in one list (app/agent/overview.py). Here our LLM names
+    the currency, its country, years and notes; then ONE Numista request (`browse_currency`), the names and the
+    pictures (`name_items`, `find_pictures`) and the list (`present_overview`)."""
+    criteria = criteria_of(state)
+    info = deps.brain.overview(state["item_kind"], criteria)
+    this_year = date.today().year
+    if criteria.year_from and criteria.year_from == criteria.year_to \
+            and "period" in objective_of(state).soft_fields():
+        # "Approximately 2015": one uncertain year is never the only year searched.
+        year_from = criteria.year_from - UNCERTAIN_YEAR_SPAN
+        year_to = min(criteria.year_to + UNCERTAIN_YEAR_SPAN, this_year)
+    elif criteria.year_from or criteria.year_to or criteria.era in ("current", "old"):
+        year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
+    elif info is not None and (info.year_from or info.year_to):
+        year_from, year_to = info.year_from or info.year_to, info.year_to or this_year
+    else:
+        year_from, year_to = None, None
+    # The customer's own place wins over our model's reading of it (a historical issuer is never replaced by a
+    # modern successor the model named); the model's country only when the customer named none.
+    customer_place = criteria.place_text or criteria.place_words or ""
+    country = (info.country if info else "") or customer_place
+    codes = criteria.countries or (_country_codes(deps, customer_place, year_from, year_to) if customer_place else []) \
+        or (_country_codes(deps, info.country, year_from, year_to) if info and info.country else [])
+    if not (codes or country):
+        return {**say(replies.OVERVIEW_NEED_PLACE), "overview_plan": None}
+    return {"overview_plan": {"info": info.model_dump() if info else None, "country": country, "codes": codes,
+                              "years": [year_from, year_to]}}
+
+
+def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """The one Numista request of an overview; program logic keeps the currency's items, sorted by face value.
+    The data goes to the short-term memory; the state gets the item ids (as the new result list) only."""
+    plan, kind, criteria = state["overview_plan"], state["item_kind"], criteria_of(state)
+    info = CurrencyOverview(**plan["info"]) if plan["info"] else None
+    year_from, year_to = plan["years"]
+    trace: list[dict] = []
+    last_search = {"mode": "currency_overview", "overview": plan["info"], "countries": plan["codes"],
+                   "years": plan["years"], "queries": trace}
+    if "browse_currency" not in tools_on(deps, runtime):  # switched off (or local-only mode): no catalog request
+        return {"search_failed": True,
+                "search_error": search_flow.local_only_reply(deps, criteria, objective_of(state),
+                                                             tools_on(deps, runtime)),
+                "last_search": last_search | {"skipped": "catalog switched off", "requests": 0}}
+    # The same overview request made earlier in this chat is not paid again: its page comes from short-term
+    # memory, and an empty page stays empty (search_flow.cached_page).
+    key = ("overview", kind, *sorted(plan["codes"]), plan["country"] or "", str(year_from), str(year_to))
+    items = search_flow.cached_page(deps, state, runtime.context.chat_id, key)
+    cache: dict = {}
+    if items is not None:
+        last_search["reused"] = True
+    else:
+        try:
+            items = deps.catalog.browse(kind, plan["codes"], plan["country"], year_from, year_to, trace)
+        except CatalogError as error:
+            return {"search_failed": True, "search_error": unavailable_reply(error),
+                    "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
+        deps.memory.put(runtime.context.chat_id, items)
+        cache = search_flow.page_update(state, key, items, "currency overview")
+    names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
+             *([criteria.currency] if criteria.currency else [])]
+    rejected = search_flow.still_rejected(state, criteria, {i.id: i for i in items}.get)
+    kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
+    if items and not kept and not criteria.currency and not overview.of_currency(items, names):
+        # Our model's currency words name none of the country's items (a spelling it did not know): the page of
+        # the customer's own country and years is kept rather than thrown away. A currency the customer named
+        # still filters.
+        kept = overview.by_face_value([i for i in items if i.id not in rejected])
+        last_search["currency_filter"] = "no currency word matched: the country's page kept"
+    if countries.ZERO_EURO in plan["codes"] and len(plan["codes"]) > 1:
+        # Zero euro notes of one country: the catalog's issuer is the souvenir notes; the country is in each
+        # note's title or design.
+        kept = overview.naming_places(kept, [c for c in plan["codes"] if c != countries.ZERO_EURO])
+        last_search["place_filter"] = [c for c in plan["codes"] if c != countries.ZERO_EURO]
+    if criteria.denomination and face_value(criteria.denomination) is not None \
+            and "denomination" not in objective_of(state).soft_fields():
+        # A face value the customer named narrows the overview to it (an empty result says so honestly).
+        kept = overview.of_value(kept, criteria.denomination)
+        last_search["value_filter"] = criteria.denomination
+    coverage = next((q.get("coverage") for q in trace if "hits" in q), "unknown")
+    last_search |= {"requests": len([q for q in trace if "hits" in q]), "found": len(items), "kept": len(kept),
+                    "page_coverage": coverage}
+    if not kept:
+        return {"search_failed": False, "last_search": last_search, "catalog_hits": [], **cache}
+    deps.memory.put(runtime.context.chat_id, kept)
+    # A few examples, the ones showing what the customer prefers ("something related to Berlin") first; the rest
+    # spread over the face values; all of them on request.
+    preferred = evaluation.theme_alternatives(objective_of(state).preferred_themes())
+    liked, others = overview.preferred_first(kept, preferred)
+    shown_items = (liked + overview.representatives(others, BROAD_EXAMPLES - len(liked)))[:BROAD_EXAMPLES]
+    refs = []
+    revision = state.get("result_revision", 0) + 1
+    for number, item in enumerate(shown_items, 1):
+        numista_id = item.catalog_ids.numista or item.id
+        refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
+                              url=numista_url(numista_id, item.kind), found_by="currency overview",
+                              revision=revision))
+    return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
+            "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True,
+            "result_revision": revision, **cache,
+            "considered": [{"id": i.id, "found_by": "currency overview"} for i in kept if i not in shown_items]}
+
+
+def present_overview(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """The overview's answer: a few representative examples of the page (lowest to highest value), saved in
+    Found, with the scope in counts we really have: one catalog page is never called the whole collection."""
+    plan, kind, chat_id = state["overview_plan"], state["item_kind"], runtime.context.chat_id
+    refs = [ResultRef(**r) for r in state["results"]]
+    deps.store.add(chat_id, runtime.context.user_id, kind, refs)
+    info = CurrencyOverview(**plan["info"]) if plan["info"] else None
+    year_from, year_to = plan["years"]
+    intro = replies.OVERVIEW_INTRO.format(
+        kinds=f"{kind.capitalize()}s",
+        currency=(info.currency if info else criteria_of(state).currency) or "currency",
+        country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to),
+        shown=len(refs))
+    coverage = state.get("last_search", {}).get("page_coverage", "unknown")
+    full_page = state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE
+    count = state.get("last_search", {}).get("kept", len(refs))
+    template = replies.OVERVIEW_FOOTER_PAGE if coverage == "partial" or (coverage == "unknown" and full_page) \
+        else replies.OVERVIEW_FOOTER
+    footer = template.format(shown=len(refs), count=count, kinds_lower=f"{kind}s", kind=kind)
+    message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
+                                     revision=state.get("result_revision", 0))
+    return {"messages": [message], "phase": "results", "published_revision": state.get("result_revision", 0),
+            "results_saved": True, "selected_item_ids": [], "identifications": [], "catalog_hits": []}
+
+
+def report_no_overview(state: SearchState) -> dict:
+    return say(replies.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
