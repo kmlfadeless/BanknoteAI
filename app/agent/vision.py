@@ -37,7 +37,7 @@ from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS
 log = logging.getLogger(__name__)
 
 MAX_SIDE = 1280  # pixels: enough to read a note's text, few image tokens
-FORMATS = {"JPEG", "PNG", "WEBP"}
+FORMATS = ("JPEG", "PNG", "WEBP")  # the only decoders an upload can reach
 
 
 class PhotoRejected(ValueError):
@@ -54,8 +54,8 @@ def prepare(data: bytes) -> str:
     if len(data) > MAX_BYTES:
         raise PhotoRejected("Each photo may be at most 8 MB.")
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            if image.format not in FORMATS:
+        with Image.open(io.BytesIO(data), formats=FORMATS) as image:
+            if image.format not in FORMATS:  # MPO: a JPEG with several frames, opened by the JPEG decoder
                 raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
             if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
                 raise PhotoRejected("A photo may have at most 24 megapixels.")
@@ -65,7 +65,9 @@ def prepare(data: bytes) -> str:
             upright.convert("RGB").save(out, "JPEG", quality=85)
     except PhotoRejected:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except UnidentifiedImageError:  # not a picture, or a format we do not take
+        raise PhotoRejected("This file could not be read as a photo. Please send JPEG, PNG or WebP photos.") from None
+    except (OSError, ValueError, Image.DecompressionBombError):
         raise PhotoRejected("This file could not be read as a photo.") from None
     return base64.b64encode(out.getvalue()).decode("ascii")
 

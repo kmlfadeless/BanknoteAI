@@ -64,6 +64,16 @@ def test_a_huge_picture_is_refused_before_its_pixels_are_decoded():
         vision.prepare(out.getvalue())
 
 
+def test_an_upload_reaches_only_the_accepted_decoders(monkeypatch):
+    asked = []
+    real = Image.open
+    monkeypatch.setattr(Image, "open", lambda fp, mode="r", formats=None: asked.append(formats) or real(fp, mode, formats))
+    for fmt in ("TIFF", "BMP", "GIF", "PPM"):
+        with pytest.raises(vision.PhotoRejected, match="JPEG, PNG or WebP"):
+            vision.prepare(photo(fmt=fmt))
+    assert asked == [("JPEG", "PNG", "WEBP")] * 4  # Pillow never tries its other parsers on a customer's file
+
+
 # --- The vision call ------------------------------------------------------------------------------------------------
 class FakeVisionModel:
     def __init__(self, answer):

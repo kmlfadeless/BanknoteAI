@@ -6,10 +6,10 @@ version = "0"  # not released as a package; an image is identified by its commit
 description = "An educational AI project: a chat assistant that identifies banknotes and coins"
 requires-python = "==3.13.*"  # the version of the Docker images
 dependencies = [
-    "Flask==3.1.2",
+    "Flask==3.1.3",
     "Werkzeug==3.1.9",  # imported directly (ProxyFix, app/__init__.py); Flask's own version
     "gunicorn==23.0.0",
-    "python-dotenv==1.2.1",
+    "python-dotenv==1.2.2",
     "Authlib==1.9.12",
     "joserfc==1.8.0",  # checks the app's Google ID tokens (app/services/google_id.py); also Authlib's own
     "requests==2.34.2",
@@ -23,7 +23,7 @@ dependencies = [
     "langgraph-checkpoint-postgres==3.3.0",
     "psycopg[binary]==3.3.10",
     "psycopg-pool==3.3.4",
-    "Pillow==12.1.0",
+    "Pillow==13.0.0",
     "numpy==2.5.5",  # the picture comparison (app/agent/picture_check.py); OpenCV's version
     "opencv-python-headless==5.1.0.95",  # same printed design: the photo vs catalog pictures (app/agent/picture_check.py), CPU only
     "tzdata==2026.6",  # the zones of the times shown (app/services/timezones.py), independent of the system's zone files
