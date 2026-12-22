@@ -298,3 +298,24 @@ In `offers._check` each function notes what fits and names a conflict or a doubt
 the verdict. The functions stay in `offers.py`, next to `ShopFacts` and `Candidate`.
 *Why:* the reason codes reach the agent and the developer log, so each needs one place. A module of its own would import
 `offers` and be imported by it.
+
+**D45. Strict structured output is deferred; every answer is checked by our own models instead.**
+Structured calls send a JSON schema with `strict: false`, and the Pydantic models validate every answer. We looked at
+`strict: true` in December 2026, offline: in the installed LangChain, the providers' documentation and 806 logged live
+calls.
+*Reliability:* no logged call failed because of its schema. Of 15 errors, 14 were answers cut off at the output limit,
+which strict mode does not prevent, and one was a manual interrupt. In 10 of 512 structured calls the billed input matched
+the instructions alone, so a provider may have ignored the schema; the provider was not recorded then, it is now.
+OpenRouter says that some providers treat strict only as a strong hint.
+*Compatibility:*
+- `strict=True` alone would do harm. `compact_schema` drops "or null" from optional fields, and LangChain then makes every
+  field required: the model would have to invent an era or a year the customer never gave.
+- By their documentation, Gemini 3.8 Flash (the default) enforces `maxItems` and ignores `maxLength`. Claude Haiku 5.5 (a customer's choice)
+  refuses `maxItems`, which four schemas use, and allows 24 optional fields, where `InputAnalysis` has 25.
+- `provider.require_parameters` would keep requests away from providers without schema support, but the model pages do not
+  list `structured_outputs`: it could leave no provider, so it needs a small live test first.
+
+*Cost:* about 70 to 320 more input tokens per call (estimated), and longer answers, since every field is written out.
+*When to look again:* when the usage records show schema failures, or providers that ignore the schema. Then: every field
+required and nullable where optional, `additionalProperties: false`, no `maxItems` for Claude, Pydantic kept, and
+`OfferVerdicts` first (the smallest useful schema).
