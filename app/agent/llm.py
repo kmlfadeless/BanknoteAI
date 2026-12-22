@@ -93,7 +93,9 @@ def finish_details(completion) -> dict:
         if usage is not None:
             reasoning = getattr(usage.completion_tokens_details, "reasoning_tokens", None) \
                 if usage.completion_tokens_details else None
-            details |= {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+            cached = getattr(usage.prompt_tokens_details, "cached_tokens", None)
+            details |= {"prompt_tokens": usage.prompt_tokens, "cached_tokens": cached,
+                        "completion_tokens": usage.completion_tokens,
                         "reasoning_tokens": reasoning, "cost": (usage.model_extra or {}).get("cost")}
         details["provider"] = (completion.model_extra or {}).get("provider")
     except (AttributeError, IndexError, TypeError):
@@ -303,9 +305,9 @@ def create_chat_model(api_key: str, model: str, base_url: str, max_retries: int 
     """OpenRouter speaks the OpenAI API, so the OpenAI client works with any model it offers (by default Gemini).
     reasoning_effort: OpenRouter's hidden reasoning budget (measured: most output tokens of the structured calls
     were reasoning); empty = the provider's default. Live tests pass max_retries=0 and their request budget."""
-    from langchain_openai import ChatOpenAI
+    from app.agent.openrouter import ChatOpenRouter
 
-    return ChatOpenAI(
+    return ChatOpenRouter(
         model=model, api_key=api_key, base_url=base_url, timeout=60, max_retries=max_retries, callbacks=callbacks,
         max_tokens=MAX_OUTPUT_TOKENS,
         # OpenRouter usage accounting: the call's cost comes back with its token counts (app/services/usage.py).

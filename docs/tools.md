@@ -5,7 +5,7 @@
 Start at `app/tools/__init__.py` (`build_registry`). Model prompts are in `app/prompts/v<version>.yaml`, used
 through `app/agent/prompts.py` ([prompts.md](prompts.md)); what the customer reads (fixed replies, questions,
 labels) is in `app/agent/replies.py`. Every model goes through OpenRouter:
-`create_chat_model` in `app/agent/llm.py` (an OpenAI-compatible `ChatOpenAI`), one per role via `ModelPool`
+`create_chat_model` in `app/agent/llm.py` (`ChatOpenRouter`: LangChain's `ChatOpenAI` that keeps the provider's name), one per role via `ModelPool`
 (`app/services/models.py`).
 
 | Role | Tools | Prompt | Invoked from |

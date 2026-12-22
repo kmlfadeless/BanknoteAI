@@ -8,11 +8,17 @@ Cost, honestly:
 - "price_table": tokens times a price table given in code (none in the app; "model=input/output USD per million
   tokens"), marked as an estimate with the table's version;
 - "unknown": neither is available. Totals say how many calls had no cost ("incomplete").
-Never guessed. Every record names the prompt version it was made with. No message content, keys or other customers' data are recorded: counts, durations, model names.
+Never guessed. Every record names the prompt version it was made with. No message content, keys or other customers'
+data are recorded: counts, durations, model and provider names.
+
+Which provider served a call, how much of its input came from the provider's cache and how much of its output was hidden
+reasoning are recorded when the answer says so, else unknown (None, never 0). Cached tokens are PART of tokens_in and
+reasoning tokens PART of tokens_out, as OpenRouter counts them: never add them, and the reported cost covers them.
 """
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from dataclasses import dataclass, field
@@ -66,8 +72,48 @@ class ModelCall:
     cost_usd: float | None = None
     cost_source: str = "unknown"  # provider | price_table | unknown
     error: bool = False
+    provider: str | None = None  # who served the call ("Google"), as OpenRouter names it; None: unknown
+    tokens_cached: int | None = None  # part of tokens_in; None: not reported
+    tokens_reasoning: int | None = None  # part of tokens_out; None: not reported
     paid_by: str = "ai"  # ai (USD), or credits: a provider with its own allowance (Tavily), no USD
     prompt_version: str = field(default_factory=prompts.version)  # the active one when the call was made
+
+
+def _count(value: object) -> int | None:
+    """A reported number of tokens; anything else is unknown."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def reported_details(message) -> dict:
+    """provider, tokens_cached and tokens_reasoning of an answer (LangChain's AIMessage); None where it does not say."""
+    metadata, usage = message.response_metadata or {}, message.usage_metadata or {}
+    raw = metadata.get("token_usage") or {}
+    cached = _count((raw.get("prompt_tokens_details") or {}).get("cached_tokens"))
+    reasoning = _count((raw.get("completion_tokens_details") or {}).get("reasoning_tokens"))
+    if cached is None:
+        cached = _count((usage.get("input_token_details") or {}).get("cache_read"))
+    if reasoning is None:
+        reasoning = _count((usage.get("output_token_details") or {}).get("reasoning"))
+    return {"provider": metadata.get("provider") or None, "tokens_cached": cached, "tokens_reasoning": reasoning}
+
+
+# The figures of an answer that not every provider reports, with the count of calls that did: "300 cached tokens in 2 of
+# 3 calls". Records from before they were kept have neither: their calls count as calls that did not report them.
+DETAILS = {"tokens_cached": "cached_known_calls", "tokens_reasoning": "reasoning_known_calls"}
+UNKNOWN = "unknown"  # in `providers`: calls whose provider is not known
+
+
+def _add_details(total: dict, figures: dict, calls: int) -> None:
+    """Add the DETAILS and providers of `figures` (a role's figures of one record, `calls` calls) to `total`."""
+    for name, known in DETAILS.items():
+        if (value := figures.get(name)) is not None:
+            total[name] = (total.get(name) or 0) + value
+        total.setdefault(name, None)
+        total[known] = total.get(known, 0) + (figures.get(known) or 0)
+    providers = dict(total.get("providers") or {})
+    for provider, count in (figures.get("providers") or ({UNKNOWN: calls} if calls else {})).items():
+        providers[provider] = providers.get(provider, 0) + count
+    total["providers"] = providers
 
 
 @dataclass(eq=False)  # hashable by identity: LangChain puts callback handlers in sets when merging configs
@@ -96,6 +142,8 @@ class UsageRecorder(BaseCallbackHandler):
         credits = bool(data.get("credits"))
         call = ModelCall(role=str(data.get("role") or "other"), model=str(data.get("model") or "unknown"),
                          tokens_in=int(data.get("tokens_in") or 0), tokens_out=int(data.get("tokens_out") or 0),
+                         provider=data.get("provider"), tokens_cached=_count(data.get("tokens_cached")),
+                         tokens_reasoning=_count(data.get("tokens_reasoning")),
                          cost_usd=0.0 if credits else cost,
                          cost_source="provider_credits" if credits else ("provider" if cost is not None else "unknown"),
                          paid_by="credits" if credits else "ai")
@@ -111,6 +159,9 @@ class UsageRecorder(BaseCallbackHandler):
             reported = ((message.response_metadata or {}).get("token_usage") or {}).get("cost")
         except (AttributeError, IndexError, TypeError):
             reported = None
+        with contextlib.suppress(AttributeError, IndexError, TypeError):  # never at the price of the cost above
+            for name, value in reported_details(response.generations[0][0].message).items():
+                setattr(call, name, value)
         self._add(call, reported)
 
     def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
@@ -122,6 +173,8 @@ class UsageRecorder(BaseCallbackHandler):
         completion = getattr(error, "completion", None)
         paid = finish_details(completion) if completion is not None else {}
         call.tokens_in, call.tokens_out = int(paid.get("prompt_tokens") or 0), int(paid.get("completion_tokens") or 0)
+        call.provider, call.tokens_cached = paid.get("provider"), _count(paid.get("cached_tokens"))
+        call.tokens_reasoning = _count(paid.get("reasoning_tokens"))
         self._add(call, paid.get("cost"), estimate=bool(paid.get("prompt_tokens")))
 
     def _finished(self, run_id: UUID) -> ModelCall:
@@ -151,6 +204,10 @@ class UsageRecorder(BaseCallbackHandler):
             r["ms"] += c.ms
             r["errors"] += int(c.error)
             r["cost_usd"] += c.cost_usd or 0.0
+            _add_details(r, {
+                "tokens_cached": c.tokens_cached, "cached_known_calls": int(c.tokens_cached is not None),
+                "tokens_reasoning": c.tokens_reasoning, "reasoning_known_calls": int(c.tokens_reasoning is not None),
+                "providers": {c.provider or UNKNOWN: 1}}, 1)
         known = [c for c in self.calls if c.cost_usd is not None]
         sources = sorted({c.cost_source for c in known if c.paid_by == "ai"})
         models_ = [c for c in self.calls if c.paid_by == "ai" and c.role not in WEB_SEARCH_ROLES]
@@ -194,6 +251,7 @@ def add(total: dict, turn: dict) -> dict:
             mine[key] += figures.get(key, 0) or 0
         mine["cost_usd"] = round(mine["cost_usd"] + (figures.get("cost_usd") or 0.0), 6)
         mine["max_in"] = max(mine["max_in"], figures.get("max_in", 0) or 0)
+        _add_details(mine, figures, figures.get("calls", 0) or 0)
     if roles:
         out["by_role"] = roles
     searches = dict(out.get("web_searches") or {})

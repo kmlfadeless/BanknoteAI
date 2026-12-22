@@ -254,6 +254,8 @@ class LiveBudget(BaseCallbackHandler):
             self._stage[run_id] = stage
 
     def on_llm_end(self, response, *, run_id: UUID, **kwargs: Any) -> None:
+        from app.services.usage import reported_details
+
         tokens_in = tokens_out = reasoning = 0
         cost = None
         try:
@@ -265,7 +267,7 @@ class LiveBudget(BaseCallbackHandler):
             cost = float(reported) if reported is not None else None
             metadata = message.response_metadata or {}
             details = {"finish_reason": metadata.get("finish_reason"),
-                       "native_finish_reason": metadata.get("native_finish_reason")}
+                       "native_finish_reason": metadata.get("native_finish_reason"), **reported_details(message)}
         except (AttributeError, IndexError, TypeError, ValueError):
             details = {}
         with self._lock:

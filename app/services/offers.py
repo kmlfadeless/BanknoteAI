@@ -602,7 +602,7 @@ class OfferSearch:
         if failed:
             log.warning("tavily search: HTTP %s", response.status_code)
             return failed
-        _report_usage("tavily_search", "tavily", None)
+        _report_usage("tavily_search", "tavily", None, "Tavily")
         try:
             results = response.json().get("results") or []
         except (ValueError, AttributeError):
@@ -638,7 +638,7 @@ class OfferSearch:
         except (ValueError, AttributeError, IndexError):
             _report_usage("openrouter_web_search", self._model, None)
             return "temporary_failure"
-        _report_usage("openrouter_web_search", self._model, body.get("usage"))
+        _report_usage("openrouter_web_search", self._model, body.get("usage"), body.get("provider"))
         pages = []
         for note in message.get("annotations") or []:
             cited = note.get("url_citation") if isinstance(note, dict) and note.get("type") == "url_citation" else None
@@ -653,16 +653,20 @@ class OfferSearch:
             sent.append(1)
 
 
-def _report_usage(role: str, model: str, usage: dict | None) -> None:
+def _report_usage(role: str, model: str, usage: dict | None, provider: str | None = None) -> None:
     """A provider request made outside LangChain, for the message's usage (app/services/usage.py): OpenRouter's
     web search (model tokens and the plugin's charge, as OpenRouter reports its cost), a Tavily request (credits,
     no USD). Numbers only; outside a graph run nobody listens."""
     usage = usage if isinstance(usage, dict) else {}
     cost = usage.get("cost")
+    cached, reasoning = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
     with contextlib.suppress(Exception):  # no run to report to (a script, a test without callbacks)
         dispatch_custom_event("provider_usage", {
             "role": role, "model": model, "tokens_in": int(usage.get("prompt_tokens") or 0),
             "tokens_out": int(usage.get("completion_tokens") or 0),
+            "provider": provider if isinstance(provider, str) else None,  # None: unknown, like the two below
+            "tokens_cached": cached.get("cached_tokens") if isinstance(cached, dict) else None,
+            "tokens_reasoning": reasoning.get("reasoning_tokens") if isinstance(reasoning, dict) else None,
             "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
             "credits": 1 if role == "tavily_search" else 0})
 

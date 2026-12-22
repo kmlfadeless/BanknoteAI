@@ -469,6 +469,10 @@ graph node, or the call's own `usage_role` such as `offer_check`, `history_write
 as OpenRouter reports it (never guessed; calls without a cost make the total "incomplete"). Provider web searches are
 counted separately (`openrouter_web_search` with its tokens and cost, `tavily_search` in credits). Totals per message
 and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). Shown in the developer log.
+Where the answer says so, each role also has `providers` (who served the calls, e.g. `{"Google": 2, "unknown": 1}`),
+`tokens_cached` and `tokens_reasoning`, with the number of calls that reported them (`cached_known_calls`,
+`reasoning_known_calls`). They are parts of `tokens_in` and `tokens_out`, never added to them. Not reported is unknown
+(`null`), not 0; records from before these fields count as unknown.
 Every record names the active prompt version (`prompt_version`). A run that fails is counted like any other, in the
 usage (`failed: true`) and in the customer's daily allowance; so is an answer cut off at the output limit, which is
 paid. A usage store that is down costs the record, never the answer.

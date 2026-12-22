@@ -122,6 +122,9 @@ log.
 - Cost per model call is taken from OpenRouter's usage accounting (`usage.include`). If it is missing, the cost is
   "unknown" and the totals are marked incomplete. Provider web searches are counted separately (`web_searches`:
   the OpenRouter web plugin with its cost, Tavily in credits).
+- The developer log shows per role which provider served the calls, and the cached and reasoning tokens where they are
+  reported ([agents.md](agents.md#usage-tokens-and-costs)). A call billed for far less input than usual, by another
+  provider, is a sign that this provider ignored the schema (D45).
 - Under each reply: model calls, tokens and cost. `GET /api/chat/<id>/usage` gives the chat's totals. These are
   stored without content (`chat_usage`) and removed with the chat.
 
@@ -185,7 +188,7 @@ A restart forgets all of it.
 | LangGraph checkpoint tables | the chat's graph state (messages, what was read from photos, history texts, shown shop offers) |
 | `search_results` | every result shown: N#, link, our scores, our model's title and texts, Commons/museum pictures; `visible` = Found |
 | `user_preferences` | model, Save my photos, timezone, profile country |
-| `chat_usage` | per message, also a failed one: counts, tokens, durations, model names, costs, prompt version; no content |
+| `chat_usage` | per message, also a failed one: counts, tokens, durations, model and provider names, costs, prompt version; no content |
 | `chat_photos` | only with **Save my photos** (off by default): the reduced JPEG (≤1280 px, no EXIF) |
 | `app_tokens` | SHA-256 of each Android token, with name and e-mail; 90 days after the last use |
 | `api_quota*` | aggregate Numista counters; pseudonymous per-customer daily counters |
