@@ -40,6 +40,7 @@ help:
 	$(info )
 	$(info Dependencies)
 	$(info - lock              Update uv.lock after a change in pyproject.toml, uv runs in Docker; e.g. make lock ARGS="--upgrade-package flask")
+	$(info - renovate-check    Validate the Renovate configuration (docs/dependencies.md))
 	$(info - help              Show this list)
 	@exit 0
 
@@ -135,6 +136,13 @@ lock: export MSYS_NO_PATHCONV := 1
 lock:
 	docker build --target uv -t banknoteai-uv .
 	docker run --rm -v "$(CURDIR):/app" banknoteai-uv uv lock $(ARGS)
+
+# Check .github/renovate.json5 with the official validator (needs the network to get the image). `latest`, as the hosted app.
+.PHONY: renovate-check
+renovate-check: export MSYS_NO_PATHCONV := 1
+renovate-check:
+	docker run --rm --pull always --network none -v "$(CURDIR)/.github:/work/.github:ro" -w /work ghcr.io/renovatebot/renovate:latest \
+		renovate-config-validator --strict --no-global .github/renovate.json5
 
 # Compare prompt versions on identical scenarios, from saved reports of test-llm-extended (docs/prompts.md): no model
 # calls. make compare-prompts REPORTS="tests/live/extended/reports/A.json tests/live/extended/reports/B.json"

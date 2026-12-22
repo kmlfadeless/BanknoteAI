@@ -39,7 +39,8 @@ staged changes, and a finding stops the commit:
 - Made-up credentials in tests are allowed one by one in `.gitleaks.toml`, for the hook and for CI.
 - CI scans the full history again, so a skipped hook does not let a secret through to an image. **A secret that was
   pushed is exposed all the same: revoke it**, removing the commit is not enough.
-- To update Gitleaks, change the version and checksum in `deploy.yml` and the image in `scripts/secrets.sh` together.
+- The Gitleaks version is only in `scripts/secrets.sh`; CI reads it from there and Renovate updates it
+  ([dependencies.md](dependencies.md)).
 - `make hooks-run` runs all hooks on all files. Gitleaks then still looks at staged changes only.
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 

@@ -158,8 +158,11 @@ make build test-image                        # rebuild the images with the new l
 
 Direct dependencies are pinned with `==`: change the version in `pyproject.toml`. A build fails when `uv.lock` does not
 match it. In the images the packages are in `/opt/venv`, outside `/app`, because Docker Compose mounts the repository
-over `/app`. With uv installed, `uv sync` creates a local `.venv` (Python 3.13) for an editor; Docker never uses it.
+over `/app`. With uv installed, `uv sync` creates a local `.venv` for an editor; Docker never uses it.
 The git hooks have their own `.venv-hooks`.
+
+Renovate proposes updates of the packages, images and actions as pull requests; nothing is merged automatically. How it
+works and the GitHub settings it needs: [docs/dependencies.md](docs/dependencies.md).
 
 ## External services
 
@@ -215,8 +218,9 @@ make test-integration     # graph, chat service, web app and a throwaway Postgre
 
 Both run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
 is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models are scripted and HTTP sessions are
-fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the
-production image plus the development packages (the Dockerfile's `test` stage).
+fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the same
+script, with the database, on the code inside the production image plus the development packages (the Dockerfile's `test`
+stage).
 
 **Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
 installs pre-commit hooks with the same checks plus secret detection (needs uv, and Gitleaks or Docker).
@@ -285,5 +289,6 @@ larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproj
 | [docs/nginx-logging.md](docs/nginx-logging.md) | reverse proxy logging |
 | [docs/examples.md](docs/examples.md) | common use cases |
 | [docs/code-quality.md](docs/code-quality.md) | static analysis: checks, rules, findings |
+| [docs/dependencies.md](docs/dependencies.md) | Renovate: update rules, approvals, GitHub setup |
 | [docs/decisions.md](docs/decisions.md) | decision records |
 | [docs/features-and-limitations.md](docs/features-and-limitations.md) | what the app does, and what it does not do |
