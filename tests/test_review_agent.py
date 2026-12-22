@@ -131,3 +131,23 @@ def test_the_server_refuses_what_the_review_may_not_do():
         both.ask("other_side", "What is shown on the back?")  # both sides known
     with pytest.raises(ToolRefused):
         both.search_again(0)  # not offered now
+
+
+def test_calls_after_the_decision_do_not_run_and_cost_no_tool_budget():
+    from app.services import budget
+    from app.tools import build_registry
+    from app.tools.registry import ToolContext
+
+    reply = AIMessage("", tool_calls=[
+        {"name": "ask_before_showing", "args": {"field": "years", "question": "Which year is printed on it?"},
+         "id": "c0"},
+        {"name": "show_results", "args": {}, "id": "c1"}, {"name": "search_again", "args": {"option": 1}, "id": "c2"}])
+    registry, turn = build_registry(), budget.TurnBudget()
+    context = ToolContext("u", "c", "results", frozenset(registry.names()))
+    job = review_agent.ReviewJob("banknote", "weak", {}, {}, ["front"], [{"number": 1}], [{"option": 1}])
+    with budget.opened(turn):
+        run = review_agent.run(ScriptedToolModel(lambda messages: reply), registry, context, job)
+    assert run.outcome == job.decision["action"] == "ask"
+    assert [s["outcome"] for s in run.steps] == ["ok", "refused", "refused"]
+    assert turn.used == {"model_calls": 1, "tool_calls": 1}
+    assert [c["tool"] for c in context.calls] == ["ask_before_showing"]  # the others never reached the registry

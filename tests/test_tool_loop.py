@@ -172,3 +172,36 @@ def test_an_exhausted_tool_budget_refuses_the_call_and_the_loop_goes_on():
         results = drain(loop)
     assert [(r.status, r.code) for r in results] == [("ok", ""), ("refused", "tool_budget")] and RAN == [1]
     assert loop.outcome == "no_decision"
+
+
+# --- Replies that cannot be used ----------------------------------------------------------------------------------------
+GOOD = {"name": "look_up", "args": {"number": 1}, "id": "c0"}
+
+
+def raw(*wanted, **fields):
+    """A reply as a provider's adapter might build it: without AIMessage's own checks."""
+    return AIMessage.model_construct(content="", tool_calls=list(wanted), invalid_tool_calls=fields.get("invalid", []))
+
+
+@pytest.mark.parametrize("reply", [
+    None, "text", {"tool_calls": [GOOD]}, HumanMessage("not a model's reply"),
+    AIMessage("", tool_calls=[GOOD, GOOD | {"id": None}]),  # LangChain itself allows this one
+    AIMessage("", tool_calls=[GOOD], invalid_tool_calls=[{"name": "look_up", "args": "{", "id": "c1", "error": "x"}]),
+    raw(GOOD, {"name": "look_up", "args": {}}), raw(GOOD, GOOD | {"id": ""}), raw(GOOD, GOOD | {"id": " "}),
+    raw(GOOD, GOOD | {"id": 7}), raw(GOOD, dict(GOOD)),  # the same id twice
+    raw(GOOD, GOOD | {"id": "c1", "name": None}), raw(GOOD, {"args": {}, "id": "c1"}),
+    raw(GOOD, GOOD | {"id": "c1", "args": "number=1"}), raw(GOOD, None),
+    AIMessage.model_construct(content="", tool_calls=None, invalid_tool_calls=[])])
+def test_an_unusable_reply_is_a_provider_failure_and_none_of_its_calls_runs(reply, caplog):
+    model, turn = Model(reply, AIMessage("never asked")), budget.TurnBudget()
+    loop = loop_of(model)
+    with budget.opened(turn):
+        assert drain(loop) == []
+    assert loop.outcome == "provider_error" and loop.model_calls == 0 and len(model.sent) == 1
+    assert not RAN and turn.used == {"model_calls": 1}  # the model was asked; no tool was charged
+    assert "test model failed: MalformedReply" in caplog.text
+
+
+def test_a_call_without_arguments_is_usable():
+    loop = loop_of(Model(raw({"name": "picky", "args": None, "id": "c0"}, {"name": "picky", "id": "c1"})))
+    assert [loop.run_tool(call).code for call in loop.next_calls()] == ["not_in_list"] * 2

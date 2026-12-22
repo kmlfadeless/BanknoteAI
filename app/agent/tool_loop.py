@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from app.services import budget
@@ -45,8 +45,32 @@ class ToolResult:
     code: str = ""  # the reason code of a refusal
 
 
+class MalformedReply(ValueError):
+    """The model's reply cannot be used: missing, or with a tool call that could not be run or answered."""
+
+
+def _checked(reply: object) -> AIMessage:
+    """The reply, if every tool call in it can be run and answered. The whole batch counts: a call without a usable id
+    has no observation to go with it, and the provider would refuse the next request, after the other tools ran."""
+    if not isinstance(reply, AIMessage) or not isinstance(reply.tool_calls, list):
+        raise MalformedReply
+    if reply.invalid_tool_calls:  # LangChain could not read their arguments
+        raise MalformedReply
+    seen = set()
+    for call in reply.tool_calls:
+        if not isinstance(call, dict) or not isinstance(call.get("args") or {}, dict):
+            raise MalformedReply
+        if not all(isinstance(call.get(key), str) and call[key].strip() for key in ("name", "id")):
+            raise MalformedReply
+        if call["id"] in seen:
+            raise MalformedReply
+        seen.add(call["id"])
+    return reply
+
+
 class ToolLoop:
-    """One run of an agent. `outcome` says why it ended: budget_exhausted, provider_error, no_decision (an answer
+    """One run of an agent. `outcome` says why it ended: budget_exhausted, provider_error (also a reply that cannot be
+    used), no_decision (an answer
     without a tool call) or round_limit, set here; a decision of the job, set by the agent."""
 
     def __init__(self, step: str, model, tools: list[BaseTool], registry: ToolRegistry, context: ToolContext,
@@ -54,7 +78,7 @@ class ToolLoop:
         """step: the agent's name, in the log and in refusals. tracebacks: log them for failed tools (never for the
         ranking: an exception's text may hold catalog data)."""
         self.outcome = ""
-        self.model_calls = 0  # answered calls; a failed one is in the turn's budget only
+        self.model_calls = 0  # usable answers; a failed call is in the turn's budget only
         self._step, self._registry, self._context, self._tracebacks = step, registry, context, tracebacks
         self._names = {tool.name for tool in tools}
         self._bound = model.bind_tools(tools)
@@ -62,7 +86,8 @@ class ToolLoop:
         self._rounds_left = max_rounds
 
     def next_calls(self) -> list[dict]:
-        """Ask the model once more: its tool calls, or none when the loop has ended (see `outcome`)."""
+        """Ask the model once more: its tool calls, all checked before any runs, or none when the loop has ended (see
+        `outcome`)."""
         if self._rounds_left <= 0:
             self.outcome = "round_limit"
             return []
@@ -75,8 +100,8 @@ class ToolLoop:
                 self.outcome = "budget_exhausted"
                 return []
         try:
-            reply = self._bound.invoke(self._messages)
-        except Exception as error:  # the provider failed: an outcome for the agent's caller, never a decision
+            reply = _checked(self._bound.invoke(self._messages))
+        except Exception as error:  # the provider failed or its reply is unusable: an outcome for the agent's caller, never a decision
             log.warning("%s model failed: %s", self._step, type(error).__name__)
             self.outcome = "provider_error"
             return []
@@ -87,7 +112,7 @@ class ToolLoop:
         return reply.tool_calls
 
     def run_tool(self, call: dict, refused: str | None = None) -> ToolResult:
-        """Run one call of the model and tell it the result. refused: the agent's reason why nothing may run any more
+        """Run one call of `next_calls` and tell it the result. refused: the agent's reason why nothing may run any more
         (its job is decided): the call is answered without running, so it uses no budget, request or allowance."""
         name, args, code = known_tool(call["name"], self._registry.names()), call.get("args") or {}, ""
         try:

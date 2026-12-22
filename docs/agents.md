@@ -89,15 +89,15 @@ our hypotheses, the numbered search options or the list's labels). Then the shar
 
 The loop ends at the first **settled decision** (a catalog lookup, `ask_customer` or `finish_without_catalog` in the
 search step; a review decision; `finish_ranking`; `finish_goals`), at an answer without a tool call, or at the round
-limit. Later calls of the same reply are refused before they run (in the ranking and goals steps with the reason code
-`already_finished`): no tool budget, provider request or allowance is used. A refused `finish_goals` ends nothing. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
+limit. Later calls of the same reply are refused before they run, in all four agents (reason code `already_finished`, logged by the
+ranking and goals steps): no tool budget, provider request or allowance is used. A refused `finish_goals` ends nothing. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
 `budget_exhausted`, `round_limit`).
 
 | `ToolLoop` does | The agent's own `run` does |
 |---|---|
 | charges `model_calls` once per round, before the provider is asked | which tools it offers, its brief and its round limit |
 | runs a call: offered? then the registry's checks; refusals, failures, `ToolMessage`s | says when nothing may run any more (`refused=`) and when the job is decided |
-| ends at a failure, an answer without a tool call, or the round limit | its own steps for the developer log, and its outcome |
+| ends at a failure (also a missing or malformed reply: `provider_error`, and none of its calls runs), an answer without a tool call, or the round limit | its own steps for the developer log, and its outcome |
 | logs types and known tool names only | ranking: the whole loop with tracing off; goals: tracebacks of failed tools in the redacted log |
 
 The question agent stays on LangChain's `create_agent`. One call traced end to end: [tools.md](tools.md#one-tool-call-end-to-end-search_catalog-in-the-search-step).

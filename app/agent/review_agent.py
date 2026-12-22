@@ -134,8 +134,9 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: ReviewJob) -> 
     review = ReviewRun()
     loop = ToolLoop("review", model, tools, registry, context, prompts.REVIEW_AGENT, job.brief(), MAX_ROUNDS)
     while calls := loop.next_calls():
-        for call in calls:  # after a decision the job itself refuses (`_open`)
-            result = loop.run_tool(call)
+        for call in calls:
+            result = loop.run_tool(call, refused="a decision was already made in this step"
+                                   if job.decision is not None else None)
             step = {"tool": result.name, "outcome": result.status}
             if result.name == "search_again":
                 step["option"] = result.args.get("option")
