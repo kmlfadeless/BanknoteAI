@@ -24,7 +24,8 @@ from app.agent import devlog, evidence, goal_agent, prompts, render, vision
 from app.agent.catalog import Catalog, CatalogError, DemoCatalog
 from app.agent.chat_store import ChatStore, InMemoryChatStore, make_title
 from app.agent.compare import LocalComparator
-from app.agent.graph import AFTER_RESULTS, Dependencies, attach_pictures, build_graph, plans_left, shown
+from app.agent.dependencies import Dependencies
+from app.agent.graph import build_graph
 from app.agent.llm import LlmBrain, create_chat_model
 from app.agent.memory import ShortTermMemory
 from app.agent.numista import NumistaCatalog
@@ -32,12 +33,14 @@ from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
 from app.agent.schemas import FoundEntry, ResultRef
 from app.agent.state import RUN_INPUTS, ChatContext
+from app.agent.state_view import AFTER_RESULTS, plans_left, shown
 from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
 from app.agent.progress import Tracker
 from app.tools.graph import make_graph_tools
 from app.domain.images import MAX_IMAGES, DisabledImageAnalyzer, ImageAnalyzer
+from app.services.enrichment import attach_pictures
 from app.services import (app_tokens, budget, failures, models, offers, photos as photo_store, search_flow,
                           timezones, usage)
 from app.tools import build_registry

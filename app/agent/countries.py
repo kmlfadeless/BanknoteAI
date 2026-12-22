@@ -24,6 +24,7 @@ from functools import lru_cache
 from typing import Literal
 
 Status = Literal["current", "historical", "unrecognized", "fantasy"]
+ZERO_EURO = "zero_euro"  # our code of the zero euro souvenir notes: one catalog issuer for the notes of all countries
 
 
 @dataclass(frozen=True)

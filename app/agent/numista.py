@@ -50,7 +50,7 @@ MAX_ISSUERS_PER_SEARCH = 3  # issuers considered (ranked); one is searched per r
 LISTS_TTL_SECONDS = 60 * 60  # issuer and object type lists: short-term memory only
 # Top-level object types of Numista; resolved by name from /object_types (147 = Coins per the API documentation).
 OBJECT_TYPE_NAMES = {"coin": "coins", "banknote": "banknotes"}
-ZERO_EURO_CODE = "zero_euro"  # our code of the zero euro souvenir notes (app/agent/graph.py): no Numista issuer
+ZERO_EURO_CODE = "zero_euro"  # our code of the zero euro souvenir notes (countries.ZERO_EURO): no Numista issuer
 
 
 class NumistaCatalog:
