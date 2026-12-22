@@ -548,7 +548,8 @@ def _stop(job: GoalJob) -> dict:
 
 def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:
     """model -> tool calls -> observations (ToolMessages) -> model ... until finish_goals or an answer without a
-    tool call (its words are not shown: the customer reads our fixed English replies)."""
+    tool call (its words are not shown: the customer reads our fixed English replies). A successful finish_goals
+    ends the run at once: later calls of the same reply are refused before they run (`already_finished`)."""
     context.services["goals"] = job
     configured = job.offer_search.configured() if job.offer_search is not None else {}
     providers = {"search_tavily_offers": "tavily", "search_openrouter_offers": "openrouter"}
@@ -585,14 +586,16 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> Go
             result.stop = _stop(job)
             return result
         for call in reply.tool_calls:
-            name = known_tool(call["name"], registry.names())
+            name, code = known_tool(call["name"], registry.names()), ""
             try:
                 if call["name"] not in names:
                     raise ToolRefused(call["name"], "not a tool of this step", "not_offered")
+                if job.finish is not None:  # nothing runs after finish_goals: no budget, request or allowance used
+                    raise ToolRefused(call["name"], "the goals step is finished", "already_finished")
                 observation = registry.call(call["name"], call.get("args") or {}, context)
                 status = "ok"
             except ToolRefused as error:
-                observation, status = {"refused": error.reason}, "refused"
+                observation, status, code = {"refused": error.reason}, "refused", error.code
             except Exception as error:
                 log.warning("goals tool %s failed: %s", name, type(error).__name__, exc_info=True)
                 observation, status = {"error": type(error).__name__}, "error"
@@ -605,6 +608,8 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> Go
                 step["search"] = job.diagnostics[-1]
             if status == "ok" and call["name"] == "finish_goals" and job.finish:
                 step["reason"] = job.finish["reason"]
+            elif code == "already_finished":  # blocked before it ran: visible in the developer log
+                step["reason"] = code
             result.steps.append(step)
             messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
                                         tool_call_id=call["id"], name=call["name"],

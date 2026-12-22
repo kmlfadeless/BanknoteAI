@@ -15,9 +15,9 @@ reads (fixed replies, questions, labels) is in `app/agent/replies.py`. Every mod
 | Currency overview | none: structured `CurrencyOverview` | `OVERVIEW_SYSTEM` (+ `OVERVIEW_SHORTER`) | `LlmBrain.overview`, graph nodes `name_items`, `name_currency` |
 | Search agent | `SEARCH_AGENT_TOOLS` (`bind_tools`) | `SEARCH_AGENT`; the JSON brief `_brief` beside the loop | `search_agent.run`, called by `search_flow.run_search` (node `search_catalog`; not for **One more search** or a fast path) |
 | Review agent | `REVIEW_AGENT_TOOLS` (`bind_tools`) | `REVIEW_AGENT`; the JSON brief `ReviewJob.brief` | `review_agent.run`, called by `search_flow.review` (node `review_search`) |
-| Ranking agent | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT`; the JSON brief `brief` with `local_checks` | `ranking_agent.run`, called by `search_flow.rank_with_agent` (node `rank_results`) |
+| Ranking agent | `RANKING_AGENT_TOOLS` (`bind_tools`) | `RANKING_AGENT` with one of `RANK_*` (by search mode); the JSON brief `brief` with `local_checks` | `ranking_agent.run`, called by `search_flow.rank_with_agent` (node `rank_results`) |
 | Goals agent | `GOAL_AGENT_TOOLS` (`bind_tools`) | `GOAL_AGENT`; the JSON brief `GoalJob.brief` | `goal_agent.run`, graph node `pursue_goals` |
-| Questions (QA) | `QA_TOOLS` (LangChain `create_agent`) | `QA_SYSTEM`, set by `BanknoteQAMiddleware.wrap_model_call` (middleware.py) | `QAAgent.invoke` (qa_agent.py), graph node `answer_question` |
+| Questions (QA) | `QA_TOOLS` (LangChain `create_agent`) | `QA_SYSTEM` (+ `QA_HISTORY`, `QA_SHOPPING` or `QA_NO_SHOPPING`, by the tools offered), set by `BanknoteQAMiddleware.wrap_model_call` (middleware.py) | `QAAgent.invoke` (qa_agent.py), graph node `answer_question` |
 | History writer | none: structured texts | `HISTORY_SYSTEM` (+ `HISTORY_INTRO`, `HISTORY_DETAIL`) | `LlmBrain.history`, through the tools `write_history_intros` / `write_history` |
 | Offer check | none: structured verdicts per page | `OFFER_CHECK` | `LlmBrain.judge_offers`, inside the shop tools (`offers.assess`) |
 | Vision | none: structured `PhotoReading` / `SameNote` | `PHOTO_SYSTEM`, `SAME_NOTE_SYSTEM` | `VisionAnalyzer.read` (vision.py) from `ChatService.submit_photos`; `same_note` through `PhotoCheck` (picture_check.py) |
@@ -199,7 +199,8 @@ options, never words (`language`, `currency_spelling` from the offered list, `ye
 `include_catalogue_reference`, `feature` from the offered identifying features); the server builds the query,
 reserves the daily search, sends ONE provider request, checks every page (deterministic checks, then the semantic
 `OFFER_CHECK`) and returns an observation with the outcome, sites, matched facts, reason counts, `quality`,
-`offers_for_this_result` and `shop_requests_left`. At most 5 rounds, 3 provider requests and 2 history writer calls
+`offers_for_this_result` and `shop_requests_left`. After a successful `finish_goals` every later call of the same reply
+is refused (`already_finished`) before it runs or costs anything. At most 5 rounds, 3 provider requests and 2 history writer calls
 per run. Details: [agents.md](agents.md#the-customers-goals-history-and-shopping).
 
 ## Tool-calling ranking agent (`app/agent/ranking_agent.py`)
@@ -207,8 +208,8 @@ per run. Details: [agents.md](agents.md#the-customers-goals-history-and-shopping
 After the catalog search, when at least two catalog results are shown (not in an overview), the tool-calling model
 orders them (graph node `rank_results`, after `name_items`). The program runs `compare_with_photo` (with a photo)
 and `score_parameters` for all results first and puts their labels into the brief (`local_checks`); the tools stay
-offered for a second look. It gets the customer's description (what the photos showed is
-already applied to it), and per result only its list number, name, years and Pick or KM number (D27: no N#, no
+offered for a second look. It gets the customer's objective (search mode, themes, field statuses) and description
+(what the photos showed is already applied to it), and per result only its list number, name, years and Pick or KM number (D27: no N#, no
 link, nothing else of the record). The tools return our own labels and numbers, never the catalog's text or
 pictures:
 
@@ -225,7 +226,8 @@ pictures:
   the model writes for one result; searches and prefixes share the message's 6 picture queries with the
   `find_pictures` step that runs after the ranking; files that fit the result by name are checked against the catalog picture, or else the
   customer's photo, and go on its card with their licence.
-- `finish_ranking`: the order of all results, each with reason codes.
+- `finish_ranking`: the order of all results, each with reason codes from `reasons_you_may_give`: the brief lists only
+  codes this run could support (`applicable_reasons`); whether one holds for a result is checked at the end.
 
 The server decides what counts: every shown result stays in the list (the model only orders them; AI
 suggestions stay after the catalog results; when one item is identified by its photo, the order is guarded by the

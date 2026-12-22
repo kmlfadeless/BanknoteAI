@@ -1,7 +1,8 @@
 """The ranking step: after the catalog search, our model orders the shown results with tools; the server decides
 what the tools may do and what the reasons may say.
 
-The model gets the customer's description (with what the photos showed, already applied to it: our own data) and,
+The model gets the customer's objective (`SearchObjective`: identify one item, a theme, a catalogue number; themes
+and how firm each fact is), their description (with what the photos showed, already applied to it: our own data) and,
 for each shown catalog result, its list number, name, years and Pick or KM number (the site owner's decision, D27:
 these may go to the model; nothing else of the catalog record does, not even the Numista N# or link). Tools
 (`compare_with_photo` and `score_parameters` are first run by the program for all results, and their labels are
@@ -40,6 +41,8 @@ from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
 from app.domain.denomination import compare_denominations, same_unit, unit_of, unit_of_record
+from app.domain.objective import SearchMode, SearchObjective
+from app.domain.ranking import Code
 from app.services import budget
 from app.tools.builtin import RANKING_AGENT_TOOLS
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool, listed_numbers
@@ -67,7 +70,12 @@ REASONS = {
     "colours_fit": "colours fit",
     "free_picture_found": "free picture found",
 }
+PHOTO_REASONS = ("closest_to_photo", "looks_like_photo", "differs_from_photo", "no_picture_to_compare")
 CLOSEST_MARGIN = 0.02
+# Our labels of the required themes (ResultRef.theme_status), as RANK_THEMATIC explains them; else "unverified".
+THEME_LABELS = {label: label for label in ("verified", "not_found", "hypothesis", "reference")}
+# What the customer wants, for the prompt; any other mode is ranked as an identification.
+TASKS = {SearchMode.THEMATIC_SEARCH: prompts.RANK_THEMATIC, SearchMode.CATALOG_LOOKUP: prompts.RANK_LOOKUP}
 
 
 @dataclass
@@ -80,6 +88,7 @@ class RankJob:
     items: dict[int, ItemDetails]  # by list number (short-term memory; never given to the model)
     criteria: SearchCriteria
     candidates: list[Identification] = field(default_factory=list)
+    objective: SearchObjective = field(default_factory=SearchObjective)  # the search mode, themes, field statuses
     photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: no photo)
     picture_score: Callable[[list, list[str]], dict] | None = None  # (photo keypoints, catalog links) -> score
     find_pictures: Callable[[list[str], list[str]], list[Picture]] | None = None  # Commons: searches, prefixes
@@ -369,7 +378,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
         return rank_run
     # Our own local checks are run by the program for all results before the first model round (the model would
     # otherwise spend a round on each); the brief carries their labels and the model decides with them.
-    checks = {}
+    checks = {}  # a check that was refused (no usable photo, not available) stays refused for this run
     for name in ("compare_with_photo", "score_parameters"):
         if name in rank_run.tools_offered:
             try:
@@ -379,8 +388,10 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
                 rank_run.steps.append({"tool": name, "numbers": [], "outcome": "refused", "reason": error.code,
                                        "by": "program"})
     bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.RANKING_AGENT),
-                HumanMessage(brief(job, "compare_with_photo" in offered, checks))]
+    reasons = applicable_reasons(job, photo="compare_with_photo" in checks,
+                                 free_pictures="search_free_pictures" in rank_run.tools_offered)
+    messages = [SystemMessage(prompts.RANKING_AGENT.format(task=TASKS.get(job.objective.mode, prompts.RANK_IDENTIFY))),
+                HumanMessage(brief(job, "compare_with_photo" in rank_run.tools_offered, reasons, checks))]
     turn = budget.current()
     with tracing_context(enabled=False):
         for _ in range(max_rounds):
@@ -428,22 +439,38 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     return rank_run
 
 
-def brief(job: RankJob, photo: bool, checks: dict | None = None) -> str:
-    """What the model ranks: the customer's description (ours; photo readings are already applied to it), and per
-    result its list number, name, years and Pick or KM number (allowed for the model; nothing else of the record,
-    no N#)."""
+def applicable_reasons(job: RankJob, photo: bool, free_pictures: bool) -> list[str]:
+    """The reason codes the model is offered: without those no tool call of this run could support (photo reasons
+    without a photo comparison; a free picture when picture search is off or one item is identified). Whether a
+    reason holds for a result is decided at the end only (`RankJob._supported`)."""
+    return [r for r in REASONS if (photo or r not in PHOTO_REASONS)
+            and (r != "free_picture_found" or (free_pictures and not job.identifying))]
+
+
+def brief(job: RankJob, photo: bool, reasons: list[str], checks: dict | None = None) -> str:
+    """What the model ranks: the customer's objective and description (ours; photo readings are already applied to
+    it), and per result its list number, name, years and Pick or KM number (allowed for the model; nothing else of
+    the record, no N#), with our own label of the required themes."""
     c = job.criteria
+    objective = {k: v for k, v in job.objective.summary().items() if v and k not in ("asked", "asked_before")}
     said = {k: v for k, v in {
-        "countries": [countries.name_of(code) for code in c.countries], "value": c.denomination,
-        "currency": c.currency, "years": [c.year_from, c.year_to], "era": c.era,
+        "place": c.place_text, "countries": [countries.name_of(code) for code in c.countries],
+        "regions": [countries.name_of(code) for code in c.regions],
+        "excluded_countries": [countries.name_of(code) for code in c.excluded_countries],
+        "value": c.denomination, "currency": c.currency, "years": [c.year_from, c.year_to],
+        "approximate_years": c.approximate_years, "era": c.era, "catalogue_number": c.catalog_number,
+        "material": c.material, "category": c.category, "other": c.other,
         "sides": [s.model_dump(exclude_defaults=True) for s in c.sides]}.items() if v and v != [None, None]}
+    themed = job.objective.mode == SearchMode.THEMATIC_SEARCH and bool(job.objective.required_themes())
     results = []
     for ref in job.refs:
         item = job.items[ref.number]
         number = item.catalog_ids.pick if job.kind == "banknote" else item.catalog_ids.krause
         results.append({"number": ref.number, "name": item.title, "years": item.years,
-                        **({"catalogue_number": number} if number else {})})
-    return json.dumps({"item": job.kind, "customer_said": said,
+                        **({"catalogue_number": number} if number else {}),
+                        **({"theme": THEME_LABELS.get(ref.theme_status, "unverified")} if themed else {}),
+                        **({"shows_excluded_theme": True} if Code.THEME_EXCLUDED in item.match.evidence else {})})
+    return json.dumps({"item": job.kind, "objective": objective, "customer_said": said,
                        "customer_photo_available": photo, "results_in_current_order": results,
                        **({"local_checks": checks} if checks else {}),
-                       "reasons_you_may_give": list(REASONS)}, ensure_ascii=False, default=str)
+                       "reasons_you_may_give": reasons}, ensure_ascii=False, default=str)
