@@ -4,7 +4,7 @@ endif
 APP_PORT ?= 5000
 
 .PHONY: help start stop restart logs build test test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
-	knowledge lock
+	knowledge lock lint lint-fix quality-report audit
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
 help:
@@ -25,6 +25,12 @@ help:
 	$(info - test-llm          Live model tests through OpenRouter: explicit only, within the daily and per-run limits)
 	$(info - llm-budget        Live test budget: today's usage, remaining, limits, lifetime tokens and cost)
 	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
+	$(info )
+	$(info Code quality (in the test image; docs/code-quality.md))
+	$(info - lint              Blocking in CI: Ruff and duplicated code, offline)
+	$(info - lint-fix          Let Ruff fix what it can fix safely)
+	$(info - quality-report    Advisory: complexity, module size, possibly unused code, short duplicates)
+	$(info - audit             Advisory in CI: known vulnerabilities of the installed packages (needs the network))
 	$(info )
 	$(info Data)
 	$(info - knowledge         Validate the reference data and build the retrieval index, offline)
@@ -88,6 +94,23 @@ llm-budget:
 
 llm-budget-reset:
 	$(LIVE_BUDGET_RUN) reset --confirm "$(CONFIRM)"
+
+# Static analysis with the tools of the test image, on the mounted working copy (scripts/check.sh, settings in
+# pyproject.toml). Rebuild the test image after a change of the dependencies: `audit` checks what is installed in it.
+lint lint-fix quality-report audit: export MSYS_NO_PATHCONV := 1
+CHECK_RUN = docker run --rm -v "$(CURDIR):/app" -w /app
+
+lint:
+	$(CHECK_RUN) --network none banknoteai-test sh scripts/check.sh lint
+
+lint-fix:
+	$(CHECK_RUN) --network none -e RUFF_NO_CACHE=true banknoteai-test ruff check . --fix
+
+quality-report:
+	$(CHECK_RUN) --network none banknoteai-test sh scripts/check.sh report
+
+audit:
+	$(CHECK_RUN) banknoteai-test sh scripts/check.sh audit
 
 # Validate the reference data (app/knowledge/data) and build the retrieval index, offline (no .env, no network).
 knowledge:

@@ -40,6 +40,12 @@ e5 = [
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    # Static analysis (scripts/check.sh, docs/code-quality.md)
+    "ruff==0.17.8",
+    "pylint==4.2.1",  # only its duplicate code check (R0801), which Ruff does not have
+    "radon==6.0.1",
+    "vulture==2.16",
+    "pip-audit==2.10.1",
 ]
 
 [tool.uv]
@@ -52,3 +58,65 @@ torch = { index = "pytorch-cpu" }
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true  # only torch comes from here
+
+# --- Static analysis: `make lint` blocks, `make quality-report` and `make audit` only report (docs/code-quality.md) ---
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "F",             # Pyflakes: unused imports and variables, undefined names
+    "E4", "E7", "E9", "W",
+    "B",             # bugbear: common mistakes
+    "C4", "PIE", "SIM", "RET", "UP", "RUF",
+    "PLE", "PLW",
+    "S",             # security (Bandit's rules)
+    "C90",           # complexity, see max-complexity
+]
+ignore = [
+    "B905",     # zip() without strict=: a style choice here, the lists are built together
+    "PLW0603",  # a module-level cache or flag set with `global`
+    "PLW2901",  # a loop variable cleaned in place (value = value.strip())
+    "RUF001", "RUF002", "RUF003",  # Cyrillic, Greek and typographic characters are intended
+    "RUF005", "RUF012",
+    "C420", "SIM300", "SIM905",  # their fixes read worse than the code they replace
+    "SIM102",   # nested ifs that carry their own comments
+]
+
+[tool.ruff.lint.mccabe]
+# New functions stay at or below this. The known exceptions carry `# noqa: C901`; Ruff reports a noqa that is no
+# longer needed, so the list can only shrink.
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "F811",  # a pytest fixture imported from another test module is a parameter name too
+    "S",     # asserts, made-up keys, SQL on the throwaway database
+    "RUF015", "RUF017", "RUF059",  # short test code: small lists, named but unused parts of a result
+]
+"tests/conftest.py" = ["E402"]  # the offline guard runs before the app is imported
+"tests/live/extended/checks.py" = ["B023"]  # helpers used only within their own loop round
+
+[tool.pylint.similarities]
+min-similarity-lines = 6
+ignore-imports = true
+ignore-docstrings = true
+ignore-comments = true
+ignore-signatures = true
+
+[tool.vulture]
+paths = ["app", "config.py", "wsgi.py"]
+min_confidence = 60
+# Fields that are only read by name: the graph's state keys and the budget limits.
+exclude = ["app/agent/state.py", "app/services/budget.py"]
+# Called by a framework, not by our code: Flask routes and hooks, LangChain tools, Pydantic validators.
+ignore_decorators = [
+    "@*.route", "@*.get", "@*.post", "@*.before_request", "@*.before_app_request", "@*.context_processor",
+    "@*.app_template_filter", "@*.app_context_processor", "@*.template_filter", "@tool*",
+    "@model_validator*", "@field_validator*",
+]
+# LangChain callbacks and middleware hooks; Flask's settings (config.py) and session flags.
+ignore_names = [
+    "on_*", "before_model", "after_model", "wrap_model_call", "wrap_tool_call",
+    "[A-Z]*_*", "permanent", "max_redirects",
+]

@@ -49,11 +49,32 @@ jobs:
             -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:main" .
 
       # The `test` stage is the image above plus the locked development packages; it is never pushed.
+      - name: Build the test image
+        run: docker build --target test -t banknoteai-test .
+
+      # Blocking: Ruff and duplicated code (docs/code-quality.md).
+      - name: Lint
+        run: docker run --rm --network none banknoteai-test sh scripts/check.sh lint
+
       - name: Tests
+        run: docker run --rm banknoteai-test python -m pytest -q -p no:cacheprovider
+
+      # Advisory: both only report, on the run's summary page. A newly published vulnerability must not stop an
+      # unrelated deployment.
+      - name: Quality report (advisory)
+        continue-on-error: true
         run: |
-          set -euo pipefail
-          docker build --target test -t banknoteai-test .
-          docker run --rm banknoteai-test python -m pytest -q -p no:cacheprovider
+          { echo '## Quality report (advisory)'; echo '```'
+            docker run --rm --network none banknoteai-test sh scripts/check.sh report
+            echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Dependency audit (advisory)
+        continue-on-error: true
+        run: |
+          result=0
+          docker run --rm banknoteai-test sh scripts/check.sh audit > audit.txt 2>&1 || result=$?
+          { echo '## Dependency audit (advisory)'; echo '```'; cat audit.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          [ "${result}" = 0 ] || echo "::warning::pip-audit reported vulnerabilities or could not run: see the summary"
 
       # The production settings (read-only file system, uid 10001, no debug): the container must become healthy.
       - name: Check that the app starts
