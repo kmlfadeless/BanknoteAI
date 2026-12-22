@@ -207,10 +207,14 @@ def _cleared(criteria: SearchCriteria, name: str) -> SearchCriteria:
     return criteria
 
 
-def apply_turn(objective: SearchObjective, before: SearchCriteria, after: SearchCriteria,  # noqa: C901
+def apply_turn(objective: SearchObjective, before: SearchCriteria, after: SearchCriteria,
                update: CriteriaUpdate | None, text: str, proposed_mode: SearchMode | None,
                resolve: Resolve, intent: str = "describe") -> TurnResult:
-    """`before`: the criteria before this message; `after`: with this message's values merged (place, period)."""
+    """`before`: the criteria before this message; `after`: with this message's values merged (place, period).
+
+    The rules below run in this order, and the order matters: values before themes, both before what is unknown or
+    does not matter, all of them before the mode. Each changes `obj` (a copy of the objective) and notes what it did in
+    `changes`; one that changes the criteria returns them."""
     obj = objective.model_copy(deep=True)
     criteria = after.model_copy(deep=True)
     update = update or CriteriaUpdate()
@@ -219,8 +223,44 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
     changes: dict = {"added": [], "removed": [], "relaxed": [], "relaxed_values": [], "unknown": [],
                      "withdrawn": [], "softened": [], "confirmed": [],
                      "themes_added": [], "themes_removed": [], "themes_excluded": [], "mode": None, "codes": []}
-    material, shapes = local_traits(text) if not short else (None, [])
-    if material and not update.material and not criteria.material:  # the reading left out the material it names
+    if not short:
+        criteria, update = add_local_traits(criteria, update, text, changes)
+        proposed_mode = examples_wanted(obj, criteria, update, text, proposed_mode, changes)
+
+    given, stated = given_fields(obj, before, criteria), stated_fields(update)
+    if "country" in given and "country" not in update.uncertain_fields and hedges_place(text, update.place):
+        update = update.model_copy(update={"uncertain_fields": [*update.uncertain_fields, "country"]})
+        changes["codes"].append("hedged_origin")
+    note_values(obj, before, criteria, update, given, changes)
+
+    forgotten = [] if short else update.removed_features  # a short answer never drops a theme
+    criteria = remove_themes(obj, criteria, forgotten, changes)
+    add_themes(obj, update, forgotten, changes)
+    criteria = exclude_themes(obj, criteria, update.excluded_features, resolve, changes)
+
+    unrestricted, unknown = answered_fields(obj, criteria, update, answer, short, changes)
+    criteria = relax_fields(obj, criteria, [f for f in unrestricted if f not in given], changes)
+    criteria = withdraw_fields(obj, criteria, [f for f in unknown if f not in given and f not in stated], changes)
+    if not short:
+        soften_hedged(obj, criteria, update, changes)
+    if criteria.era == "unknown" and not (criteria.year_from or criteria.year_to):
+        obj.statuses.setdefault("period", S.UNKNOWN)
+
+    if not short:
+        traits_as_themes(obj, criteria, update, proposed_mode, changes)
+    mode = _next_mode(obj, criteria, short, proposed_mode, changes, intent, update, given)
+    if mode != obj.mode:
+        switch_mode(obj, criteria, mode, stated, changes)
+    obj.asked = []  # the message answered (or moved past) the last question
+    return TurnResult(obj, criteria, {k: v for k, v in changes.items() if v})
+
+
+# --- The rules of one turn, in the order `apply_turn` runs them -------------------------------------------------------
+def add_local_traits(criteria: SearchCriteria, update: CriteriaUpdate, text: str,
+                     changes: dict) -> tuple[SearchCriteria, CriteriaUpdate]:
+    """A material or shape the customer's words name and the reading left out."""
+    material, shapes = local_traits(text)
+    if material and not update.material and not criteria.material:
         criteria = criteria.model_copy(update={"material": material})
         update = update.model_copy(update={"material": material})
         changes["codes"].append("local_material")
@@ -230,75 +270,99 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
         criteria = criteria.model_copy(update={"other": list(dict.fromkeys([*criteria.other, *shapes]))})
         update = update.model_copy(update={"other": [*update.other, *shapes]})
         changes["codes"].append("local_shape")
+    return criteria, update
+
+
+def examples_wanted(obj: SearchObjective, criteria: SearchCriteria, update: CriteriaUpdate, text: str,
+                    proposed: SearchMode | None, changes: dict) -> SearchMode | None:
+    """The proposed mode, or a thematic search where the customer wants examples of a trait: neither one item nor a
+    whole currency."""
     trait = update.material or any("shape" in o.lower() or "rectangular" in o.lower() for o in update.other)
-    if (trait and not short and obj.mode == SearchMode.IDENTIFICATION
-            and proposed_mode in (None, SearchMode.IDENTIFICATION) and asks_for_examples(text)
-            and not (criteria.denomination or criteria.catalog_number)):
+    if (trait and obj.mode == SearchMode.IDENTIFICATION and proposed in (None, SearchMode.IDENTIFICATION)
+            and asks_for_examples(text) and not (criteria.denomination or criteria.catalog_number)):
         # "Show me polymer banknotes from different countries": examples of a trait, never one item to identify
         # (the reading's default mode when it left the trait out).
-        proposed_mode = SearchMode.THEMATIC_SEARCH
+        proposed = SearchMode.THEMATIC_SEARCH
         changes["codes"].append("trait_discovery")
-    narrows = update.material or update.category
-    if (narrows and not short and (proposed_mode == SearchMode.CURRENCY_OVERVIEW or (
-            proposed_mode is None and obj.mode == SearchMode.CURRENCY_OVERVIEW))
-            and (has_value(criteria, obj, "country") or criteria.currency) and not criteria.denomination):
+    overview = proposed == SearchMode.CURRENCY_OVERVIEW or (
+        proposed is None and obj.mode == SearchMode.CURRENCY_OVERVIEW)
+    if (overview and (update.material or update.category) and not criteria.denomination
+            and (has_value(criteria, obj, "country") or criteria.currency)):
         # "Transnistria, plastic tokens which served as coins": a currency's items of one material or category, not
         # the whole currency (an overview would ignore the material and list its ordinary coins).
-        proposed_mode = SearchMode.THEMATIC_SEARCH
+        proposed = SearchMode.THEMATIC_SEARCH
         changes["codes"].append("material_narrows_overview")
+    return proposed
+
+
+def given_fields(obj: SearchObjective, before: SearchCriteria, criteria: SearchCriteria) -> list[str]:
+    """The fields this message gave a new value."""
     old, new = values_of(before), values_of(criteria)
-    given = [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
-    stated = stated_fields(update)
-    if "country" in given and "country" not in update.uncertain_fields and hedges_place(text, update.place):
-        update = update.model_copy(update={"uncertain_fields": [*update.uncertain_fields, "country"]})
-        changes["codes"].append("hedged_origin")
-    hedged = set(update.uncertain_fields) | set(update.preferred_fields)
+    return [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
+
+
+def note_values(obj: SearchObjective, before: SearchCriteria, criteria: SearchCriteria, update: CriteriaUpdate,
+                given: list[str], changes: dict) -> None:
+    """New, confirmed and removed values, and the other searchable details that changed."""
     for name in given:  # a value supersedes an earlier "unknown" / "any"
         obj.statuses.pop(name, None)
         changes["added"].append(name)
-    for name in sorted(stated - set(given) - hedged):  # restated without a hedge: a confirmed fact again
+    hedged = {*update.uncertain_fields, *update.preferred_fields}
+    for name in sorted(stated_fields(update) - set(given) - hedged):  # restated without a hedge: a confirmed fact again
         if obj.statuses.get(name) in SOFT:
             obj.statuses.pop(name)
             changes["confirmed"].append(name)
-    for name in [f for f in new if new[f] != old[f] and not has_value(criteria, obj, f) and has_value(before, obj, f)]:
-        changes["removed"].append(name)
-    # Other searchable details (words printed on it, other features, side claims, era, excluded countries).
+    old, new = values_of(before), values_of(criteria)
+    changes["removed"] += [f for f in new if new[f] != old[f] and not has_value(criteria, obj, f)
+                           and has_value(before, obj, f)]
+    # Words printed on it, other features, side claims, era, excluded countries.
     other_fields = ("other", "sides", "era", "excluded_countries", "place_text", "regions", "category")
-    changes["details"] = [f for f in other_fields if getattr(before, f) != getattr(criteria, f)
-                          and f not in given]
+    changes["details"] = [f for f in other_fields if getattr(before, f) != getattr(criteria, f) and f not in given]
 
-    # Themes: what the customer wants to see on the item.
-    removed_words = [] if short else update.removed_features  # a short answer never drops a theme
-    for word in removed_words:
+
+def remove_themes(obj: SearchObjective, criteria: SearchCriteria, words: list[str], changes: dict) -> SearchCriteria:
+    """"Forget the cow": the theme goes, and with it the feature on a side that says the same."""
+    for word in words:
         if any(_covers(word, t.term) for t in obj.themes) or any(
                 _covers(word, f) for s in criteria.sides for f in s.features):
             obj.themes = [t for t in obj.themes if not _covers(word, t.term)]
-            criteria = criteria.model_copy(update={"sides": [
-                s.model_copy(update={"features": [f for f in s.features if not _covers(word, f)]})
-                for s in criteria.sides]})
-            criteria = criteria.model_copy(update={"sides": [s for s in criteria.sides if not s.is_empty()]})
+            sides = [s.model_copy(update={"features": [f for f in s.features if not _covers(word, f)]})
+                     for s in criteria.sides]
+            criteria = criteria.model_copy(update={"sides": [s for s in sides if not s.is_empty()]})
             changes["themes_removed"].append(word)
-    for side in update.sides:
-        for feature in side.features:
-            if any(_covers(word, feature) for word in removed_words):
-                continue
-            if not any(_same_theme(feature, t.term) for t in obj.themes):
-                obj.themes.append(ThemeTerm(term=feature.strip().lower()))
-                changes["themes_added"].append(feature)
-    for word in update.excluded_features:
-        codes = resolve(word)
-        if codes:  # "any country except India": a place, not a theme
-            kept = [c for c in criteria.countries if c not in codes]
-            criteria = criteria.model_copy(update={"countries": kept, "excluded_countries": list(
-                dict.fromkeys([*criteria.excluded_countries, *codes]))})
-            changes["codes"].append("country_excluded")
+    return criteria
+
+
+def add_themes(obj: SearchObjective, update: CriteriaUpdate, forgotten: list[str], changes: dict) -> None:
+    """What the customer wants to see on the item, except what the same message tells us to forget."""
+    for feature in (f for side in update.sides for f in side.features):
+        if any(_covers(word, feature) for word in forgotten) or any(_same_theme(feature, t.term) for t in obj.themes):
             continue
-        if not any(_same_theme(word, t.term) and t.status == S.EXCLUDED for t in obj.themes):
+        obj.themes.append(ThemeTerm(term=feature.strip().lower()))
+        changes["themes_added"].append(feature)
+
+
+def exclude_themes(obj: SearchObjective, criteria: SearchCriteria, words: list[str], resolve: Resolve,
+                   changes: dict) -> SearchCriteria:
+    """"No birds": a theme the item must not show. "Any country except India": a country, not a theme."""
+    for word in words:
+        codes = resolve(word)
+        if codes:
+            criteria = criteria.model_copy(update={
+                "countries": [c for c in criteria.countries if c not in codes],
+                "excluded_countries": list(dict.fromkeys([*criteria.excluded_countries, *codes]))})
+            changes["codes"].append("country_excluded")
+        elif not any(_same_theme(word, t.term) and t.status == S.EXCLUDED for t in obj.themes):
             obj.themes = [t for t in obj.themes if not _same_theme(word, t.term)]
             obj.themes.append(ThemeTerm(term=word.lower(), status=S.EXCLUDED))
             changes["themes_excluded"].append(word)
+    return criteria
 
-    # Unknown / unrestricted fields.
+
+def answered_fields(obj: SearchObjective, criteria: SearchCriteria, update: CriteriaUpdate, answer: str | None,
+                    short: bool, changes: dict) -> tuple[list[str], list[str]]:
+    """(unrestricted, unknown): the fields the message says do not matter or are not known. An answer that names none
+    ("any", "I don't know") is about the fields we asked for."""
     unrestricted, unknown = list(update.unrestricted_fields), list(update.unknown_fields)
     if short:  # a short answer only concerns what we asked (or, nothing asked, fields without a value)
         allowed = obj.asked or [f for f in FIELDS if not has_value(criteria, obj, f)]
@@ -312,40 +376,51 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
             unrestricted.extend(f for f in ("country", "denomination", "period", "colors")
                                 if status_of(obj, f, has_value(criteria, obj, f)) == S.UNSPECIFIED)
             changes["codes"].append("reply_relaxes_open_fields")
-    for name in dict.fromkeys(unrestricted):
-        if name not in FIELDS or name == "theme" or name in given:
+    return unrestricted, unknown
+
+
+def relax_fields(obj: SearchObjective, criteria: SearchCriteria, names: list[str], changes: dict) -> SearchCriteria:
+    """"Any denomination": the field does not matter, so an earlier value goes. (A theme is removed or excluded, never
+    relaxed.)"""
+    for name in dict.fromkeys(names):
+        if name not in FIELDS or name == "theme":
             continue
         if has_value(criteria, obj, name):
             criteria = _cleared(criteria, name)
             changes["relaxed_values"].append(name)
         obj.statuses[name] = S.UNRESTRICTED
         changes["relaxed"].append(name)
-    for name in dict.fromkeys(unknown):
-        if name not in FIELDS or name in given or name in stated:
+    return criteria
+
+
+def withdraw_fields(obj: SearchObjective, criteria: SearchCriteria, names: list[str], changes: dict) -> SearchCriteria:
+    """"I don't know the year": the field is unknown, and a value given earlier is withdrawn (never by a short reply:
+    `answered_fields`)."""
+    for name in dict.fromkeys(names):
+        if name not in FIELDS:
             continue
-        if name == "country" and not (criteria.countries or criteria.regions):
-            # "I don't know the country": place words read from the item ("Spitsbergen") are not the customer's
-            # claim to withdraw; they stay as evidence, the country is unknown.
+        # Place words read from the item ("Spitsbergen") are not the customer's claim to withdraw: they stay as
+        # evidence, the country is unknown.
+        only_words = name == "country" and not (criteria.countries or criteria.regions)
+        if only_words or not has_value(criteria, obj, name):
             obj.statuses[name] = S.UNKNOWN
             changes["unknown"].append(name)
             continue
-        if has_value(criteria, obj, name):
-            # "Actually I don't know the year": a fact withdrawn (never by a short reply, filtered above). Its value
-            # goes; a theme stays as a hint (what is shown is still worth looking for).
-            if name == "theme":
-                _soften_themes(obj, [t.term for t in obj.themes if t.status == S.REQUIRED])
-            else:
-                criteria = _cleared(criteria, name)
-                obj.statuses[name] = S.UNKNOWN
-            changes["withdrawn"].append(name)
-            continue
-        obj.statuses[name] = S.UNKNOWN
-        changes["unknown"].append(name)
-    # Hedged values: "probably Russian", "maybe the 1980s", "preferably blue". The value stays as a hint; it is no
-    # longer a requirement (a withdrawn certainty relaxes an earlier mandatory value the same way).
+        if name == "theme":  # it stays as a hint: what is shown is still worth looking for
+            _soften_themes(obj, obj.required_themes())
+        else:
+            criteria = _cleared(criteria, name)
+            obj.statuses[name] = S.UNKNOWN
+        changes["withdrawn"].append(name)
+    return criteria
+
+
+def soften_hedged(obj: SearchObjective, criteria: SearchCriteria, update: CriteriaUpdate, changes: dict) -> None:
+    """"Probably Russian", "maybe the 1980s", "preferably blue": the value stays as a hint; it is no longer a
+    requirement (a withdrawn certainty relaxes an earlier mandatory value the same way)."""
     for name, status in [*((f, S.UNCERTAIN) for f in update.uncertain_fields),
                          *((f, S.PREFERRED) for f in update.preferred_fields)]:
-        if short or name in changes["relaxed"] or name in changes["withdrawn"]:
+        if name in changes["relaxed"] or name in changes["withdrawn"]:
             continue
         if name == "theme":
             if obj.mode == SearchMode.THEMATIC_SEARCH:
@@ -356,38 +431,35 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
         elif has_value(criteria, obj, name) and obj.statuses.get(name) != status:
             obj.statuses[name] = status
             changes["softened"].append(name)
-    if criteria.era == "unknown" and not (criteria.year_from or criteria.year_to):
-        obj.statuses.setdefault("period", S.UNKNOWN)
 
-    # A discovery search by a physical trait ("polymer notes", "unusual shapes"): with no other theme to look for,
-    # the material or the trait IS what the items must show (a required theme, never silently dropped).
-    discovery = proposed_mode == SearchMode.THEMATIC_SEARCH or (proposed_mode is None
-                                                               and obj.mode == SearchMode.THEMATIC_SEARCH)
-    # A category ("tokens", "commemorative") is a theme only when it narrows a currency's overview.
-    category = [update.category] if update.category and "material_narrows_overview" in changes["codes"] else []
-    # A discovery search defined by what is written on the items ("banknotes of 1992 with USSR printed on them"):
-    # the inscription is the requirement, so it stays a theme (never a currency overview that ignores it).
-    written = [i for s in update.sides for i in s.inscriptions] if discovery else []
-    if discovery and not short and not obj.required_themes():
-        for trait in [*([criteria.material] if criteria.material else []), *category, *update.other, *written]:
-            if trait.strip() and not any(_same_theme(trait, t.term) for t in obj.themes):
-                obj.themes.append(ThemeTerm(term=" ".join(trait.lower().split())))
-                changes["themes_added"].append(trait)
-                changes["codes"].append("trait_is_the_theme")
 
-    # The search mode.
-    mode = _next_mode(obj, criteria, short, proposed_mode, changes, intent, update, given)
-    if mode != obj.mode:
-        changes["mode"] = {"from": str(obj.mode), "to": str(mode)}
-        obj.mode = mode
-        obj.mode_source = "customer"
-        if mode == SearchMode.CURRENCY_OVERVIEW and criteria.denomination and "denomination" not in stated:
-            # "These notes in general": a face value from an earlier message is kept, as a preference; only a value
-            # named for the overview itself narrows it.
-            obj.statuses["denomination"] = S.PREFERRED
-            changes["codes"].append("earlier_value_kept_as_preference")
-    obj.asked = []  # the message answered (or moved past) the last question
-    return TurnResult(obj, criteria, {k: v for k, v in changes.items() if v})
+def traits_as_themes(obj: SearchObjective, criteria: SearchCriteria, update: CriteriaUpdate,
+                     proposed: SearchMode | None, changes: dict) -> None:
+    """A thematic search without a theme ("polymer notes", "unusual shapes", "with USSR printed on them"): the trait IS
+    what the items must show, so it becomes a required theme and is never silently dropped."""
+    if (proposed or obj.mode) != SearchMode.THEMATIC_SEARCH or obj.required_themes():
+        return
+    traits = [criteria.material] if criteria.material else []
+    if update.category and "material_narrows_overview" in changes["codes"]:
+        traits.append(update.category)  # "tokens", "commemorative": a theme only when it narrows an overview
+    traits += [*update.other, *(i for s in update.sides for i in s.inscriptions)]
+    for trait in traits:
+        if trait.strip() and not any(_same_theme(trait, t.term) for t in obj.themes):
+            obj.themes.append(ThemeTerm(term=" ".join(trait.lower().split())))
+            changes["themes_added"].append(trait)
+            changes["codes"].append("trait_is_the_theme")
+
+
+def switch_mode(obj: SearchObjective, criteria: SearchCriteria, mode: SearchMode, stated: set[str],
+                changes: dict) -> None:
+    changes["mode"] = {"from": str(obj.mode), "to": str(mode)}
+    obj.mode = mode
+    obj.mode_source = "customer"
+    if mode == SearchMode.CURRENCY_OVERVIEW and criteria.denomination and "denomination" not in stated:
+        # "These notes in general": a face value from an earlier message is kept, as a preference; only a value
+        # named for the overview itself narrows it.
+        obj.statuses["denomination"] = S.PREFERRED
+        changes["codes"].append("earlier_value_kept_as_preference")
 
 
 def _soften_themes(obj: SearchObjective, terms: list[str]) -> bool:

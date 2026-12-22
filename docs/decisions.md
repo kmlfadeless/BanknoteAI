@@ -273,3 +273,9 @@ function that needs the services takes them as its first argument, `deps`, and `
 *Why:* as functions nested in one another they could only be tested through a whole conversation, and any of them could
 use any other. Plain functions rather than node classes or a registry: a node has no state of its own, and one list in
 `build_graph` shows the whole graph. Node names did not change, because saved chats refer to them.
+
+**D41. A message goes through plain rule functions in a fixed order.**
+`dialogue.apply_turn` and `messages.apply_message` call one function per rule. A rule gets the values it reads as
+arguments, changes only the turn's own copy of the objective, returns new criteria, and notes what it did in `changes`.
+*Why:* each rule can be read and tested alone, while the order stays visible in one place. No rule classes, registry or
+shared context object: the rules depend on each other's results, and arguments show how.

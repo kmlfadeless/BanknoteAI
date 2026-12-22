@@ -16,6 +16,10 @@ from app.domain.objective import SearchMode
 from app.services import dialogue
 from app.services.dialogue import objective_of
 
+# A turn's changes (dialogue.TurnResult) after which hypotheses made from the earlier facts are stale.
+FACTS_CHANGED = ("added", "removed", "relaxed", "unknown", "withdrawn", "softened", "themes_added", "themes_removed",
+                 "themes_excluded")
+
 
 def reply_not_english(state: SearchState) -> dict:
     return say(replies.NOT_ENGLISH)
@@ -79,62 +83,85 @@ def _zero_euro_scope(criteria: SearchCriteria) -> bool:
     return countries.ZERO_EURO in criteria.countries or (face_value(criteria.denomination) == 0 and "euro" in money)
 
 
-def apply_message(deps: Dependencies, state: SearchState, scan_text: bool = True) -> tuple[dict, dialogue.TurnResult]:
-    """Applies the analyzer's typed reading of the message (what is the issuer, where it was bought, what is ruled
-    out, the period), validated by local code: countries come from our country finder, years are checked. Then
-    updates the search objective (app/services/dialogue.py) and chooses the next step. scan_text: a place the
-    reading left out may be taken from the customer's words (not for a question or a selection: a country they
-    ask about is not a fact they state)."""
-    analysis = analysis_of(state)
-    update = analysis.criteria_update or CriteriaUpdate()
-    before = criteria_of(state)
-    criteria = before.merged(update, correction=analysis.intent == "correct")
-    text = last_customer_text(state)
-    if update.year_from or update.year_to or update.era:  # a new period replaces the earlier one
-        year_from, year_to = valid_years(update.year_from, update.year_to)
-        if year_from or year_to or update.era:
-            criteria = criteria.with_period(year_from, year_to, update.era,
-                                            bool(year_from and year_to and year_to - year_from > 1))
-        else:  # impossible years: never searched, the earlier period stays
-            criteria = criteria.model_copy(update={"year_from": before.year_from, "year_to": before.year_to})
-    excluded = _find_places(deps, update.not_place, criteria)["countries"] if update.not_place else []
-    if update.place:  # the issuer as the analyzer read it, resolved (and a misspelling corrected) locally
-        places = _find_places(deps, update.place, criteria)
-        if not (places["countries"] or places["regions"]):
-            places = _fuzzy_place(update.place, criteria) or places
-    elif scan_text and not (update.bought_in or update.not_place):  # safeguard: a country the reading left out
-        places = _find_places(deps, text, criteria)
-        if not (places["countries"] or places["regions"]):
-            places = _fuzzy_place(text, criteria) or places  # "Ukrane"
-    else:
-        places = {"countries": [], "related_countries": [], "regions": []}
-    places = {**places, "countries": [c for c in places["countries"] if c not in excluded],
-              "related_countries": [c for c in places["related_countries"] if c not in excluded]}
-    kept_out = [c for c in dict.fromkeys([*criteria.excluded_countries, *excluded]) if c not in places["countries"]]
-    criteria = criteria.model_copy(update={"excluded_countries": kept_out})
+def with_period(before: SearchCriteria, criteria: SearchCriteria, update: CriteriaUpdate) -> SearchCriteria:
+    """A new period replaces the earlier one. Impossible years are never searched: the earlier period stays."""
+    if not (update.year_from or update.year_to or update.era):
+        return criteria
+    year_from, year_to = valid_years(update.year_from, update.year_to)
+    if year_from or year_to or update.era:
+        return criteria.with_period(year_from, year_to, update.era,
+                                    bool(year_from and year_to and year_to - year_from > 1))
+    return criteria.model_copy(update={"year_from": before.year_from, "year_to": before.year_to})
+
+
+def named_places(deps: Dependencies, criteria: SearchCriteria, update: CriteriaUpdate, said: str | None) -> dict:
+    """Where the item is from, by our country finder: the issuer as the analyzer read it, or as a safeguard a country
+    in the customer's own words (said) that the reading left out. A misspelling is corrected when nothing is found."""
+    words = update.place
+    if not words and said is not None and not (update.bought_in or update.not_place):
+        words = said
+    if words is None or words == "":
+        return {"countries": [], "related_countries": [], "regions": []}
+    places = _find_places(deps, words, criteria)
+    if not (places["countries"] or places["regions"]):
+        places = _fuzzy_place(words, criteria) or places  # "Ukrane"
+    return places
+
+
+def with_places(before: SearchCriteria, criteria: SearchCriteria, places: dict, place: str | None) -> SearchCriteria:
+    """The place of issue after this message. place: the issuer in the customer's words, if the message names one."""
     if places["countries"] or places["regions"]:
         codes, related, regions = places["countries"], places["related_countries"], places["regions"]
-        words = update.place or (criteria.place_words if codes == criteria.countries else None)
+        words = place or (criteria.place_words if codes == criteria.countries else None)
         if not codes and criteria.countries and all(countries.in_regions(c, regions) for c in criteria.countries):
             # "used in Europe" after "German": a geographic restriction next to the issuer, not a new place.
             codes, related = criteria.countries, criteria.related_countries
-            words = "; ".join(w for w in dict.fromkeys((criteria.place_words, update.place)) if w) or None
+            words = "; ".join(w for w in dict.fromkeys((criteria.place_words, place)) if w) or None
         if codes and countries.ZERO_EURO not in codes and _zero_euro_scope(before):
             # "Only Germany" about zero euro notes: the souvenir notes stay the issuer (the catalog lists them
             # all under it); the country narrows them (browse_currency keeps the notes that name it).
             codes, related = [countries.ZERO_EURO, *codes], []
-        criteria = criteria.with_place(codes, related, regions, None, words)
-    elif update and update.place:  # not a place we know (a fantasy name, a typo): kept as the customer said it
-        criteria = criteria.with_place([], [], [], update.place)
-    elif criteria.countries:  # no new place: the related countries may change with new years
+        return criteria.with_place(codes, related, regions, None, words)
+    if place:  # not a place we know (a fantasy name, a typo): kept as the customer said it
+        return criteria.with_place([], [], [], place)
+    if criteria.countries:  # no new place: the related countries may change with new years
         related = countries.related_for(criteria.countries, criteria.year_from, criteria.year_to)
-        criteria = criteria.model_copy(update={"related_countries": related})
-    if _zero_euro_scope(criteria) and (countries.ZERO_EURO not in criteria.countries or "eu" in criteria.countries):
-        # A face value of 0 euro: the souvenir notes are the issuer, never the Eurozone ("euro banknote" names
-        # it); a country the customer named narrows them (browse_currency keeps the notes that name it).
-        kept = [c for c in criteria.countries if c not in (countries.ZERO_EURO, "eu")]
-        criteria = criteria.model_copy(update={"countries": [countries.ZERO_EURO, *kept], "related_countries": [
-            c for c in criteria.related_countries if c != "eu"]})
+        return criteria.model_copy(update={"related_countries": related})
+    return criteria
+
+
+def with_zero_euro_issuer(criteria: SearchCriteria) -> SearchCriteria:
+    """A face value of 0 euro: the souvenir notes are the issuer, never the Eurozone ("euro banknote" names it); a
+    country the customer named narrows them (browse_currency keeps the notes that name it)."""
+    if not _zero_euro_scope(criteria) or (countries.ZERO_EURO in criteria.countries and "eu" not in criteria.countries):
+        return criteria
+    kept = [c for c in criteria.countries if c not in (countries.ZERO_EURO, "eu")]
+    return criteria.model_copy(update={"countries": [countries.ZERO_EURO, *kept], "related_countries": [
+        c for c in criteria.related_countries if c != "eu"]})
+
+
+def merged_facts(deps: Dependencies, before: SearchCriteria, update: CriteriaUpdate, correction: bool,
+                 said: str | None) -> SearchCriteria:
+    """The criteria with this message's facts, validated by local code: countries come from our country finder, years
+    are checked. The period comes before the places: which related countries fit depends on the years."""
+    criteria = with_period(before, before.merged(update, correction=correction), update)
+    excluded = _find_places(deps, update.not_place, criteria)["countries"] if update.not_place else []
+    places = named_places(deps, criteria, update, said)
+    places = {**places, "countries": [c for c in places["countries"] if c not in excluded],
+              "related_countries": [c for c in places["related_countries"] if c not in excluded]}
+    kept_out = [c for c in dict.fromkeys([*criteria.excluded_countries, *excluded]) if c not in places["countries"]]
+    criteria = criteria.model_copy(update={"excluded_countries": kept_out})
+    return with_zero_euro_issuer(with_places(before, criteria, places, update.place))
+
+
+def apply_message(deps: Dependencies, state: SearchState, scan_text: bool = True) -> tuple[dict, dialogue.TurnResult]:
+    """Applies the analyzer's typed reading of the message: its facts (`merged_facts`), then the search objective
+    (app/services/dialogue.py), then the next step. scan_text: a place the reading left out may be taken from the
+    customer's words (not for a question or a selection: a country they ask about is not a fact they state)."""
+    analysis = analysis_of(state)
+    update = analysis.criteria_update or CriteriaUpdate()
+    before, text = criteria_of(state), last_customer_text(state)
+    criteria = merged_facts(deps, before, update, analysis.intent == "correct", text if scan_text else None)
     proposed = SearchMode(analysis.search_mode) if analysis.search_mode else (
         SearchMode.CURRENCY_OVERVIEW if analysis.intent == "overview" else None)
     turn = dialogue.apply_turn(objective_of(state), before, criteria, update, text, proposed, _place_codes,
@@ -146,8 +173,7 @@ def apply_message(deps: Dependencies, state: SearchState, scan_text: bool = True
               "dialogue": {"intent": analysis.intent, "proposed_mode": str(proposed) if proposed else None,
                            "turn": turn.changes, "decision": decision.to_dict(),
                            "statuses": dialogue.statuses(objective, criteria)}}
-    if any(turn.changes.get(k) for k in ("added", "removed", "relaxed", "unknown", "withdrawn", "softened",
-                                         "themes_added", "themes_removed", "themes_excluded")):
+    if any(turn.changes.get(k) for k in FACTS_CHANGED):
         result["identifications"] = []  # hypotheses from the facts before a change never outlive them
     return result, turn
 

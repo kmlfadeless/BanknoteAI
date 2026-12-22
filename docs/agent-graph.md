@@ -200,7 +200,17 @@ a typed `InputAnalysis`: new or corrected values, `place` (the issuer only), `bo
 `excluded_features`, `answers_last_question`, `category` (a special kind of item, never a place), the period as years
 or an era, and the proposed mode. It reports only what the message changes: anything it leaves out stays. A message
 that selects, asks, compares or asks for more AND states details keeps them (`note_details`), without reading a
-place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) validates and applies it:
+place from a question. Local code validates and applies it (`messages.apply_message`), each rule a function of its own:
+
+1. the facts (`messages.merged_facts`): the merged values, the period (`with_period`), the place (`named_places`,
+   `with_places`), the zero euro issuer (`with_zero_euro_issuer`);
+2. the objective (`dialogue.apply_turn`): a trait the reading left out and what it means for the mode
+   (`add_local_traits`, `examples_wanted`), new and restated values (`note_values`), themes (`remove_themes`,
+   `add_themes`, `exclude_themes`), fields that do not matter or are unknown (`answered_fields`, `relax_fields`,
+   `withdraw_fields`), hedges (`soften_hedged`), and the mode (`traits_as_themes`, `switch_mode`);
+3. the next step (`dialogue.decide`).
+
+The order is part of the rules: a value wins over "any" in the same message, and the mode is chosen last. In detail:
 - countries come from the local country finder on the analyzer's `place` (a misspelling corrected locally); when the
   reading names no place, no purchase place and no exclusion, the finder also reads the customer's own words;
 - the customer's place wording is kept next to the codes (`place_words`: historical context for our model); a region

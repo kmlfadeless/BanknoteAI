@@ -72,12 +72,11 @@ staged changes, and a finding stops the commit:
 
 ### Priority 2: overly complex functions
 
-Average complexity is good (5.2, rank B). 40 functions have rank D or worse; 5 of them were always there, but Radon
-did not see them while they were nested in `build_graph`. The first four hold central decisions, so a mistake there is likely and expensive:
+Average complexity is good (5.1, rank B). 39 functions have rank D or worse. The first three hold central decisions, so
+a mistake there is likely and expensive:
 
 | Function | Radon | Lines | Suggested step |
 |---|---|---|---|
-| `dialogue.apply_turn` | 149 | 181 | One function per field or intent; it is a sequence of independent rules. |
 | `search_flow.run_search` | 95 | 169 | Separate choosing the plan, running it and building the state update. |
 | `ranking.score` | 84 | 128 | One scorer per kind of evidence (country, value, years, design), summed up. |
 | `offers._check` | 72 | 95 | A list of small page checks, each returning its matches and conflicts. |
@@ -86,9 +85,19 @@ did not see them while they were nested in `build_graph`. The first four hold ce
 | `goal_agent.search_shops` | 52 | 101 | Separate the preconditions, the request and the observation. |
 
 `build_graph` (done) had the highest C901 value (205, over 1,092 lines) because all graph nodes were functions nested in
-it. It now only wires them (value 5, 84 lines). Of the functions that came out of it, `messages.apply_message` is the
-densest (Radon 57, C901 14), then `currency.browse_currency` (38), `currency.name_currency` (24), `routing.route_start`
-(23, a flat list of buttons) and `search.name_items` (22).
+it. It now only wires them (value 5, 84 lines). Of the functions that came out of it, the densest are
+`currency.browse_currency` (Radon 38), `currency.name_currency` (24), `routing.route_start` (23, a flat list of buttons)
+and `search.name_items` (22).
+
+The processing of a message (done) is one function per rule, called in order:
+
+| Function | Radon | C901 | Lines |
+|---|---|---|---|
+| `dialogue.apply_turn` | 149 -> 22 | 43 -> 7 | 181 -> 46 |
+| `messages.apply_message` | 57 -> 9 | 14 -> 2 | 71 -> 22 |
+
+The densest extracted rules are `examples_wanted` (18), `answered_fields` and `with_places` (17 each): conditions that
+belong together. `dialogue._next_mode` (34, C901 11) was already a function of its own and is unchanged.
 
 ### Priority 3: large modules
 
@@ -131,4 +140,5 @@ parameter of `lookup._linked`, and a duplicated import. Left for a decision:
   around New Year.
 - **34 functions with more than five parameters**, mostly in the search and ranking steps.
 
-The suggested order is: `apply_turn`, `score`, then `messages.apply_message`. Each is a change of its own, with the offline tests as the safety net.
+The suggested order is: `ranking.score`, then `search_flow.run_search`. Each is a change of its own, with the offline
+tests as the safety net.
