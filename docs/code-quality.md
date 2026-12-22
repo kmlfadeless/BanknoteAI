@@ -44,7 +44,7 @@ staged changes, and a finding stops the commit:
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 
 **Rules worth knowing**
-- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). The ten functions already
+- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). The functions already
   above it carry `# noqa: C901`. Do not add new ones; Ruff reports a `noqa` that is no longer needed.
 - **Duplicates:** six or more similar lines in two modules of the app fail the check. Tests are not checked.
 - **Line length** is not enforced and there is no automatic formatting.
@@ -72,8 +72,8 @@ staged changes, and a finding stops the commit:
 
 ### Priority 2: overly complex functions
 
-Average complexity is good (5.1, rank B, over about 1,250 blocks). 35 functions have rank D or worse. The first four
-hold central decisions, so a mistake there is likely and expensive:
+Average complexity is good (5.2, rank B). 40 functions have rank D or worse; 5 of them were always there, but Radon
+did not see them while they were nested in `build_graph`. The first four hold central decisions, so a mistake there is likely and expensive:
 
 | Function | Radon | Lines | Suggested step |
 |---|---|---|---|
@@ -85,17 +85,21 @@ hold central decisions, so a mistake there is likely and expensive:
 | `search_flow.rank_and_present` | 56 | 87 | Move the presentation part to `presentation.py`. |
 | `goal_agent.search_shops` | 52 | 101 | Separate the preconditions, the request and the observation. |
 
-`build_graph` (1,070 lines) has the highest C901 value (199) because all graph nodes are functions nested in it. The
-single nodes are mostly simple, so this is a size problem (below).
+`build_graph` (done) had the highest C901 value (205, over 1,092 lines) because all graph nodes were functions nested in
+it. It now only wires them (value 5, 84 lines). Of the functions that came out of it, `messages.apply_message` is the
+densest (Radon 57, C901 14), then `currency.browse_currency` (38), `currency.name_currency` (24), `routing.route_start`
+(23, a flat list of buttons) and `search.name_items` (22).
 
 ### Priority 3: large modules
 
 | Module | Lines | Possible split |
 |---|---|---|
-| `app/agent/graph.py` | 1,254 | Nodes grouped by phase in modules of their own, with `build_graph` only wiring them. |
 | `app/services/offers.py` | 1,021 | Providers, page checks, and facts with query building. |
 | `app/services/search_flow.py` | 994 | Search, presentation, and checking one suggestion. |
 | `app/agent/service.py` | 944 | Photos, results and Found, and the run of one turn. |
+
+`app/agent/graph.py` (done, 1,280 lines) is now 115 lines, with the nodes in `app/agent/nodes/` (seven modules, 51 to
+201 lines) and the conditional edges in `app/agent/routing.py` (235).
 
 ### Priority 4: duplicated code
 
@@ -127,5 +131,4 @@ parameter of `lookup._linked`, and a duplicated import. Left for a decision:
   around New Year.
 - **34 functions with more than five parameters**, mostly in the search and ranking steps.
 
-The suggested order is: `apply_turn` and `score`, then splitting `graph.py`. Each is a
-change of its own, with the offline tests as the safety net.
+The suggested order is: `apply_turn`, `score`, then `messages.apply_message`. Each is a change of its own, with the offline tests as the safety net.

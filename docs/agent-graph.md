@@ -18,6 +18,26 @@ structured model call. Every other node is program logic. The graph has 47 nodes
 of which ends the run (`END`). The diagrams follow `build_graph` in `app/agent/graph.py`; LangGraph draws the same
 nodes and edges with `graph.get_graph().draw_mermaid()`, without the conditions.
 
+| Module in `app/agent/` | Content |
+|---|---|
+| `graph.py` | `build_graph`: the nodes, the edges, and the services given to the functions that need them |
+| `routing.py` | the `route_*` functions: a state in, the next node's name out |
+| `nodes/start.py` | the greeting and the buttons before a description |
+| `nodes/messages.py` | reading a message or photos and applying it to the criteria and the objective |
+| `nodes/clarify.py` | questions, and saying that a search could not start |
+| `nodes/search.py` | hypotheses, the lookup, its review, names, ranking, pictures |
+| `nodes/results.py` | the list, what the customer does with it, and the replies when there is none |
+| `nodes/currency.py` | the overview of a currency |
+| `nodes/answers.py` | the goals agent and the question agent |
+| `dependencies.py` | `Dependencies` (the services), the customer's tools of a run, whether goals can be pursued |
+| `state_view.py` | reading the state: criteria, analysis, the list on screen, the policy's decision |
+
+A node or route is a plain function of the state. One that needs a service takes `deps` as its first argument, which
+`build_graph` fills in; one that needs the user or the chat takes LangGraph's `runtime`. Nodes do not import each
+other, the routing or the graph. A new node needs its function in one of these modules, its name in `build_graph`, and
+an edge. Node names are saved with the chats, so a renamed node breaks runs in progress and the usage history
+(`tests/test_graph_wiring.py` pins them).
+
 ### 1. Where a run starts (`route_start`)
 
 ```mermaid

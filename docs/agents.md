@@ -17,7 +17,7 @@ single prompt cannot do that (it cannot query the catalog, it would invent catal
 to a request budget). A fully autonomous agent would be too expensive and could leak catalog data. BanknoteAI therefore
 uses a **LangGraph state machine with a few bounded tool-calling agents at the points where judgement is needed**:
 
-- the graph (`app/agent/graph.py`) owns the conversation state, the buttons, permissions, privacy and limits, and
+- the graph (`app/agent/graph.py`, its nodes in `app/agent/nodes/`) owns the conversation state, the buttons, permissions, privacy and limits, and
   routes with plain Python functions;
 - five places hand a decision to a model that chooses its own tools (search, review, ranking, goals, questions);
 - everything that can be computed (country names, years, face-value units, the comparison of records with
@@ -32,7 +32,7 @@ uses a **LangGraph state machine with a few bounded tool-calling agents at the p
   PostgreSQL checkpointer, thread id = chat id. It holds our own data only (criteria, objective, hypotheses,
   `ResultRef`s, agent reports); catalog records live in the per-process short-term memory (below).
 - **Nodes and conditional edges**: 47 nodes (26 steps, 21 reply nodes that end the run); every conditional edge is a `route_*` function over the state
-  (no LLM). The agents' choices reach the routing only through state fields the server sets after checking them
+  (`app/agent/routing.py`, no LLM). The agents' choices reach the routing only through state fields the server sets after checking them
   (`search_decision`, `agent_question`, `review_next`, `held_hits`, ...).
 - **Run context**: user id, chat id and the enabled tools come as LangGraph `context` (`ChatContext`), not as state.
 - **Agents inside nodes**: the search, review, ranking and goals agents are explicit tool-calling loops

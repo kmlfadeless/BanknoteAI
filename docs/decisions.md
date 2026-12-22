@@ -266,3 +266,10 @@ The search, review, ranking and goals agents run on `ToolLoop` (`app/agent/tool_
 model, one runs a call. Each agent keeps its own `while` loop around them, instead of passing callbacks.
 *Why:* budget, refusals and error texts must be the same everywhere, and a fix in one of four copies is easily
 forgotten in the others. The question agent answers in text and needs history and middleware, which `create_agent` has.
+
+**D40. The graph's nodes and routes are plain functions; `build_graph` only wires them.**
+Nodes are grouped by responsibility in `app/agent/nodes/`, the conditional edges are in `app/agent/routing.py`. A
+function that needs the services takes them as its first argument, `deps`, and `build_graph` fills it in.
+*Why:* as functions nested in one another they could only be tested through a whole conversation, and any of them could
+use any other. Plain functions rather than node classes or a registry: a node has no state of its own, and one list in
+`build_graph` shows the whole graph. Node names did not change, because saved chats refer to them.

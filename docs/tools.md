@@ -32,7 +32,8 @@ Where things are:
 ```
 app/agent/   search_agent.py, review_agent.py, ranking_agent.py, goal_agent.py, qa_agent.py (+ middleware.py): the agents
              tool_loop.py: the loop the first four share
-             llm.py (models), prompts.py (loads the prompts), replies.py (what customers read), graph.py, ...
+             llm.py (models), prompts.py (loads the prompts), replies.py (what customers read), ...
+             graph.py (wires the graph), nodes/ (what each step does), routing.py (which step is next)
 app/prompts/ v<version>.yaml: what models are told
 app/tools/   builtin.py: the model-callable @tools, their registration and the tool groups
              graph.py: the graph's own @tools (find_country, find_pictures)
