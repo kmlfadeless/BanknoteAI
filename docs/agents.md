@@ -36,7 +36,8 @@ uses a **LangGraph state machine with a few bounded tool-calling agents at the p
   (`search_decision`, `agent_question`, `review_next`, `held_hits`, ...).
 - **Run context**: user id, chat id and the enabled tools come as LangGraph `context` (`ChatContext`), not as state.
 - **Agents inside nodes**: the search, review, ranking and goals agents are explicit tool-calling loops
-  (`model.bind_tools` + `ToolMessage` observations) inside a node; the question agent is LangChain's `create_agent`
+  (`model.bind_tools` + `ToolMessage` observations) inside a node, all four on one shared `ToolLoop`
+  (`app/agent/tool_loop.py`); the question agent is LangChain's `create_agent`
   with middleware. Each loop has its own round limit and charges the run's `TurnBudget`.
 
 ## Where models are used
@@ -75,7 +76,7 @@ replies, labels) is in `app/agent/replies.py`.
 For every agent the server first decides **which tools may be offered** (`ToolRegistry.offered`: deployment, phase,
 dependencies, the agent's group, plus run-specific filters such as "no photo, no `compare_with_photo`"). The model is
 bound to exactly those tools and receives a JSON **brief** with our own data (the objective, the customer's facts,
-our hypotheses, the numbered search options or the list's labels). Then the loop is:
+our hypotheses, the numbered search options or the list's labels). Then the shared loop (`app/agent/tool_loop.py`) is:
 
 1. the model answers with tool calls (it selects tools and arguments; the brief and the tools' docstrings and
    `Field` descriptions are all it knows about them);
@@ -83,14 +84,23 @@ our hypotheses, the numbered search options or the list's labels). Then the loop
    (enabled, phase), charges `tool_calls` to the turn budget, validates the arguments against the Pydantic schema
    and runs the tool, whose own checks may refuse it too (for example "one catalog lookup per message", "this
    question was asked before", "not a list number");
-3. the result, or a refusal `{"refused": reason}`, or an error `{"error": type}`, goes back as a `ToolMessage`;
+3. the result, or a refusal `{"refused": reason}`, or a failure (`tool_failed`, our words, never the exception), goes back as a `ToolMessage`;
 4. the model reads the observation and decides again: another tool, a different strategy, ask, or stop.
 
 The loop ends at the first **settled decision** (a catalog lookup, `ask_customer` or `finish_without_catalog` in the
 search step; a review decision; `finish_ranking`; `finish_goals`), at an answer without a tool call, or at the round
 limit. Later calls of the same reply are refused before they run (in the ranking and goals steps with the reason code
 `already_finished`): no tool budget, provider request or allowance is used. A refused `finish_goals` ends nothing. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
-`budget_exhausted`, `round_limit`). One call traced end to end: [tools.md](tools.md#one-tool-call-end-to-end-search_catalog-in-the-search-step).
+`budget_exhausted`, `round_limit`).
+
+| `ToolLoop` does | The agent's own `run` does |
+|---|---|
+| charges `model_calls` once per round, before the provider is asked | which tools it offers, its brief and its round limit |
+| runs a call: offered? then the registry's checks; refusals, failures, `ToolMessage`s | says when nothing may run any more (`refused=`) and when the job is decided |
+| ends at a failure, an answer without a tool call, or the round limit | its own steps for the developer log, and its outcome |
+| logs types and known tool names only | ranking: the whole loop with tracing off; goals: tracebacks of failed tools in the redacted log |
+
+The question agent stays on LangChain's `create_agent`. One call traced end to end: [tools.md](tools.md#one-tool-call-end-to-end-search_catalog-in-the-search-step).
 
 ## What the models decide, and what code decides
 

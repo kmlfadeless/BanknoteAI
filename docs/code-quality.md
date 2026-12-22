@@ -44,7 +44,7 @@ staged changes, and a finding stops the commit:
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 
 **Rules worth knowing**
-- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). The twelve functions already
+- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). The ten functions already
   above it carry `# noqa: C901`. Do not add new ones; Ruff reports a `noqa` that is no longer needed.
 - **Duplicates:** six or more similar lines in two modules of the app fail the check. Tests are not checked.
 - **Line length** is not enforced and there is no automatic formatting.
@@ -72,7 +72,7 @@ staged changes, and a finding stops the commit:
 
 ### Priority 2: overly complex functions
 
-Average complexity is good (5.2, rank B, over about 1,200 blocks). 38 functions have rank D or worse. The first four
+Average complexity is good (5.1, rank B, over about 1,250 blocks). 35 functions have rank D or worse. The first four
 hold central decisions, so a mistake there is likely and expensive:
 
 | Function | Radon | Lines | Suggested step |
@@ -100,10 +100,9 @@ single nodes are mostly simple, so this is a size problem (below).
 ### Priority 4: duplicated code
 
 Little is copied word for word: nothing of six lines or more, and four places of four to six lines.
-- **The agent loop** (`run` in `search_agent`, `review_agent`, `ranking_agent`, `goal_agent`) exists four times with small
-  differences: charge the budget, call the model, run the tools, turn refusals and errors into observations. Only
-  short pieces are identical, but the structure is the same. One shared loop with hooks is the most useful
-  refactoring here, because a fix in one loop is easily forgotten in the others.
+- **The agent loop** (done) existed four times with small differences. The search, review, ranking and goals agents now
+  share `app/agent/tool_loop.py`; what is specific to an agent stays in its `run`. Radon complexity of `run`: search
+  21 -> 12, review 19 -> 9, ranking 29 -> 20, goals 39 -> 15.
 - **The cached search** in `CommonsPictures` and the museum source shares a day-long cache with a lock.
 
 ### Priority 5: dead code
@@ -128,5 +127,5 @@ parameter of `lookup._linked`, and a duplicated import. Left for a decision:
   around New Year.
 - **34 functions with more than five parameters**, mostly in the search and ranking steps.
 
-The suggested order is: the shared agent loop, then `apply_turn` and `score`, then splitting `graph.py`. Each is a
+The suggested order is: `apply_turn` and `score`, then splitting `graph.py`. Each is a
 change of its own, with the offline tests as the safety net.

@@ -41,19 +41,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
 from app.agent import prompts, replies
+from app.agent.tool_loop import ToolLoop, ToolResult
 from app.services import budget, offers
 from app.services.quota import QuotaRefused
 from app.tools.builtin import GOAL_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 5
 MAX_SHOP_REQUESTS = 3  # provider requests per run (each may add one semantic check of its results)
 MAX_HISTORY_CALLS = 2
+PROVIDERS = {"search_tavily_offers": "tavily", "search_openrouter_offers": "openrouter"}  # by tool
 LANGUAGE_NAMES = {"de": "German", "cs": "Czech", "da": "Danish", "es": "Spanish", "fi": "Finnish", "fr": "French",
                   "hu": "Hungarian", "it": "Italian", "nl": "Dutch", "no": "Norwegian", "pl": "Polish",
                   "pt": "Portuguese", "ro": "Romanian", "sv": "Swedish", "sk": "Slovak", "uk": "Ukrainian",
@@ -546,84 +546,62 @@ def _stop(job: GoalJob) -> dict:
             "last_search_outcome": last.get("outcome"), "last_search_quality": last.get("quality")}
 
 
-def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:  # noqa: C901
-    """model -> tool calls -> observations (ToolMessages) -> model ... until finish_goals or an answer without a
-    tool call (its words are not shown: the customer reads our fixed English replies). A successful finish_goals
-    ends the run at once: later calls of the same reply are refused before they run (`already_finished`)."""
+def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:
+    """The shared loop (tool_loop.py) until finish_goals or an answer without a tool call (its words are not shown:
+    the customer reads our fixed English replies). A successful finish_goals ends the run at once: later calls of
+    the same reply are refused before they run (`already_finished`)."""
     context.services["goals"] = job
     configured = job.offer_search.configured() if job.offer_search is not None else {}
-    providers = {"search_tavily_offers": "tavily", "search_openrouter_offers": "openrouter"}
     # A provider that is not configured here is not offered (its tool would only report provider_unavailable), and
     # the shop tools only when buying is a goal or the customer asked (measured: about 900 tokens a call otherwise).
     shopping = bool(job.wants.get("buy")) or job.event.get("goal") == "buy"
     tools = [t for t in registry.offered(context, GOAL_AGENT_TOOLS)
-             if t.name not in providers or (configured.get(providers[t.name]) and shopping)]
+             if t.name not in PROVIDERS or (configured.get(PROVIDERS[t.name]) and shopping)]
     names = [t.name for t in tools]
     result = GoalRun()
-    if not any(n in names for n in ("write_history_intros", "write_history", "search_tavily_offers",
-                                    "search_openrouter_offers")):
+    if not any(n in names for n in ("write_history_intros", "write_history", *PROVIDERS)):
         result.outcome = "no_tools"
         return result
-    bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.GOAL_AGENT), HumanMessage(job.brief())]
-    turn = budget.current()
-    for _ in range(MAX_ROUNDS):
-        if turn is not None:
-            try:
-                turn.charge("model_calls")
-            except budget.BudgetExhausted:
-                result.outcome, result.stop = "budget_exhausted", _stop(job)
-                return result
-        try:
-            reply: AIMessage = bound.invoke(messages)
-        except Exception as error:  # the list stays as it is; nothing is lost
-            log.warning("goals model failed: %s", type(error).__name__)
-            result.outcome, result.stop = "provider_error", _stop(job)
-            return result
-        result.model_calls += 1
-        messages.append(reply)
-        if not reply.tool_calls:
-            result.stop = _stop(job)
-            return result
-        for call in reply.tool_calls:
-            name, code = known_tool(call["name"], registry.names()), ""
-            try:
-                if call["name"] not in names:
-                    raise ToolRefused(call["name"], "not a tool of this step", "not_offered")
-                if job.finish is not None:  # nothing runs after finish_goals: no budget, request or allowance used
-                    raise ToolRefused(call["name"], "the goals step is finished", "already_finished")
-                observation = registry.call(call["name"], call.get("args") or {}, context)
-                status = "ok"
-            except ToolRefused as error:
-                observation, status, code = {"refused": error.reason}, "refused", error.code
-            except Exception as error:
-                log.warning("goals tool %s failed: %s", name, type(error).__name__, exc_info=True)
-                observation, status = failed_tool(), "error"
-            step = {"tool": name, "outcome": status}
-            if isinstance(observation, dict) and isinstance(observation.get("outcome"), str):
-                step["result"] = observation["outcome"].split(";")[0][:40]
-            if isinstance(observation, dict) and observation.get("provider"):
-                step["provider"] = observation["provider"]
-            if status == "ok" and job.diagnostics and call["name"] in providers:
-                step["search"] = job.diagnostics[-1]
-            if status == "ok" and call["name"] == "finish_goals" and job.finish:
-                step["reason"] = job.finish["reason"]
-            elif code == "already_finished":  # blocked before it ran: visible in the developer log
-                step["reason"] = code
-            result.steps.append(step)
-            messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                        tool_call_id=call["id"], name=call["name"],
-                                        status="success" if status == "ok" else "error"))
-        if job.finish is None and (done := job.nothing_left()):
-            job.finish = {"reason": "goal_met", "numbers": done, "by": "program"}  # no round just to say so
-        if job.finish is None and job.limit_reached and job.event.get("goal") == "buy":
-            # Where to buy, and today's shop limit is used up: nothing is left to decide (no round to say so)
-            job.finish = {"reason": "limit_reached", "numbers": [job.event.get("number")], "by": "program"}
+    loop = ToolLoop("goals", model, tools, registry, context, prompts.GOAL_AGENT, job.brief(), MAX_ROUNDS,
+                    tracebacks=True)
+    while calls := loop.next_calls():
+        for call in calls:  # nothing runs after finish_goals: no budget, request or allowance used
+            done = loop.run_tool(call, refused="the goals step is finished" if job.finish is not None else None)
+            result.steps.append(_step(done, job))
+        _finish_by_program(job)
         if job.finish is not None:
-            result.stop = _stop(job)
-            return result
-    result.outcome, result.stop = "round_limit", _stop(job)
+            loop.outcome = "finished"
+            break
+    # An answer without a tool call ends the step too: its words are not shown.
+    result.outcome = "finished" if loop.outcome == "no_decision" else loop.outcome
+    result.model_calls, result.stop = loop.model_calls, _stop(job)
     return result
+
+
+def _step(done: ToolResult, job: GoalJob) -> dict:
+    """One tool call for the developer log: outcome, provider and reason codes, never the arguments."""
+    step = {"tool": done.name, "outcome": done.status}
+    seen = done.observation if isinstance(done.observation, dict) else {}
+    if isinstance(seen.get("outcome"), str):
+        step["result"] = seen["outcome"].split(";")[0][:40]
+    if seen.get("provider"):
+        step["provider"] = seen["provider"]
+    if done.status == "ok" and job.diagnostics and done.name in PROVIDERS:
+        step["search"] = job.diagnostics[-1]
+    if done.status == "ok" and done.name == "finish_goals" and job.finish:
+        step["reason"] = job.finish["reason"]
+    elif done.code == "already_finished":  # blocked before it ran: visible in the developer log
+        step["reason"] = done.code
+    return step
+
+
+def _finish_by_program(job: GoalJob) -> None:
+    """After a round: end the step when nothing is left to decide (no model round just to say so)."""
+    if job.finish is None and (done := job.nothing_left()):
+        job.finish = {"reason": "goal_met", "numbers": done, "by": "program"}
+    if job.finish is None and job.limit_reached and job.event.get("goal") == "buy":
+        # Where to buy, and today's shop limit is used up.
+        job.finish = {"reason": "limit_reached", "numbers": [job.event.get("number")], "by": "program"}
 
 
 # --- From the chat's results to the agent's items (our own data only) ---------------------------------------------

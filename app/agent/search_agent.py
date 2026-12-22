@@ -23,20 +23,16 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import logging
 from dataclasses import dataclass, field
-
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent import countries, lookup, prompts
 from app.agent.catalog import Catalog, CatalogError, catalog_number
 from app.agent.compare import Comparator
 from app.agent.schemas import Identification, ItemKind, SearchCriteria
-from app.services import budget
+from app.agent.tool_loop import ToolLoop
 from app.tools.builtin import SEARCH_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
-log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
 FAILURES = ("no_decision", "provider_error", "budget_exhausted", "round_limit")
 
@@ -210,8 +206,8 @@ KNOWLEDGE_TOOLS = ("search_issuer_knowledge", "resolve_currency", "search_theme_
 
 
 def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max_rounds: int = 4) -> AgentRun:
-    """The loop: model -> tool calls -> observations -> model ..., until a catalog lookup ran, the model decided to
-    ask or to stop, or a limit was reached. Failures are reported as outcomes, never turned into a search here."""
+    """The shared loop (tool_loop.py) until a catalog lookup ran, the model decided to ask or to stop, or a limit was
+    reached. Failures are reported as outcomes, never turned into a search here."""
     context.services["search"] = job
     tools = registry.offered(context, SEARCH_AGENT_TOOLS)
     names = [t.name for t in tools]
@@ -219,55 +215,20 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
     if not any(n in names for n in CATALOG_TOOLS):
         agent_run.outcome = "catalog_off"
         return agent_run
-    bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.SEARCH_AGENT), HumanMessage(_brief(job))]
-    turn = budget.current()
-    for _ in range(max_rounds):
-        if turn is not None:
-            try:
-                turn.charge("model_calls")
-            except budget.BudgetExhausted:
-                agent_run.outcome = "budget_exhausted"
-                return agent_run
-        try:
-            reply: AIMessage = bound.invoke(messages)
-        except Exception as error:  # the provider failed: an outcome, not a decision
-            log.warning("search model failed: %s", type(error).__name__)
-            agent_run.outcome = "provider_error"
-            return agent_run
-        agent_run.model_calls += 1
-        messages.append(reply)
-        if not reply.tool_calls:
-            agent_run.outcome = "no_decision"  # text only: neither a search nor a decision
-            return agent_run
-        for call in reply.tool_calls:
-            try:
-                if call["name"] not in names:  # only the tools of this step
-                    raise ToolRefused(call["name"], "not a tool of the search step")
-                if job.settled:  # nothing after a lookup or a decision runs in this turn (recorded as refused)
-                    raise ToolRefused(call["name"], "this turn already has a catalog lookup or a decision")
-                observation = registry.call(call["name"], call.get("args") or {}, context)
-                status = "ok"
-            except ToolRefused as error:
-                observation, status = {"refused": error.reason}, "refused"
-            except Exception as error:  # a tool failure is an observation, not a crash
-                log.warning("search tool %s failed: %s", known_tool(call["name"], registry.names()),
-                            type(error).__name__)
-                observation, status = failed_tool(), "error"
-            agent_run.steps.append({"tool": known_tool(call["name"], registry.names()), "args": _safe_args(call.get("args")),
-                                    "outcome": status})
-            if call["name"] in KNOWLEDGE_TOOLS and status == "ok":
-                agent_run.retrieval.append(call["name"])
-            messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                        tool_call_id=call["id"], name=call["name"],
-                                        status="success" if status == "ok" else "error"))
-        if job.searched:
-            agent_run.outcome = "searched"
-            return agent_run
-        if job.decision is not None:
-            agent_run.outcome = "clarify" if job.decision["action"] == "clarify" else "finished"
-            return agent_run
-    agent_run.outcome = "round_limit"
+    loop = ToolLoop("search", model, tools, registry, context, prompts.SEARCH_AGENT, _brief(job), max_rounds)
+    while calls := loop.next_calls():
+        for call in calls:
+            # Nothing after a lookup or a decision runs in this turn (recorded as refused).
+            result = loop.run_tool(call, refused="this turn already has a catalog lookup or a decision"
+                                   if job.settled else None)
+            agent_run.steps.append({"tool": result.name, "args": _safe_args(result.args), "outcome": result.status})
+            if result.name in KNOWLEDGE_TOOLS and result.status == "ok":
+                agent_run.retrieval.append(result.name)
+        if job.settled:
+            loop.outcome = "searched" if job.searched else \
+                "clarify" if job.decision["action"] == "clarify" else "finished"
+            break
+    agent_run.outcome, agent_run.model_calls = loop.outcome, loop.model_calls
     return agent_run
 
 

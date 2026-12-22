@@ -30,24 +30,21 @@ budget; a failure keeps the list in its earlier order.
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass, field
 from collections.abc import Callable
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langsmith import traceable
 
 from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
+from app.agent.tool_loop import ToolLoop
 from app.domain.denomination import compare_denominations, face_value, same_unit, unit_of, unit_of_record
 from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.services import budget
 from app.tools.builtin import RANKING_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool, listed_numbers
-
-log = logging.getLogger(__name__)
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, listed_numbers
 
 MAX_ROUNDS = 4
 MAX_QUERIES = 3  # Commons searches per `search_free_pictures` call
@@ -375,8 +372,8 @@ def _traced_outputs(rank_run: RankRun) -> dict:
 
 @traceable(name="ranking_agent", run_type="chain", tags=["metadata_only"], process_inputs=_traced_inputs,
            process_outputs=_traced_outputs)
-def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:  # noqa: C901
-    """model -> tool calls -> observations -> model ..., until `finish_ranking` or a limit. Tracing is off for the
+def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:
+    """The shared loop (tool_loop.py) until `finish_ranking` or a limit. Tracing is off for the
     model and tool calls (the results' names and years are in them); the run itself is traced with metadata only."""
     from langsmith import tracing_context
 
@@ -407,56 +404,21 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
                     rank_run.tools_offered.remove(name)
     if "compare_with_photo" in checks:
         comparison = "done"
-    bound = model.bind_tools(tools)
     reasons = applicable_reasons(job, photo=comparison == "done",
                                  free_pictures="search_free_pictures" in rank_run.tools_offered)
     task = getattr(prompts, TASKS.get(job.objective.mode, "RANK_IDENTIFY"))
-    messages = [SystemMessage(prompts.RANKING_AGENT.format(task=task)),
-                HumanMessage(brief(job, comparison, reasons, checks))]
-    turn = budget.current()
-    with tracing_context(enabled=False):
-        for _ in range(max_rounds):
-            if turn is not None:
-                try:
-                    turn.charge("model_calls")
-                except budget.BudgetExhausted:
-                    rank_run.outcome = "budget_exhausted"
-                    return rank_run
-            try:
-                reply: AIMessage = bound.invoke(messages)
-            except Exception as error:
-                log.warning("ranking model failed: %s", type(error).__name__)
-                rank_run.outcome = "provider_error"
-                return rank_run
-            rank_run.model_calls += 1
-            messages.append(reply)
-            if not reply.tool_calls:
-                rank_run.outcome = "no_decision"
-                return rank_run
-            for call in reply.tool_calls:
-                try:
-                    if call["name"] not in rank_run.tools_offered:  # only the tools of this step
-                        raise ToolRefused(call["name"], "not a tool of the ranking step", "not_offered")
-                    if job.order is not None:
-                        raise ToolRefused(call["name"], "the ranking is finished", "already_finished")
-                    code = None
-                    observation, status = registry.call(call["name"], call.get("args") or {}, context), "ok"
-                except ToolRefused as error:
-                    observation, status, code = {"refused": error.reason}, "refused", error.code
-                except Exception as error:
-                    log.warning("ranking tool %s failed: %s", known_tool(call["name"], registry.names()),
-                                type(error).__name__)
-                    observation, status, code = failed_tool(), "error", None
-                rank_run.steps.append({"tool": known_tool(call["name"], registry.names()),
-                                       "numbers": listed_numbers(call.get("args")),
-                                       "outcome": status, **({"reason": code} if code else {})})
-                messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                            tool_call_id=call["id"], name=call["name"],
-                                            status="success" if status == "ok" else "error"))
+    loop = ToolLoop("ranking", model, tools, registry, context, prompts.RANKING_AGENT.format(task=task),
+                    brief(job, comparison, reasons, checks), max_rounds)
+    with tracing_context(enabled=False):  # every model and tool call of the loop
+        while calls := loop.next_calls():
+            for call in calls:
+                result = loop.run_tool(call, refused="the ranking is finished" if job.order is not None else None)
+                rank_run.steps.append({"tool": result.name, "numbers": listed_numbers(result.args),
+                                       "outcome": result.status, **({"reason": result.code} if result.code else {})})
             if job.order is not None:
-                rank_run.outcome = "ranked"
-                return rank_run
-    rank_run.outcome = "round_limit"
+                loop.outcome = "ranked"
+                break
+    rank_run.outcome, rank_run.model_calls = loop.outcome, loop.model_calls
     return rank_run
 
 

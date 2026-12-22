@@ -31,6 +31,7 @@ Where things are:
 
 ```
 app/agent/   search_agent.py, review_agent.py, ranking_agent.py, goal_agent.py, qa_agent.py (+ middleware.py): the agents
+             tool_loop.py: the loop the first four share
              llm.py (models), prompts.py (loads the prompts), replies.py (what customers read), graph.py, ...
 app/prompts/ v<version>.yaml: what models are told
 app/tools/   builtin.py: the model-callable @tools, their registration and the tool groups
@@ -64,7 +65,7 @@ docstrings: class docstrings are for developers, `Field` descriptions are for th
 3. **Offered**: `search_agent.run` takes `registry.offered(context, SEARCH_AGENT_TOOLS)` (the enabled tools of the
    group: the decorated objects themselves) and calls `model.bind_tools(tools)`.
 4. **Selected**: the model answers with a tool call `{"name": "search_catalog", "args": {"option": 1}}`.
-5. **Invoked**: the loop refuses a name outside what it offered (and any call after the turn's lookup or decision),
+5. **Invoked**: the shared loop (`app/agent/tool_loop.py`) refuses a name outside what it offered (and any call after the turn's lookup or decision),
    then `registry.call(name, args, context)`: the permission is checked again, `tool_calls` is charged to the turn
    budget once, the arguments are validated against `CatalogPlanArgs` (an invalid call is refused), and
    `search_catalog.invoke(args, config=context.config())` runs it. `SearchJob.run_option` then refuses an option

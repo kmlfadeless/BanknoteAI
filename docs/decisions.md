@@ -260,3 +260,9 @@ The model calls return "no answer" instead of raising; each step of the graph ha
 keeps the state. What a failed run used is in the usage and in the daily allowance.
 *Why:* providers fail regularly, and one bad answer lost the message and hid its cost. Not counting failures would
 also let a customer pass the daily limit with messages that fail.
+
+**D39. Four agents share one tool loop; the question agent does not.**
+The search, review, ranking and goals agents run on `ToolLoop` (`app/agent/tool_loop.py`): two methods, one asks the
+model, one runs a call. Each agent keeps its own `while` loop around them, instead of passing callbacks.
+*Why:* budget, refusals and error texts must be the same everywhere, and a fix in one of four copies is easily
+forgotten in the others. The question agent answers in text and needs history and middleware, which `create_agent` has.
