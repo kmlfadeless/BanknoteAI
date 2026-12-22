@@ -248,7 +248,8 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
    when identifying one item or with picture search off). The server keeps every result (the model only orders them; AI
    suggestions stay after catalog results) and keeps a reason only when a tool result supports it. When **one item
    is identified by its photo**, two guards apply to the model's order: a result that breaks more of the customer's
-   facts never stays before one that breaks fewer, and a result of another design never stays before one of the
+   facts never stays before one that breaks fewer (a field the customer is unsure of or only prefers,
+   `SearchObjective.soft_fields`, is never counted as broken), and a result of another design never stays before one of the
    photo's design; beside a same-design result, results of a reliable other-design verdict move to "Show the
    others" and are not saved (`search_flow._by_photo_design`). Without such a photo the model's order stands.
 
@@ -260,7 +261,9 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
   `same_design` from 60 matched points, `different_design` under 15 when every compared catalog picture was at
   least 179 px long before scaling, otherwise `inconclusive`; `not_compared` without a picture or when the
   download fails. "Same design" never means the same issue or year. If OpenCV or numpy is missing, the tool is
-  refused with `photo_comparison_unavailable` (never confused with "no photo"). Measurements and limits:
+  refused with `photo_comparison_unavailable` (never confused with "no photo"). A comparison refused in the program's
+  own first check (also `photo_unreadable`) cannot succeed later in the run: the tool is not offered to the model, the
+  brief says `customer_photo_available: true, photo_comparison: failed`, and the log's `photo_comparison` has the code. Measurements and limits:
   [tools.md](tools.md#photo-comparison-measurements-21-dec-2026).
 - **Wikimedia Commons pictures** are separate: matched to an item by file name only (face value, years, currency or
   country, kind; a Pick number decides alone), then compared with the catalog's picture in memory: alike by a

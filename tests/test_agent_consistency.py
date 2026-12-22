@@ -2,6 +2,7 @@
 ranking model knows the customer's objective and only gets reasons that can apply, the question agent hears only of
 tools it has."""
 
+import base64
 import json
 
 import pytest
@@ -20,7 +21,8 @@ from tests.test_goal_agent import FIFTY, observations, provider_calls, setup
 from tests.test_graph import CATALOG_ONLY, LIST
 from tests.test_middleware import FACTS, RecordingModel
 from tests.test_offers import CITED, TAVILY, Session
-from tests.test_ranking_agent import CRITERIA, design_score, job, ranker
+from tests.test_photo_clarification import issues  # noqa: F401 (a fixture)
+from tests.test_ranking_agent import CRITERIA, design_score, job, note, note_picture, ranker
 from tests.test_tools import TWO, ScriptedToolModel, call
 
 
@@ -243,3 +245,127 @@ def test_the_question_agent_points_to_the_new_message_not_to_a_card():
     prompt, _ = qa_prompt("t", "o")
     assert "on the item card" not in prompt and "in its own chat message after your answer" in prompt
     assert "Answer briefly, in English" not in prompt and prompt.count("Always write to the customer in English") == 1
+
+
+# --- Uncertain and preferred facts never override the model's order or the photo -----------------------------------------
+UA_1918, UA_2004 = note(1, "10 Hryven", "1918"), note(2, "10 Hryven", "2004-2015")
+
+
+def guarded(first, second, statuses, criteria=CRITERIA, points=(162, 6), side=800, order=(1, 2)):
+    """The order of a whole ranking run by photo: two results, the photo's matched points with each, the model's own
+    order, and the customer's field statuses."""
+    items = {1: first, 2: second}
+    ranked = job(photos=lambda: ["k"], photo_identification=True, identifying=True,
+                 picture_score=design_score(lambda links: points[0 if "/1a" in links[0] else 1], side=side),
+                 objective=SearchObjective(statuses={f: ConstraintStatus(s) for f, s in statuses.items()}))
+    ranked.items, ranked.refs, ranked.criteria = items, ranked.refs[:2], criteria
+    registry = build_registry()
+    context = ToolContext(user_id="u", chat_id="c", phase="describe", enabled=registry.enabled({}, {}))
+    model = ScriptedToolModel(lambda messages: call("finish_ranking", ranking=[{"number": n} for n in order]))
+    assert ranking_agent.run(model, registry, context, ranked).outcome == "ranked"
+    return ranked.order
+
+
+@pytest.mark.parametrize("status, order", [("required", [2, 1]), ("uncertain", [1, 2]), ("preferred", [1, 2])])
+def test_only_a_firm_period_outranks_the_photos_design(status, order):
+    assert guarded(UA_1918, UA_2004, {"period": status}) == order
+
+
+SHAHIV = note(1, "10 Shahiv", "2004-2015", "10 Shahiv")
+TWENTY = note(1, "20 Hryven", "2004-2015", "20")
+POLISH = note(1, "10 Hryven", "2004-2015").model_copy(update={"country": "Poland"})
+
+
+@pytest.mark.parametrize("other, field", [(POLISH, "country"), (TWENTY, "denomination"), (SHAHIV, "currency")])
+def test_every_soft_field_is_a_hint_and_every_firm_one_a_fact(other, field):
+    assert guarded(other, UA_2004, {}) == [2, 1]
+    for status in ("uncertain", "preferred"):
+        assert guarded(other, UA_2004, {field: status}) == [1, 2]
+    soft_elsewhere = {f: "uncertain" for f in ("country", "denomination", "currency", "period") if f != field}
+    if field != "currency":  # (a unit is also part of the face value: the next test)
+        assert guarded(other, UA_2004, soft_elsewhere) == [2, 1]
+
+
+def test_a_unit_belongs_to_the_face_value_and_to_the_currency():
+    assert guarded(TWENTY, UA_2004, {"currency": "uncertain"}) == [2, 1]  # the amount is still a fact
+    assert guarded(SHAHIV, UA_2004, {"denomination": "uncertain"}) == [2, 1]  # the currency they named is a fact
+    unnamed = CRITERIA.model_copy(update={"currency": None})  # only the unsure face value names a unit
+    assert guarded(SHAHIV, UA_2004, {"denomination": "uncertain"}, unnamed) == [1, 2]
+    subunit = CRITERIA.model_copy(update={"denomination": "10 kopiyok"})
+    assert guarded(UA_2004, SHAHIV, {"denomination": "uncertain"}, subunit, order=(2, 1), points=(30, 30)) == [1, 2]
+
+
+def test_mixed_firm_and_soft_facts():
+    other = note(1, "20 Hryven", "1918", "20")
+    assert guarded(other, UA_2004, {"period": "uncertain"}) == [2, 1]  # the firm face value is still broken
+    assert guarded(other, UA_2004, {"period": "uncertain", "denomination": "preferred"}) == [1, 2]
+
+
+def test_weak_visual_evidence_moves_nothing_and_the_design_guard_stays():
+    soft = {"period": "uncertain"}
+    for order in ((1, 2), (2, 1)):  # inconclusive: the model's own order
+        assert guarded(UA_1918, UA_2004, soft, points=(30, 30), order=order) == list(order)
+    assert guarded(UA_1918, UA_2004, {}, points=(30, 30)) == [2, 1]  # a firm period needs no photo
+    assert guarded(UA_1918, UA_2004, soft, order=(2, 1)) == [1, 2]  # same design before another design
+
+
+def test_an_uncertain_period_keeps_the_photos_design_first_through_the_graph(issues):  # noqa: F811
+    def decide(messages):
+        brief = json.loads(messages[1].content)
+        if messages[0].content.startswith("A catalog search"):
+            return call("show_results")
+        if "results_in_current_order" not in brief:
+            return call("search_catalog", option=0)
+        listed = brief["results_in_current_order"]
+        return call("finish_ranking", ranking=[{"number": r["number"], "reasons": ["looks_like_photo"]}
+                                               for r in sorted(listed, key=lambda r: r["years"])])
+
+    chat = issues
+    chat.graph_deps.search_model = ScriptedToolModel(decide)
+    chat.graph_deps.customer_photos = lambda chat_id: [base64.b64encode(note_picture(1)).decode()]
+    chat.graph_deps.picture_similarity = lambda photos, urls: picture_check.judge(
+        [162 if "2004" in urls[0] else 30], [800])
+    chat.start(era="unknown")
+    chat.say("Ukraine, 10 hryven, I think 2013", intent="describe", criteria_update={
+        "uncertain_fields": ["period"], "place": "Ukraine", "denomination": "10 hryven", "currency": "hryvnia",
+        "year_from": 2013, "year_to": 2013})
+    state = chat.state()
+    assert state["objective"]["statuses"]["period"] == "uncertain" and state["ranking"]["outcome"] == "ranked"
+    assert state["results"][0]["numista_id"] == "N#U2004" and len(state["results"]) > 1
+    assert state["results"][0]["ai_reasons"] == ["looks_like_photo"]
+
+
+# --- A photo that exists, can be compared, or failed ------------------------------------------------------------------------
+def photo_run(**extra):
+    ranked = job(**extra)
+    registry = build_registry()
+    context = ToolContext(user_id="u", chat_id="c", phase="describe", enabled=registry.enabled({}, {}))
+    model = ScriptedToolModel(lambda messages: call("finish_ranking", ranking=[{"number": 1}]))
+    run = ranking_agent.run(model, registry, context, ranked)
+    brief = json.loads(model.seen[0][1].content)
+    assert ("compare_with_photo" in model.offered[0]) == ("compare_with_photo" in run.tools_offered)
+    return (brief["customer_photo_available"], brief.get("photo_comparison"),
+            "compare_with_photo" in run.tools_offered), run
+
+
+def test_the_brief_tells_a_photo_a_comparison_and_a_failed_comparison_apart():
+    score = design_score(lambda links: 96)
+    assert photo_run()[0] == (False, None, False)
+    assert photo_run(photo_kept=True)[0] == (True, "not_available", False)
+    assert photo_run(photos=lambda: ["k"], picture_score=score)[0] == (True, "done", True)
+    told_, run = photo_run(photos=lambda: [], picture_score=score)  # no usable keypoints
+    assert told_ == (True, "failed", False)
+    assert run.steps[0] == {"tool": "compare_with_photo", "numbers": [], "outcome": "refused",
+                            "reason": "photo_unreadable", "by": "program"}
+
+
+def test_the_log_says_why_a_kept_photo_was_not_compared(chat):
+    chat.graph_deps.search_model = ScriptedToolModel(ranker)
+    chat.graph_deps.customer_photos = lambda chat_id: ["not a picture"]
+    chat.graph_deps.picture_similarity = lambda photos, urls: {}
+    chat.brain.identifications = TWO
+    chat.start()
+    chat.say(intent="describe", criteria_update=LIST)
+    ranking = chat.state()["ranking"]
+    assert ranking["photo_comparison"] == "photo_unreadable" and ranking["photos_kept"] == 1
+    assert "compare_with_photo" not in ranking["tools_offered"]
