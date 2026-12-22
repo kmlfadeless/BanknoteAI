@@ -109,6 +109,10 @@ class ChatStateError(Exception):
 _PHOTO_CHECK: contextvars.ContextVar[dict | bool | None] = contextvars.ContextVar("photo_check", default=None)
 
 
+NO_CHAT = "This chat does not exist."
+NOT_LISTED = "That item is not in the list any more."
+
+
 class ChatService:
     """The graph state of a chat lives in the checkpointer (thread id = chat id); the chat's owner, phase, criteria
     and messages also go to the chat store, and every result shown to the results store (with visibility: the Found list) (PostgreSQL, or memory without a
@@ -190,7 +194,7 @@ class ChatService:
         keep_found its items stay in Found (a stub of the chat keeps their name) until they are removed there."""
         with self._chat_locks[chat_id]:
             if not self.owns(user_id, chat_id):
-                raise ChatStateError("This chat does not exist.")
+                raise ChatStateError(NO_CHAT)
             self._erase_chat(chat_id, keep_found and self.found_count(chat_id) > 0)
         self._chat_locks.pop(chat_id, None)
 
@@ -270,14 +274,10 @@ class ChatService:
 
     def _goal(self, user_id: str, chat_id: str, goal: str, number: object, revision: object, said: str) -> dict:
         number = _number(number)
-        state = self._state(chat_id)
-        self._check_revision(state, revision)
-        ref = self._listed(state, number)
-        if ref is None:
-            raise ChatStateError("That item is not in the list any more.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(said.format(n=number))],
                                             "goal_request": {"goal": goal, "number": number}},
-                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.")
+                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.",
+                         check=lambda state: self._listed_item(state, number, revision))
 
     def country_of(self, user_id: str | None) -> str:
         """The customer's profile country (Settings; shared by the website and the app): where shop searches
@@ -377,27 +377,21 @@ class ChatService:
     def mark_mine(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
         """"This is mine" under a listed item: Found keeps only that item. Program logic: no LLM call."""
         number = _number(number)
-        state = self._state(chat_id)
-        self._check_revision(state, revision)
-        if self._listed(state, number) is None:
-            raise ChatStateError("That item is not in the list any more.")
-        kind = state.get("item_kind") or "item"
+        kind = self._state(chat_id).get("item_kind") or "item"  # never changes once chosen
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Number {number} is my {kind}")],
                                             "mine_number": number},
-                         lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.")
+                         lambda phase: phase in AFTER_RESULTS, "There is no list to choose from right now.",
+                         check=lambda state: self._listed_item(state, number, revision))
 
     def not_mine(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
         """"This is not mine" under the only item of a list: it leaves Found, and the reply says how to search
         again. Program logic: no LLM call."""
         number = _number(number)
-        state = self._state(chat_id)
-        self._check_revision(state, revision)
-        if self._listed(state, number) is None:
-            raise ChatStateError("That item is not in the list any more.")
-        kind = state.get("item_kind") or "item"
+        kind = self._state(chat_id).get("item_kind") or "item"
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"This is not my {kind}")],
                                             "not_mine_number": number},
-                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.")
+                         lambda phase: phase in AFTER_RESULTS, "There is no list right now.",
+                         check=lambda state: self._listed_item(state, number, revision))
 
     def model_of(self, user_id: str | None) -> str | None:
         """The customer's allowed model choice (None: the defaults)."""
@@ -479,6 +473,8 @@ class ChatService:
         if self.deps is None:
             return {"items": {}}
         with self._chat_locks[chat_id]:
+            if not self.owns(user_id, chat_id):
+                raise ChatStateError(NO_CHAT)
             state = self._state(chat_id)
             self._check_revision(state, revision)
             published = state.get("published_revision", 0)
@@ -573,23 +569,25 @@ class ChatService:
         """"One more search": exactly one more catalog request, with the next plan kept from the last search."""
         if not self._catalog_allowed(user_id):
             raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
-        state = self._state(chat_id)
-        self._check_revision(state, revision)
-        if not plans_left(state):
-            raise ChatStateError("There is no other search to try. Tell me more details instead.")
+
+        def check(state: dict) -> None:
+            self._check_revision(state, revision)
+            if not plans_left(state):
+                raise ChatStateError("There is no other search to try. Tell me more details instead.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage("One more search, please")], "more_search": True},
                          lambda phase: phase in AFTER_RESULTS or phase == "describe",
-                         "There is no search to continue right now.")
+                         "There is no search to continue right now.", check=check)
 
     def show_held(self, user_id: str, chat_id: str) -> dict:
         """The skip button ("Continue without another photo" / "Skip this question and show results") while the
         review step's question is open: the kept results are ranked and shown
         without a new catalog request. Program logic: the button needs no model call."""
-        state = self._state(chat_id)
-        if not state.get("held_hits"):
-            raise ChatStateError("There are no results waiting to be shown.")
-        return self._run(user_id, chat_id, {"messages": [HumanMessage(held_label(state))], "show_held": True},
-                         lambda phase: True, "There are no results waiting to be shown.")
+        def check(state: dict) -> None:
+            if not state.get("held_hits"):
+                raise ChatStateError("There are no results waiting to be shown.")
+        said = held_label(self._state(chat_id)) or HELD_OTHER
+        return self._run(user_id, chat_id, {"messages": [HumanMessage(said)], "show_held": True},
+                         lambda phase: True, "There are no results waiting to be shown.", check=check)
 
     def verify(self, user_id: str, chat_id: str, number: object, revision: object = None) -> dict:
         """"Check in catalog" under an AI suggestion: ONE targeted catalog lookup for that suggestion (never for the
@@ -597,16 +595,14 @@ class ChatService:
         if not self._catalog_allowed(user_id):
             raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
         number = _number(number)
-        state = self._state(chat_id)
-        self._check_revision(state, revision)
-        ref = self._listed(state, number)
-        if ref is None:
-            raise ChatStateError("That item is not in the list any more.")
-        if not ref.ai_only or ref.catalog_check:
-            raise ChatStateError("That item was already looked up in the catalog.")
+
+        def check(state: dict) -> None:
+            ref = self._listed_item(state, number, revision)
+            if not ref.ai_only or ref.catalog_check:
+                raise ChatStateError("That item was already looked up in the catalog.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"Check number {number} in the catalog")],
                                             "verify_number": number},
-                         lambda phase: phase in AFTER_RESULTS, "There is no list to check right now.")
+                         lambda phase: phase in AFTER_RESULTS, "There is no list to check right now.", check=check)
 
     @staticmethod
     def _check_revision(state: dict, revision: object) -> None:
@@ -619,12 +615,10 @@ class ChatService:
     def details(self, chat_id: str, number: object, user_id: str | None = None, revision: object = None) -> dict:
         """"More details" opened under a listed item. The list has only Numista's summary: the full data costs ONE
         request, the first time (kept in the short-term memory for the next opening). Shown only: never saved,
-        never sent to the LLM. No graph run: the dialogue does not change."""
+        never sent to the LLM. No graph run: the dialogue does not change, so it does not wait for a running answer:
+        it reads one saved state and only writes to short-term memory."""
         state = self._state(chat_id)
-        self._check_revision(state, revision)
-        ref = self._listed(state, _number(number))
-        if ref is None:
-            raise ChatStateError("That item is not in the list any more.")
+        ref = self._listed_item(state, _number(number), revision)
         if ref.ai_only:  # an AI suggestion: what our model says about it (no catalog request)
             return render.details(ref, None)
         item = self._memory.get(chat_id, ref.catalog_key)
@@ -637,6 +631,7 @@ class ChatService:
                         self._memory.mark_absent(chat_id, ref.catalog_key)
             except CatalogError:
                 fetched = None  # our own data and the N# link (a failure may be tried again)
+            self._still_there(chat_id)
             if fetched is not None:
                 item = fetched
         if item is None:
@@ -653,10 +648,7 @@ class ChatService:
         if not self._catalog_allowed(user_id):
             raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
         state = self._state(chat_id)
-        self._check_revision(state, revision)
-        ref = self._listed(state, _number(number))
-        if ref is None:
-            raise ChatStateError("That item is not in the list any more.")
+        ref = self._listed_item(state, _number(number), revision)
         if ref.ai_only:
             raise ChatStateError("This AI suggestion has no catalog record yet. Check it in the catalog first.")
         item = self._memory.get(chat_id, ref.catalog_key)
@@ -668,14 +660,23 @@ class ChatService:
                     figures = self._catalog.figures(ref.catalog_key)
             except CatalogError:
                 raise ChatStateError("The catalog is not reachable right now. Please try again later.") from None
+            self._still_there(chat_id)
             item = item.model_copy(update={"mintage": figures or ""})  # "": asked, none known
             self._memory.put(chat_id, [item])
         return {"figures": item.mintage or "Numista has no printing figures for it."}
 
-    @staticmethod
-    def _listed(state: dict, number: int) -> ResultRef | None:
-        """An item of the latest list, by its number."""
-        return shown(state).get(number) if state.get("phase") in AFTER_RESULTS else None
+    def _still_there(self, chat_id: str) -> None:
+        """After a catalog request made without the chat's lock: nothing is kept for a chat deleted meanwhile."""
+        if self._chats.owner(chat_id) is None:
+            raise ChatStateError(NO_CHAT)
+
+    def _listed_item(self, state: dict, number: int, revision: object) -> ResultRef:
+        """The item a card's button is about: of the latest list, by its number; refused for an older list."""
+        self._check_revision(state, revision)
+        ref = shown(state).get(number) if state.get("phase") in AFTER_RESULTS else None
+        if ref is None:
+            raise ChatStateError(NOT_LISTED)
+        return ref
 
     def send(self, user_id: str, chat_id: str, text: str) -> dict:
         text = text.strip()[:MAX_MESSAGE_LENGTH]
@@ -709,15 +710,22 @@ class ChatService:
 
     def _run(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
              refusal: str, title: str | None = None, allowed_state: Callable[[dict], bool] | None = None,
-             prepare: Callable | None = None, metered: bool = True) -> dict:
-        """prepare(state, turn, recorder) -> (payload, title): work before the graph within the same turn budget,
+             prepare: Callable | None = None, metered: bool = True,
+             check: Callable[[dict], object] | None = None) -> dict:
+        """One action of the customer. check(state) raises ChatStateError when the action does not fit the chat (an
+        older list, an item not listed): asked at once, so that a stale button is refused without waiting, and again
+        inside the chat's lock, where it counts: an action of another tab may have changed the list meanwhile.
+        prepare(state, turn, recorder) -> (payload, title): work before the graph within the same turn budget,
         model choice and usage (the photos' vision calls)."""
+        if check is not None:
+            check(self._state(chat_id))
         with self._running_lock:
             if self._running.get(user_id, 0) >= MAX_RUNNING_PER_USER:
                 raise ChatStateError(BUSY_MESSAGE)
             self._running[user_id] = self._running.get(user_id, 0) + 1
         try:
-            return self._run_one(user_id, chat_id, payload, allowed, refusal, title, allowed_state, prepare, metered)
+            return self._run_one(user_id, chat_id, payload, allowed, refusal, title, allowed_state, prepare, metered,
+                                 check)
         finally:
             with self._running_lock:
                 if self._running[user_id] <= 1:
@@ -727,9 +735,15 @@ class ChatService:
 
     def _run_one(self, user_id: str, chat_id: str, payload: dict | None, allowed: Callable[[str | None], bool],
                  refusal: str, title: str | None, allowed_state: Callable[[dict], bool] | None,
-                 prepare: Callable | None, metered: bool) -> dict:
+                 prepare: Callable | None, metered: bool, check: Callable[[dict], object] | None) -> dict:
         with self._chat_locks[chat_id]:  # one action per chat at a time
+            # Everything the action relies on is read here: while it waited, another tab may have deleted the chat
+            # (a run would save the message for a chat that is gone) or got a newer list.
+            if not self.owns(user_id, chat_id):
+                raise ChatStateError(NO_CHAT)
             state = self._state(chat_id)
+            if check is not None:
+                check(state)
             if not allowed(state.get("phase")) or (allowed_state is not None and not allowed_state(state)):
                 raise ChatStateError(refusal)
             if metered and self.model_allowance is not None:
