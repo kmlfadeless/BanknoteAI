@@ -73,6 +73,10 @@ def test_a_shared_text_changes_in_every_prompt_that_uses_it(folder, monkeypatch)
     (("for a customer who {task}", "for a customer"), "RANKING_AGENT uses the placeholders []"),
     (("for a customer who {task}", "for a customer who {tsak}"), "['tsak']"),
     (("for a customer who {task}", "for a customer who {task"), "RANKING_AGENT: "),
+    (("for a customer who {task}", "for a customer who {task:{missing}}"), "write {task} without a format"),
+    (("for a customer who {task}", "for a customer who {task:>9q}"), "write {task} without a format"),
+    (("for a customer who {task}", "for a customer who {task!r}"), "write {task} without a format"),
+    (("for a customer who {task}", "for a customer who {task}, {task:d}"), "write {task} without a format"),
     (("<<CARD_ONLY>>", "<<CARDS_ONLY>>"), "unknown shared text <<CARDS_ONLY>>"),
     (("shared:", "common:"), "expected exactly"),
     (("prompts:", "prompts: ["), "v1.1.0.yaml"),
@@ -88,6 +92,12 @@ def test_a_broken_version_is_refused_with_what_to_fix(folder, change, message):
 def test_an_unknown_version_is_refused_and_the_available_ones_are_named(number):
     with pytest.raises(prompts.PromptError, match=r"unknown prompt version .*available: .*1\.0\.0"):
         prompts.load(number)
+
+
+def test_every_accepted_prompt_can_be_filled_in():
+    for number in RELEASED:
+        for name, fields in prompts.contract(number).items():
+            prompts.load(number)[name].format(**dict.fromkeys(fields.split(), "x"))
 
 
 # --- Versions stay as they are when the code asks for more ----------------------------------------------------------
@@ -150,7 +160,7 @@ def test_langsmith_runs_carry_the_version(monkeypatch):
 # --- Comparing versions ---------------------------------------------------------------------------------------------
 def report(version, model="m", rubric=5, **statuses):
     return {"model": model, "rubric_version": rubric, "prompt_version": version, "scenarios": [
-        {"id": name, "fingerprint": "f", "status": status, "requests": 2, "tokens_in": 90, "tokens_out": 10,
+        {"id": name, "fingerprint": "0123456789abcdef", "status": status, "requests": 2, "tokens_in": 90, "tokens_out": 10,
          "cost_usd": 0.01} for name, status in statuses.items()]}
 
 
@@ -158,14 +168,45 @@ def test_versions_are_compared_on_the_scenarios_all_of_them_ran():
     text = "\n".join(compare([report("1.0.0", A1="PASS", A2="FAIL", A3="PASS"), report("1.0.0", A1="PASS", A2="PASS"),
                               report("1.1.0", A1="PASS", A2="PASS", A3="SKIPPED", A4="PASS")]))
     assert "2 identical scenarios compared, 2 left out" in text
-    assert "1.0.0: PASS 3/4 judged, 4 rows (FAIL 1, PASS 3), 8 calls, 400 tokens, $0.0400" in text
-    assert "1.1.0: PASS 2/2 judged" in text
-    assert "A2: 1.0.0 FAIL PASS | 1.1.0 PASS" in text and "A1:" not in text
+    assert "1.0.0: mean PASS rate per scenario 75.0%, PASS 3/4 judged, 4 rows (FAIL 1, PASS 3), 8 calls, 400 tokens, $0.0400" in text
+    assert "1.1.0: mean PASS rate per scenario 100.0%, PASS 2/2 judged" in text
+    assert "A2: 1.0.0 PASS 1/2, FAIL 1/2 | 1.1.0 PASS 1/1" in text and "A1:" not in text
+
+
+def repeated(version, passed, runs, name="A1"):
+    return [report(version, **{name: "PASS" if i < passed else "FAIL"}) for i in range(runs)]
+
+
+def test_the_same_statuses_at_another_rate_are_a_different_result():
+    text = "\n".join(compare(repeated("1.0.0", 9, 10) + repeated("1.1.0", 1, 10)))
+    assert "A1: 1.0.0 PASS 9/10, FAIL 1/10 | 1.1.0 PASS 1/10, FAIL 9/10" in text and "none" not in text
+    # The same rate from another number of runs is not a difference.
+    assert compare(repeated("1.0.0", 5, 10) + repeated("1.1.0", 1, 2))[-1] == "  none"
+
+
+def test_the_largest_change_comes_first_and_every_scenario_weighs_the_same():
+    lines = compare(repeated("1.0.0", 9, 10) + repeated("1.1.0", 8, 10)
+                    + repeated("1.0.0", 0, 1, "B1") + repeated("1.1.0", 1, 1, "B1"))
+    assert [line.split(":")[0].strip() for line in lines[-2:]] == ["B1", "A1"]
+    assert "1.0.0: mean PASS rate per scenario 45.0%, PASS 9/11 judged" in "\n".join(lines)
+
+
+@pytest.mark.parametrize("value", [None, "", "f", "unknown", 5])
+def test_scenarios_without_a_reliable_fingerprint_are_left_out(value):
+    first, second = report("1.0.0", A1="PASS", A2="PASS"), report("1.1.0", A1="FAIL", A2="PASS")
+    for old in (first, second):  # the same unusable value on both sides does not make the inputs equal
+        old["scenarios"][0]["fingerprint"] = value
+    text = "\n".join(compare([first, second]))
+    assert "1 identical scenarios compared" in text and "2 rows left out: no valid fingerprint" in text
+    assert "A1" not in text
+    for old in (first, second):
+        del old["scenarios"][0]["fingerprint"], old["scenarios"][1]
+    assert compare([first, second])[-1] == "  nothing compared"
 
 
 def test_a_changed_scenario_another_model_or_rubric_is_not_compared():
     changed = report("1.1.0", A1="PASS", A2="PASS")
-    changed["scenarios"][0]["fingerprint"] = "other input"
+    changed["scenarios"][0]["fingerprint"] = "f" * 16
     assert "1 identical scenarios compared, 2 left out" in "\n".join(compare([report("1.0.0", A1="PASS", A2="PASS"),
                                                                               changed]))
     for other in (report("1.1.0", model="n", A1="PASS"), report("1.1.0", rubric=4, A1="PASS"),

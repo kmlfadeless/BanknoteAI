@@ -109,9 +109,13 @@ def _check_placeholders(name: str, text: str, expected: set[str]) -> None:
             raise PromptError(f"{name} is used as it is: no {{placeholders}} or braces")
         return
     try:
-        used = {field for _, field, _, _ in Formatter().parse(text) if field is not None}
+        fields = [part[1:] for part in Formatter().parse(text) if part[1] is not None]
     except ValueError as error:
         raise PromptError(f"{name}: {error}") from None
+    for field, spec, conversion in fields:
+        if spec or conversion:  # {kind:>9}, {kind:{other}}, {kind!r}: may only fail when the prompt is used
+            raise PromptError(f"{name}: write {{{field}}} without a format or conversion")
+    used = {field for field, _, _ in fields}
     if used != expected:
         raise PromptError(f"{name} uses the placeholders {sorted(used)}, its contract is {sorted(expected)}")
 

@@ -198,7 +198,7 @@ have only usage counters, so their failed-call counts cannot exclude manual inte
 
 The runs use `prompts.version` of `config.yaml`, or of `config.local.yaml` to try another version (paid).
 `make compare-prompts REPORTS="<report> <report> ..."` compares saved reports by version, offline (`compare.py`).
-Only scenarios with the same fingerprint that every version attempted count; reports of different models or rubrics
+Only scenarios with the same fingerprint that every version attempted count (rows without a fingerprint never do), and their results are compared as shares of the attempts; reports of different models or rubrics
 are refused (replay older ones first). A replay keeps the prompt version of its source. See
 [docs/prompts.md](../../../docs/prompts.md).
 

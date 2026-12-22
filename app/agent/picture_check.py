@@ -25,6 +25,7 @@ import requests
 from PIL import Image, ImageChops, ImageOps
 
 from app.agent.schemas import Picture
+from app.domain.images import reduced_jpeg
 
 log = logging.getLogger(__name__)
 
@@ -258,10 +259,8 @@ class PhotoCheck:
             if len(response.content) > MAX_BYTES or not response.headers.get("Content-Type", "").startswith("image/"):
                 return None
             with Image.open(io.BytesIO(response.content)) as image:
-                image.thumbnail((REFERENCE_SIDE, REFERENCE_SIDE))
-                out = io.BytesIO()
-                image.convert("RGB").save(out, "JPEG", quality=80)
-            return base64.b64encode(out.getvalue()).decode("ascii")
+                jpeg = reduced_jpeg(image, REFERENCE_SIDE, quality=80)
+            return base64.b64encode(jpeg).decode("ascii")
         except Exception as error:
             log.info("photo check download: %s", type(error).__name__)
             return None

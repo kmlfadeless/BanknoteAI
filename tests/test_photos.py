@@ -4,14 +4,16 @@ image bytes made here, a fake vision analyzer and a fake vision model. No networ
 import base64
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
-from app.agent import vision
+from app.agent import picture_check, vision
 from app.agent.service import ChatStateError
 from app.agent.vision import PhotoReading
 from app.domain.images import MAX_BYTES
+from app.services.photos import thumbnail
 from tests.test_chats import client  # noqa: F401 (a fixture)
 
 
@@ -47,6 +49,50 @@ def test_a_photo_is_shrunk_and_re_encoded_without_its_metadata():
     prepared = decoded(vision.prepare(photo(size=(3000, 2000), fmt="PNG", exif=True)))
     assert prepared.format == "JPEG" and max(prepared.size) == vision.MAX_SIDE
     assert not prepared.getexif()  # no camera, no location
+
+
+SECRET = b"home: 50.45N 30.52E"
+
+
+def with_metadata(fmt) -> bytes:
+    """A picture with every kind of metadata its format can carry, SECRET in each."""
+    image, out, text = Image.new("RGB", (600, 400), "red"), io.BytesIO(), SECRET.decode()
+    exif = Image.Exif()
+    exif[0x010F] = text
+    options = {"exif": exif, "icc_profile": SECRET}
+    if fmt == "PNG":
+        options["pnginfo"] = PngImagePlugin.PngInfo()
+        for key in ("comment", "Comment", "Software"):
+            options["pnginfo"].add_text(key, text)
+        options["pnginfo"].add_itxt("XML:com.adobe.xmp", text)
+    else:
+        options["xmp"] = SECRET
+    if fmt == "JPEG":
+        options["comment"] = SECRET
+    image.save(out, fmt, **options)
+    assert SECRET in out.getvalue()
+    return out.getvalue()
+
+
+def segments(jpeg: bytes) -> set[int]:
+    """The markers before the picture data that can carry metadata: APP1-APP15 and COM."""
+    found, at = set(), 2
+    while jpeg[at + 1] != 0xDA:
+        found.add(jpeg[at + 1])
+        at += 2 + int.from_bytes(jpeg[at + 2:at + 4], "big")
+    return found & {*range(0xE1, 0xF0), 0xFE}
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_no_metadata_of_any_kind_is_left_in_a_re_encoded_picture(fmt):
+    data = with_metadata(fmt)
+    session = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(
+        content=data, headers={"Content-Type": "image/x"}, raise_for_status=lambda: None))
+    check = picture_check.PhotoCheck.__new__(picture_check.PhotoCheck)
+    check._session, check._timeout = session, 1
+    for jpeg in (base64.b64decode(vision.prepare(data)), thumbnail(data),  # also of a photo saved before the fix
+                 base64.b64decode(check._reference("https://x/1"))):
+        assert SECRET not in jpeg and not segments(jpeg) and Image.open(io.BytesIO(jpeg)).size[0] <= 600
 
 
 @pytest.mark.parametrize("data, message", [

@@ -34,7 +34,8 @@ staged changes, and a finding stops the commit:
   `.venv-hooks`. The tests, the image and the reports stay in CI.
 - `scripts/secrets.sh` uses the `gitleaks` on the `PATH` when it can run (version 8.19 or later; on Windows for example
   `winget install Gitleaks.Gitleaks`). If it is not installed or the system blocks it, the official Docker image is
-  used, pinned by digest. With neither, the commit stops. A linked git worktree needs the native one.
+  used, pinned by digest. With neither, the commit stops. The container sees only the repository folder, so a linked
+  worktree, an index or objects outside `.git` need the native one; the commit stops otherwise.
 - Made-up credentials in tests are allowed one by one in `.gitleaks.toml`, for the hook and for CI.
 - CI scans the full history again, so a skipped hook does not let a secret through to an image. **A secret that was
   pushed is exposed all the same: revoke it**, removing the commit is not enough.

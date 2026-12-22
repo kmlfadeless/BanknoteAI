@@ -12,8 +12,8 @@ After a search, `VisionAnalyzer.same_note` may compare the photos with open-lice
 Commons, museum sources): ONE call, the photos and those pictures only, never catalog data (app/agent/picture_check.py
 `PhotoCheck`). For that, the reduced photos stay in the server's memory for at most an hour (`RecentPhotos`).
 
-Privacy: the bytes exist only in memory during the request (and, reduced, in `RecentPhotos`). They are re-encoded (EXIF, including any location,
-removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
+Privacy: the bytes exist only in memory during the request (and, reduced, in `RecentPhotos`). They are re-encoded (EXIF with any location,
+comments and other metadata removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
 sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call; LangSmith gets a
 metadata-only run around it: counts, whether it worked, time). What is kept is the typed reading: our model's words
 about the photo.
@@ -32,7 +32,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
-from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS
+from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS, reduced_jpeg
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class PhotoRejected(ValueError):
 
 def prepare(data: bytes) -> str:
     """The photo as a base64 JPEG for the vision call: checked (JPEG, PNG or WebP by content, at most 8 MB and 24
-    megapixels), turned upright, shrunk and re-encoded, which drops EXIF and any other metadata."""
+    megapixels), turned upright, shrunk and re-encoded, which drops EXIF, comments and any other metadata."""
     from PIL import Image, ImageOps, UnidentifiedImageError
 
     if not data:
@@ -59,17 +59,14 @@ def prepare(data: bytes) -> str:
                 raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
             if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
                 raise PhotoRejected("A photo may have at most 24 megapixels.")
-            upright = ImageOps.exif_transpose(image)
-            upright.thumbnail((MAX_SIDE, MAX_SIDE))
-            out = io.BytesIO()
-            upright.convert("RGB").save(out, "JPEG", quality=85)
+            jpeg = reduced_jpeg(ImageOps.exif_transpose(image), MAX_SIDE, quality=85)
     except PhotoRejected:
         raise
     except UnidentifiedImageError:  # not a picture, or a format we do not take
         raise PhotoRejected("This file could not be read as a photo. Please send JPEG, PNG or WebP photos.") from None
     except (OSError, ValueError, Image.DecompressionBombError):
         raise PhotoRejected("This file could not be read as a photo.") from None
-    return base64.b64encode(out.getvalue()).decode("ascii")
+    return base64.b64encode(jpeg).decode("ascii")
 
 
 def _cut(limit: int, length: int = 120):

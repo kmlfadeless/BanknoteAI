@@ -14,13 +14,15 @@ if gitleaks git --help > /dev/null 2>&1; then
 fi
 
 echo "gitleaks in Docker"
-if [ ! -d .git ]; then  # a linked worktree: its git data is outside the folder the container sees
-  echo "secret detection in a git worktree needs a native gitleaks" >&2
-  exit 1
-fi
-# `git commit -a` and `git commit <file>` stage into a temporary index: the container must read that one.
-index=$(basename "${GIT_INDEX_FILE:-index}")
-[ -f ".git/$index" ] || { echo "git index .git/$index not found" >&2; exit 1; }
+# The container sees only this folder. What git reads must be inside .git itself, or the scan would look at something
+# else than the commit: then it stops. Compared as files (-ef), not as text: a path has several spellings on Windows.
+unsupported() { echo "$1: secret detection needs a native gitleaks here" >&2; exit 1; }
+{ [ -d .git ] && [ ! -L .git ] && [ "${GIT_DIR-.git}" -ef .git ]; } || unsupported "git data outside .git (a worktree?)"
+[ -z "${GIT_OBJECT_DIRECTORY-}${GIT_ALTERNATE_OBJECT_DIRECTORIES-}${GIT_COMMON_DIR-}" ] && [ ! -s .git/objects/info/alternates ] ||
+  unsupported "git objects outside .git"
+# `git commit -a` and `git commit <file>` stage into a temporary index in .git; a relative path starts at this folder.
+index=${GIT_INDEX_FILE-.git/index}
+{ [ -f "$index" ] && [ ! -L "$index" ] && [ "$(dirname -- "$index")" -ef .git ]; } || unsupported "git index '$index' not in .git"
 export MSYS_NO_PATHCONV=1  # Git Bash on Windows: keep container paths as they are
 exec docker run --rm --network none -v "$(pwd -W 2>/dev/null || pwd):/repo:ro" -w /repo \
-  -e "GIT_INDEX_FILE=/repo/.git/$index" "$IMAGE" "$@"
+  -e "GIT_INDEX_FILE=/repo/.git/$(basename -- "$index")" "$IMAGE" "$@"

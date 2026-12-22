@@ -53,6 +53,7 @@ checked against the entries up to its own version, so older files stay valid and
 CONTRACTS = {"1.0.0": {...}, "1.1.0": {"RANKING_AGENT": "task tone"}}   # {tone} is required from 1.1.0 on
 ```
 
+- Only plain `{name}` is accepted: a format or conversion (`{name:>9}`, `{name!r}`) is refused when the file is loaded.
 - Add an entry, never change an existing one. An entry gives the complete list for its prompt, so it can also drop a
   placeholder.
 - The code then passes the new value for every version: `prompts.RANKING_AGENT.format(task=…, tone=…)`. An older text
@@ -74,7 +75,8 @@ make test-llm-extended GROUP=visual
 make compare-prompts REPORTS="tests/live/extended/reports/<first>.json tests/live/extended/reports/<second>.json"
 ```
 
-The comparison shows pass counts, model calls, tokens and cost per version, and the scenarios with different results.
+The comparison shows pass counts, model calls, tokens and cost per version, and the scenarios whose
+share of passed, failed or other attempts differs.
 It counts only scenarios with identical input that every version attempted, and refuses reports of different models or
 rubrics. Answers vary between runs of one version: give several reports per version before drawing a conclusion.
 No comparison has been made yet; 1.0.0 is the only version.
