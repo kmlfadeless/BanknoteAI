@@ -666,6 +666,7 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         kind=state["item_kind"], chat_id=chat_id, refs=[r for r in shown if r.number in items], items=items,
         criteria=SearchCriteria(**state.get("criteria", {})),
         candidates=[Identification(**i) for i in state.get("identifications", [])],
+        objective=dialogue.objective_of(state),
         photos=(lambda: picture_check.photo_designs(photos)) if comparison == "available" else None,
         picture_score=deps.picture_similarity,
         find_pictures=(lambda queries, prefixes: [Picture(**p) for p in tools["find_pictures"].invoke(
