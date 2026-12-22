@@ -146,7 +146,7 @@ is not configured. Without `FLASK_SECRET_KEY` the app starts only with `FLASK_DE
 ### Dependencies
 
 Python packages are declared in `pyproject.toml` and locked with hashes in `uv.lock` ([uv](https://docs.astral.sh/uv/)):
-production (`dependencies`), development (the `dev` group: pytest) and optional embeddings (the `e5` extra). Docker
+production (`dependencies`), development (the `dev` group: pytest and the analysis tools) and optional embeddings (the `e5` extra). Docker
 installs them, so uv is not needed on your computer:
 
 ```sh
@@ -206,6 +206,10 @@ is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models ar
 fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the
 production image plus the development packages (the Dockerfile's `test` stage).
 
+**Code quality.** `make lint` (Ruff and duplicated code) must pass in CI. `make quality-report` (complexity, module
+size, possibly unused code) and `make audit` (known vulnerabilities) only report. Rules and current findings:
+[docs/code-quality.md](docs/code-quality.md).
+
 **Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
 OpenRouter with the key from `.env`; nothing else is reachable (synthetic catalogue, no Numista, Commons, Google or
 LangSmith). They run only when invoked, never in CI, within their own budget: `LIVE_LLM_DAILY_LIMIT` (default 100
@@ -264,5 +268,6 @@ larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproj
 | [docs/mobile-app.md](docs/mobile-app.md) | the Android app's API contract and sign-in |
 | [docs/nginx-logging.md](docs/nginx-logging.md) | reverse proxy logging |
 | [docs/examples.md](docs/examples.md) | common use cases |
+| [docs/code-quality.md](docs/code-quality.md) | static analysis: checks, rules, findings |
 | [docs/decisions.md](docs/decisions.md) | decision records |
 | [docs/features-and-limitations.md](docs/features-and-limitations.md) | what the app does, and what it does not do |
