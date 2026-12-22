@@ -65,10 +65,11 @@ def test_without_items_the_model_is_not_called():
 
 
 class RecordingModel(FakeToolModel):
-    """Records the tools offered and the system prompt of every call."""
+    """Records the tools offered, the system prompt and the data message of every call."""
 
     offered: list = []
     prompts: list = []
+    data: list = []
 
     def bind_tools(self, tools, **kwargs):
         RecordingModel.offered.append(sorted(t.name for t in tools))
@@ -76,14 +77,17 @@ class RecordingModel(FakeToolModel):
 
     def _generate(self, messages, *args, **kwargs):
         RecordingModel.prompts.append(str(messages[0].content))
+        RecordingModel.data.append(str(messages[1].content))
         return super()._generate(messages, *args, **kwargs)
 
 
-def test_the_prompt_has_a_short_index_and_the_tools_follow_the_switches():
-    RecordingModel.offered, RecordingModel.prompts = [], []
+def test_the_model_gets_a_short_index_as_data_and_the_tools_follow_the_switches():
+    RecordingModel.offered, RecordingModel.prompts, RecordingModel.data = [], [], []
     run([], model=RecordingModel(messages=iter([AIMessage("ok")])))
     assert "search_issuer_knowledge" in RecordingModel.offered[0] and "get_identification" in RecordingModel.offered[0]
-    assert "our_title" in RecordingModel.prompts[0] and "Demo Republic" not in RecordingModel.prompts[0]
+    assert json.loads(RecordingModel.data[0])["items_by_number"]["2"] == {
+        "catalog_record": True, "our_title": "20 Demo Dollars 2003"}  # the rest through the tools
+    assert "20 Demo Dollars" not in RecordingModel.prompts[0]
     RecordingModel.offered = []
     run([], model=RecordingModel(messages=iter([AIMessage("ok")])), enabled=frozenset({"get_identification"}))
     assert RecordingModel.offered[0] == ["get_identification"]
@@ -131,7 +135,7 @@ def test_a_failing_tool_gives_the_model_a_reason_code_and_no_raw_error_text(capl
         [result] = [m for m in messages if isinstance(m, ToolMessage)]
         payload = json.loads(result.content)
         assert result.status == "error" and payload["error"] == "tool_failed" and payload["retry"] is False
-        assert payload["description"] and payload["exception"] == type(error).__name__
+        assert payload["description"] and type(error).__name__ not in result.content
         sent = json.dumps([m.content for m in messages])
         for secret in ("SECRET123", "Bearer", "internal.example", "/home/app", "Jane Roe", "upstream"):
             assert secret not in sent

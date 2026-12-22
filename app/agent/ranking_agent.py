@@ -45,7 +45,7 @@ from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.services import budget
 from app.tools.builtin import RANKING_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool, listed_numbers
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool, listed_numbers
 
 log = logging.getLogger(__name__)
 
@@ -446,7 +446,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
                 except Exception as error:
                     log.warning("ranking tool %s failed: %s", known_tool(call["name"], registry.names()),
                                 type(error).__name__)
-                    observation, status, code = {"error": type(error).__name__}, "error", None
+                    observation, status, code = failed_tool(), "error", None
                 rank_run.steps.append({"tool": known_tool(call["name"], registry.names()),
                                        "numbers": listed_numbers(call.get("args")),
                                        "outcome": status, **({"reason": code} if code else {})})

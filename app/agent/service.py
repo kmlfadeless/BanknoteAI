@@ -31,7 +31,7 @@ from app.agent.numista import NumistaCatalog
 from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
 from app.agent.schemas import FoundEntry, ResultRef
-from app.agent.state import ChatContext
+from app.agent.state import RUN_INPUTS, ChatContext
 from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
@@ -490,13 +490,10 @@ class ChatService:
                 try:
                     with budget.opened(turn), models.selected(self.model_of(user_id)):
                         update = attach_pictures(self.deps, state, chat_id, enabled)
-                finally:
+                finally:  # the photo check's model call and the picture searches, also when it failed
                     _PHOTO_CHECK.reset(checking)
-                spent = recorder.summary(turn.summary()) | {"after_reply": True}
-                if recorder.calls:  # the photo check's model call: in the daily allowance
-                    self._count_model_calls(user_id, spent)
-                if recorder.calls or spent.get("picture_queries"):  # and with the picture searches, in its usage
-                    self.usage.record(user_id, chat_id, spent)
+                    if recorder.calls or turn.used.get("picture_queries"):
+                        self._account(user_id, chat_id, recorder, turn, {"after_reply": True})
                 node = "present_overview" if state.get("overview") else "present_results"
                 self._graph.update_state(self._config(chat_id), update | {"pictures_revision": published},
                                          as_node=node)
@@ -539,12 +536,24 @@ class ChatService:
         except QuotaRefused:
             return False
 
-    def _count_model_calls(self, user_id: str, turn_usage: dict) -> None:
+    def _account(self, user_id: str, chat_id: str, recorder: usage.UsageRecorder, turn: budget.TurnBudget,
+                 marks: dict | None = None) -> tuple[dict, dict]:
+        """What a run used, finished or failed: counted in the customer's daily allowance and saved in the chat's usage.
+        Returns the run's usage and the chat's total. A store that is down never costs the customer the answer, nor
+        hides why a run failed. marks: added to the saved record (failed, after_reply)."""
+        spent = recorder.summary(turn.summary()) | (marks or {})
         if self.model_allowance is not None:
             try:
-                self.model_allowance.add(user_id, int(turn_usage.get("model_calls") or 0))
+                self.model_allowance.add(user_id, int(spent.get("model_calls") or 0))
             except Exception:  # the next check fails closed if the store is down
-                logging.getLogger(__name__).exception("model call counter not updated")
+                log.exception("model call counter not updated")
+        if spent.get("failed") and not (recorder.calls or turn.used):
+            return spent, {}
+        try:
+            return spent, self.usage.record(user_id, chat_id, spent)
+        except Exception:
+            log.exception("usage not saved")
+            return spent, usage.add({}, spent)
 
     def usage_of(self, chat_id: str) -> dict:
         return self.usage.total(chat_id)
@@ -736,20 +745,17 @@ class ChatService:
                     if prepare is not None:
                         payload, title = prepare(state, turn, recorder)
                     result = self._graph.invoke(
-                        payload,
+                        dict.fromkeys(RUN_INPUTS) | payload,
                         self._config(chat_id) | self._trace_config(chat_id)
                         | {"callbacks": [self.progress.handler(chat_id), recorder]},
                         context=ChatContext(user_id=user_id, chat_id=chat_id, tools=self.tools_on(user_id)),
                     )
+            except Exception:  # what the run used before it failed is spent all the same
+                self._account(user_id, chat_id, recorder, turn, {"failed": True})
+                raise
             finally:
                 self.progress.finish(chat_id)
-            turn_usage = recorder.summary(turn.summary())
-            if self.model_allowance is not None:
-                try:
-                    self.model_allowance.add(user_id, int(turn_usage.get("model_calls") or 0))
-                except Exception:  # the answer is kept; the next check fails closed if the store is down
-                    logging.getLogger(__name__).exception("model call counter not updated")
-            chat_usage = self.usage.record(user_id, chat_id, turn_usage)
+            turn_usage, chat_usage = self._account(user_id, chat_id, recorder, turn)
             # Saved in our own words (message.content): Numista data is only added when shown (_as_dict).
             saved = [("user" if isinstance(m, HumanMessage) else "assistant", str(m.content))
                      for m in result["messages"][before:] if isinstance(m, (HumanMessage, AIMessage))]

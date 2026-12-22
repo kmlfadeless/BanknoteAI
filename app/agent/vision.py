@@ -232,7 +232,8 @@ class VisionAnalyzer:
         with _metadata_run("vision_read_photo", config, {"kind": kind, "photos": 1}) as span:
             with tracing_context(enabled=False):  # the photo would be in the trace
                 answer = reader.invoke(messages, config=config)
-            reading = PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+            reading = PhotoReading.model_validate(answer) if answer else \
+                PhotoReading(problem="it could not be analysed just now", failure="no_answer")
             span.add_outputs({"read": reading.problem is None})
         return reading
 
@@ -242,7 +243,7 @@ class VisionAnalyzer:
         from langchain_core.messages import HumanMessage, SystemMessage
         from langsmith import tracing_context
 
-        from app.agent.llm import compact_schema
+        from app.agent.llm import NoAnswer, compact_schema
 
         model = self._source.for_role("vision") if hasattr(self._source, "for_role") else self._source
         reader = model.with_structured_output(compact_schema(SameNote))
@@ -256,7 +257,9 @@ class VisionAnalyzer:
                            {"kind": kind, "photos": len(photos), "references": len(references)}) as span:
             with tracing_context(enabled=False):  # the photos and pictures would be in the trace
                 answer = reader.invoke(messages, config=config)
-            same = SameNote.model_validate(answer).same if answer else []
+            if answer is None:  # not "no picture matches": the caller reports the check as not made
+                raise NoAnswer
+            same = SameNote.model_validate(answer).same
             matching = {n - 1 for n in same if isinstance(n, int) and 1 <= n <= len(references)}
             span.add_outputs({"matching": len(matching)})
         return matching

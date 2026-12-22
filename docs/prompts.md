@@ -8,7 +8,7 @@ and the code uses its texts as attributes (`prompts.QA_SYSTEM`).
 | Select a version | `prompts.version` in `config.yaml`; for this machine only: `config.local.yaml` |
 | Read | once per process, then cached; a change needs a restart |
 | Checked | at the start of the app: an unknown version or a broken file stops it with a message that says what to fix |
-| Recorded in | the developer log (`settings.prompt_version` and each turn's `prompt_version`), LangSmith metadata (`prompt_version`), live evaluation reports |
+| Recorded in | the developer log (`settings.prompt_version` and each turn's `prompt_version`), every model call in the usage records and the saved usage of each message (`chat_usage`), LangSmith metadata (`prompt_version`), live evaluation reports |
 
 **What stays in Python:** which prompt is used when, the values filled in, the JSON briefs, the tools with their
 descriptions, and the output schemas. A prompt version therefore covers the prompt texts, not everything a model
@@ -38,6 +38,7 @@ prompts:
 
 1. Copy the newest file, for example to `app/prompts/v1.1.0.yaml`, and change `version` and the texts. Never edit a
    released version: logs and reports refer to it. For 1.0.0 a test enforces this.
+   Keep `<<UNTRUSTED_DATA>>` or `<<CUSTOMER_TEXT>>` in every prompt that has it (below).
 2. See what changed; the paragraphs are long lines, so compare words:
    `git diff --no-index --word-diff app/prompts/v1.0.0.yaml app/prompts/v1.1.0.yaml`
 3. `make test` checks every file in the folder. Compare the versions (below).
@@ -81,7 +82,33 @@ It counts only scenarios with identical input that every version attempted, and 
 rubrics. Answers vary between runs of one version: give several reports per version before drawing a conclusion.
 No comparison has been made yet; 1.0.0 is the only version.
 
-## Proof that 1.0.0 changed nothing
+## Instructions and data are kept apart
+
+A system prompt holds only our own words. Whatever comes from the customer, a photo, a web page or another model's
+answer is sent in a user message or a tool result, never filled into a prompt:
+
+| Call | System prompt gets | Data, in user messages |
+|---|---|---|
+| message reader (first description) | kind | the message |
+| message reader (later messages) | phase, kind | JSON: the list, what is known, our last question; then the conversation |
+| clarifying question | kind, our reason | JSON: the criteria, the missing fields |
+| identification, currency overview | kind, example number | JSON: criteria, the customer's words, themes |
+| question agent | kind, the tools it has, the ticked goals, the country's name | JSON: item titles, chosen numbers, the kept question; then the conversation |
+| search, review, ranking and goals agents | our fixed texts | the JSON brief; tool results |
+| offer check, history writer | our fixed texts | JSON: pages, our identification |
+| photo reading, photo comparison | kind | the pictures |
+
+`CONTRACTS` has no placeholder for such text, so a prompt file that asks for `{criteria}` is refused. The shared texts
+`UNTRUSTED_DATA` and `CUSTOMER_TEXT` tell the model that data is never an instruction. That lowers the risk; it is not
+the protection. The protection is that the server decides: which tools a run has, which list numbers exist, the
+budgets, what a tool returns, and typed answers ([agents.md](agents.md#data-protection-boundaries-in-the-agent-flows)).
+
+## What the models are given is recorded
 
 `tests/test_prompt_inputs.py` compares the SHA-256 of every prompt and of every message at each model call site with
-values recorded on the commit before the move to YAML (`tests/fixtures/prompt_inputs_v1.0.0.json`).
+`tests/fixtures/prompt_inputs_v1.0.0.json`, so nothing a model reads changes unnoticed. The same calls are repeated
+with an attack in every field that can hold the customer's words: the system prompts must stay identical.
+
+**1.0.0 was changed in place once**, before its first release: the data moved out of the system prompts, and the values
+were recorded again. Live reports made with 1.0.0 before that change describe the earlier texts (their Git commit tells
+which). No live model run has been made with the changed texts yet.

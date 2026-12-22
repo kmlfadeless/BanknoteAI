@@ -397,9 +397,24 @@ and the chats themselves. See [agent-graph.md](agent-graph.md#database-postgresq
 
 ## Failures and unavailable providers
 
-- **Model**: a provider error, an exhausted budget or no decision is an outcome. Search: the safe fallback or no
+- **Model calls outside the agents** (`LlmBrain`): a provider error, a timeout, an invalid, cut-off or missing answer is
+  logged by type, recorded for the developer log and returned as None; the graph goes on:
+
+  | Call | Without an answer |
+  |---|---|
+  | message reader | a fixed reply asks to send the message again; search, list, open question and kept results stay |
+  | clarifying question | a fixed question about the most useful missing details |
+  | identification | the hypotheses made from the same facts stay (else none); the search runs |
+  | currency overview | the search runs without it |
+
+- **Agents**: a provider error, an exhausted budget or no decision is an outcome. Search: the safe fallback or no
   request; review: the list is shown as it is; ranking: the earlier order stays; goals: the list stays, a requested
-  run says why; QA: middleware turns tool errors into observations and an empty answer into a fixed reply.
+  run says why; QA: a failed answer or its model limit gives a fixed reply, and a question kept for later stays kept.
+- **Tools**: a model is told our own code and words (`tool_failed`, `invalid_arguments`, `tool_budget`, ...), never an
+  exception's text or type, nor LangChain's own error text (it quotes the arguments). Tool names in logs pass
+  `known_tool()`: a name a model made up is logged as `unknown_tool`.
+- **A run that fails with an error of ours** answers "try again". What it had used is counted (below), and the button that
+  started it is not pressed again by the next message (`RUN_INPUTS` in `state.py`).
 - **Catalog (Numista)**: unavailable, quota exhausted (monthly allowance minus reserve, per-customer daily limit) or
   switched off: `report_search_error` with our own message; a failed request is not remembered and may be repeated.
   Without `NUMISTA_API_KEY` a demo catalog ("Demo Republic") is used.
@@ -408,7 +423,7 @@ and the chats themselves. See [agent-graph.md](agent-graph.md#database-postgresq
   that is not configured is not offered. The semantic check failing falls back to the deterministic checks.
 - **Pictures**: Commons "too busy" is retried twice (after 1 s and 2.5 s), then a lookup by file-name prefix, else
   no pictures; the catalog picture host refusing us pauses picture checks for 10 minutes.
-- **Photos**: a failed reading is recorded as `timeout`, `provider_error` or `invalid_output` (`photo_failures`),
+- **Photos**: a failed reading is recorded as `timeout`, `provider_error`, `invalid_output` or `no_answer` (`photo_failures`),
   with no automatic retry; unreadable photos get a reply saying why.
 - **Concurrency**: at most 2 actions per customer run at once (`MAX_RUNNING_PER_USER`); a third gets a "please
   wait" message.
@@ -440,6 +455,9 @@ graph node, or the call's own `usage_role` such as `offer_check`, `history_write
 as OpenRouter reports it (never guessed; calls without a cost make the total "incomplete"). Provider web searches are
 counted separately (`openrouter_web_search` with its tokens and cost, `tavily_search` in credits). Totals per message
 and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). Shown in the developer log.
+Every record names the active prompt version (`prompt_version`). A run that fails is counted like any other, in the
+usage (`failed: true`) and in the customer's daily allowance; so is an answer cut off at the output limit, which is
+paid. A usage store that is down costs the record, never the answer.
 
 ## Developer log and LangSmith
 
@@ -460,6 +478,10 @@ and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). S
 - **Numista data** stays in short-term memory. No model gets an N# or a record link; no tool returns catalog text.
   The one exception (the site owner's decision, D27): the ranking agent gets each shown result's title, years and
   Pick / KM number, untraced. The question agent and the history writer get only our own identification.
+- **Instructions and data** are separate messages: text of the customer, a photo, a page or another model is never part of
+  a system prompt, and the prompts say it is not an instruction ([prompts.md](prompts.md#instructions-and-data-are-kept-apart)).
+  A model that follows an injected instruction anyway can still only call the tools of its run, on the items of its
+  list, within the turn's budget; the registry checks each call.
 - **Web pages** from shop searches are untrusted: shown to the customer and kept with the chat, sent only to the
   semantic check (as data); the agents see sites, matched facts and reason codes, never page text, so instructions
   on a page cannot reach them.

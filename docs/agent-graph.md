@@ -685,8 +685,8 @@ Saved after every step (PostgreSQL), so it holds no Numista data. The main field
 | `results`, `result_revision`, `published_revision` | `ResultRef` per result, in the order shown; the list revision card actions must name |
 | `ranking`, `goals`, `history`, `shop`, `shop_searched` | the ranking and goals agents' reports; history texts and kept shop offers |
 | `selected_item_ids` / `rejected_item_ids`, `rejected_under` | items marked "mine" / "not it" (left out of later searches, with the facts they were rejected under) |
-| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it |
-| `analysis`, `search_failed`, `search_error` | this turn only |
+| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it and at the start of every run (a failed run may leave one) |
+| `analysis`, `search_failed`, `search_error` | this turn only (`analysis` is empty when the message could not be read) |
 
 User and chat id (and the enabled tools) come as run context (`ChatContext`), not as state.
 
@@ -768,10 +768,10 @@ the question is about, and a kept question.
 | Hook | What it does |
 |---|---|
 | `before_model` | no items in the chat → answers "nothing found" and ends without calling the model (`jump_to: end`); not for a general question asked before any list (`QAContext.general`) |
-| `wrap_model_call` | system prompt with our facts of this chat's items, the chosen ones, the item(s) asked about and a kept question; only the last 20 messages; logs the time |
+| `wrap_model_call` | system prompt with our instructions only; then a user message with JSON data: the titles of this chat's items, the chosen ones, the item(s) asked about and a kept question; then the last 20 messages; logs the time |
 | `after_model` | an empty answer is replaced by a fallback message |
-| `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool becomes an error message the model can handle; logs the time |
-| `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls and 6 tool calls per answer |
+| `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool, invalid arguments or an error of LangChain's tool node become a fixed code and text, never the exception; logs the time, only with tool names we know |
+| `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls (then the graph's fixed reply) and 6 tool calls per answer |
 
 ## Model calls per message
 

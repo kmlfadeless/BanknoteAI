@@ -49,7 +49,7 @@ should be compared by scenario and turn, or replayed (below).
 Each row also carries `warnings` (never change the verdict), `error` (category, stage, exception type),
 `calls` (one entry per model call: turn, graph node or semantic step, outcome, error type, finish reason,
 native finish reason, tokens and cost) and `app_warnings` (application log templates such as
-"identification failed: %s", with only type names or allowlisted finish details as arguments). Exception
+"%s failed: %s", with only type names or allowlisted finish details as arguments). Exception
 messages, prompts, completions and provider payloads are never stored. Error categories:
 
 | Category | Meaning |

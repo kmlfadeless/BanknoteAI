@@ -102,7 +102,7 @@ def unrecovered(calls):
             and not c.get("recovered_by_retry")]
 
 
-STRUCTURED = {"ValidationError", "OutputParserException", "JSONDecodeError"}
+STRUCTURED = {"NoAnswer", "ValidationError", "OutputParserException", "JSONDecodeError"}
 
 
 def absorbed(calls, records):

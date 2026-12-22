@@ -35,7 +35,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from app.agent import countries, lookup, prompts
 from app.services import budget
 from app.tools.builtin import REVIEW_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool
 
 log = logging.getLogger(__name__)
 
@@ -170,7 +170,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: ReviewJob) -> 
             except Exception as error:
                 log.warning("review tool %s failed: %s", known_tool(call["name"], registry.names()),
                             type(error).__name__)
-                observation, status = {"error": type(error).__name__}, "error"
+                observation, status = failed_tool(), "error"
             review.steps.append({"tool": known_tool(call["name"], registry.names()), "outcome": status,
                                  **({"option": call.get("args", {}).get("option")}
                                     if call["name"] == "search_again" else {}),

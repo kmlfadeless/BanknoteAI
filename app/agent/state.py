@@ -34,7 +34,7 @@ class SearchState(TypedDict, total=False):
     method_choice: Method | None  # a click on "By photo" / "By description" (input of that run only)
     photo_offered: bool  # "By photo" is offered: after the era, until the first description
     photo_readings: list[dict] | None  # PhotoReading per photo (our model's words; input of that run only)
-    photo_failures: list[str] | None  # the last photos' failed readings: timeout / provider_error / invalid_output
+    photo_failures: list[str] | None  # the last photos' failed readings: timeout / provider_error / invalid_output / no_answer
     photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     not_mine_number: int | None  # "This is not mine" under the only item of a list (input of that run only)
@@ -89,6 +89,12 @@ class SearchState(TypedDict, total=False):
     presentation: dict  # how many were presented / considered, shared hypotheses (developer log)
     searched_keys: list[list]  # catalog requests already made in this chat (never pay twice for the same one)
     searched_pages: dict  # request key -> the ids it returned (data: short-term memory; ranked again, not re-requested)
+
+
+# "Input of that run only": every run starts without them. A node clears its own, but a run that failed on the way
+# never got there, and the next message must not press an old button again.
+RUN_INPUTS = ("period_choice", "method_choice", "photo_readings", "mine_number", "not_mine_number", "goal_request",
+              "goal_event", "show_held", "review_next", "verify_number", "more_search")
 
 
 @dataclass(frozen=True)

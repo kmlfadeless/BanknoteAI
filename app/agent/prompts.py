@@ -26,14 +26,16 @@ FOLDER = Path(__file__).resolve().parents[1] / "prompts"
 # version that introduced them; an entry holds from its version on, until a later one replaces it, so a version is
 # always checked against the contract of its own time and never has to be edited. The code may give a prompt more
 # values than its version uses: str.format ignores the others.
+# Every value filled in is our own (a kind, a phase, a rule, tool names): what comes from the customer, a photo, the web
+# or a model's reading is never a placeholder, it is sent as data in a user message.
 CONTRACTS = {"1.0.0": {
     "PHOTO_SYSTEM": "kind", "SAME_NOTE_SYSTEM": "kind",
     "DENOMINATION_RULE": "", "FIRST_DESCRIPTION_SYSTEM": "kind denomination_rule",
-    "ANALYZE_SYSTEM": "phase kind items objective asked denomination_rule",
+    "ANALYZE_SYSTEM": "phase kind denomination_rule",
     "OVERVIEW_SYSTEM": "kind", "OVERVIEW_SHORTER": "",
-    "CLARIFY_SYSTEM": "kind reason criteria missing",
+    "CLARIFY_SYSTEM": "kind reason",
     "REASON_TOO_BROAD": "", "REASON_TOO_MANY": "", "REASON_REJECTED": "",
-    "IDENTIFY_SYSTEM": "kind number example", "IDENTIFY_SHORTER": "", "IDENTIFY_THEMATIC": "kind themes exclusions",
+    "IDENTIFY_SYSTEM": "kind number example", "IDENTIFY_SHORTER": "", "IDENTIFY_THEMATIC": "kind",
     "QA_SYSTEM": "kind goals", "QA_HISTORY": "", "QA_SHOPPING": "tools again", "QA_NO_SHOPPING": "",
     "RANKING_AGENT": "task", "RANK_IDENTIFY": "", "RANK_LOOKUP": "", "RANK_THEMATIC": "",
     "SEARCH_AGENT": "", "REVIEW_AGENT": "", "GOAL_AGENT": "", "OFFER_CHECK": "",

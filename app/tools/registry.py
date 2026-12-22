@@ -90,6 +90,15 @@ def known_tool(name: object, names) -> str:
     return name if isinstance(name, str) and name in names else "unknown_tool"
 
 
+def failed_tool() -> dict:
+    """What a model is told about a tool that failed: our own words, never the exception (its text may carry provider
+    answers, addresses, keys or customer data). The type goes to our log."""
+    return {"error": "tool_failed", "description": TOOL_FAILED, "retry": False}
+
+
+TOOL_FAILED = "The tool failed. Go on with what you already have; the same call would fail again."
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """A registered tool: the LangChain tool itself (None: a capability flag) and what the server decides about it."""
@@ -171,9 +180,10 @@ class ToolRegistry:
 
     def call(self, name: str, arguments: dict, context: ToolContext,
              execute: Callable[[], Any] | None = None) -> Any:
-        """Run one tool call: the permission checked again, the turn's tool budget charged once, then the tool's own
-        `.invoke` (LangChain validates the arguments against its schema and injects the context), and our own log.
-        `execute`: when LangChain runs the tool itself (the QA agent's tool node), the call it makes."""
+        """Run one tool call: the permission checked again, the turn's tool budget charged once, the arguments checked
+        against the tool's schema, then the tool's own `.invoke` (LangChain injects the context), and our own log.
+        `execute`: when LangChain runs the tool itself (the QA agent's tool node), the call it makes. The arguments
+        are checked here in that case too: LangChain would answer the model with the raw validation error."""
         spec = self.check(name, context)
         turn = budget.current()
         if turn is not None:
@@ -181,13 +191,12 @@ class ToolRegistry:
                 turn.charge("tool_calls")
             except budget.BudgetExhausted as error:
                 raise ToolRefused(name, "tool budget of this message used up", "tool_budget") from error
-        if execute is None:  # the tool's own schema: the same check LangChain makes in `.invoke`, reported as ours
-            try:
-                spec.tool.args_schema.model_validate(arguments or {})
-            except ValidationError as error:
-                context.calls.append({"tool": name, "outcome": "refused", "ms": 0})
-                raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)",
-                                  "invalid_arguments") from error
+        try:  # the tool's own schema: the same check LangChain makes in `.invoke`, reported as ours
+            spec.tool.args_schema.model_validate(arguments or {})
+        except ValidationError as error:
+            context.calls.append({"tool": name, "outcome": "refused", "ms": 0})
+            raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)",
+                              "invalid_arguments") from error
         started = time.monotonic()
         outcome = "ok"
         try:

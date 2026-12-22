@@ -47,7 +47,7 @@ from app.agent import prompts, replies
 from app.services import budget, offers
 from app.services.quota import QuotaRefused
 from app.tools.builtin import GOAL_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool
 
 log = logging.getLogger(__name__)
 
@@ -598,7 +598,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> Go
                 observation, status, code = {"refused": error.reason}, "refused", error.code
             except Exception as error:
                 log.warning("goals tool %s failed: %s", name, type(error).__name__, exc_info=True)
-                observation, status = {"error": type(error).__name__}, "error"
+                observation, status = failed_tool(), "error"
             step = {"tool": name, "outcome": status}
             if isinstance(observation, dict) and isinstance(observation.get("outcome"), str):
                 step["result"] = observation["outcome"].split(";")[0][:40]

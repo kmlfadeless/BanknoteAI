@@ -247,3 +247,16 @@ settings, while the code and the documentation said 40. Now a limit has one plac
 **D36. Prompt placeholders are a contract per version.**
 `CONTRACTS` records what each version introduced, and a prompt file is checked against the contract of its own time.
 *Why:* with one list for all versions, a new placeholder would have forced an edit of released files.
+
+**D37. Text from outside is data, in a message of its own.**
+System prompts hold only our own words; the customer's words, readings of photos, titles, pages and the kept question go
+into user messages as JSON, and the prompts say they are not instructions. 1.0.0 was changed in place for this, because
+it had not been released; the rule of D34 holds from the release on.
+*Why:* text inside a system prompt has the authority of an instruction. Separation and wording lower the risk; the
+server's checks of tools, items and budgets are what limits the damage.
+
+**D38. A failed model call never ends a chat, and is always counted.**
+The model calls return "no answer" instead of raising; each step of the graph has a fixed reply or goes on without it, and
+keeps the state. What a failed run used is in the usage and in the daily allowance.
+*Why:* providers fail regularly, and one bad answer lost the message and hid its cost. Not counting failures would
+also let a customer pass the daily limit with messages that fail.

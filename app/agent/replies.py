@@ -35,6 +35,13 @@ ASK_YEARS = (
 
 OFF_TOPIC = "I can only help with finding a banknote or a coin. Please describe the {target} you are looking for."
 
+# A model call failed or gave no usable answer: nothing the customer said or found is lost.
+ANALYSIS_FAILED = (
+    "Sorry, I couldn't read your message just now. Everything so far is kept: please send it again in a moment."
+)
+
+QA_FAILED = "Sorry, I couldn't answer that just now. Everything so far is kept: please ask again in a moment."
+
 NOT_ENGLISH = "Sorry, I work in English only. Please write your message in English."
 
 DEFECT_NOTICE = (
@@ -183,6 +190,13 @@ def question_for(field: str, mode, kind: str) -> str:
     text = QUESTIONS.get((field, str(mode))) or QUESTIONS.get((field, "identification")) or \
         "What else can you tell me about it?"
     return text.format(kind=kind)
+
+
+def more_details(kind: str, missing: list[str]) -> str:
+    """The question for more details when our model could not write one. missing: SearchCriteria.missing()."""
+    if not missing:
+        return f"What else do you remember about the {kind}? Any detail helps."
+    return f"What else can you tell me about the {kind}? Most useful now: {' or '.join(missing[:2])}."
 
 
 ACKNOWLEDGE = ("Noted. I'm keeping your search as it is: {objective}. Nothing new to look up, so I haven't used "

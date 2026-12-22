@@ -218,7 +218,7 @@ def test_the_photo_tool_describes_the_verdicts_it_returns():
 
 # --- The question agent's instructions follow its tools ------------------------------------------------------------------
 def qa_prompt(tavily, openrouter, listed=True):
-    RecordingModel.offered, RecordingModel.prompts = [], []
+    RecordingModel.offered, RecordingModel.prompts, RecordingModel.data = [], [], []
     search = offers.OfferSearch(tavily, openrouter, "https://or.example", "m", session=Session())
     goals = goal_agent.GoalJob(kind="banknote", items={}, country="DE", wants={}, event={"type": "conversation"},
                                user_id="u", history_writer=None, offer_search=search, allowance=None)
@@ -238,7 +238,7 @@ def test_the_question_agent_hears_only_of_the_tools_it_has(keys, listed):
     assert ("the other provider" in prompt) == (len(available) == 2)
     assert ("You cannot search shops" in prompt) == (not available)
     assert ("write_history" in prompt) == ("write_history" in offered) == listed
-    assert "{" not in prompt.split("Items of this chat")[0]
+    assert "{" not in prompt  # every placeholder is filled, and no JSON data is in the instructions
 
 
 def test_the_question_agent_points_to_the_new_message_not_to_a_card():

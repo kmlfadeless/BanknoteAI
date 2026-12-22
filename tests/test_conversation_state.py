@@ -9,7 +9,7 @@
 """
 
 from app.agent import countries, replies
-from app.agent.llm import describe_criteria
+from app.agent.llm import criteria_facts
 from app.agent.overview import of_currency, of_value
 from app.agent.schemas import (
     CriteriaUpdate,
@@ -272,7 +272,7 @@ def test_the_customers_place_wording_is_kept_next_to_the_codes(chat):
     chat.say("a note from Tsarist Russia", intent="describe", criteria_update={"place": "Tsarist Russia"})
     criteria = chat.state()["criteria"]
     assert criteria["countries"] == ["russian_empire"] and criteria["place_words"] == "Tsarist Russia"
-    assert "Tsarist Russia" in describe_criteria(SearchCriteria(**criteria))  # the context our model is given
+    assert "Tsarist Russia" in str(criteria_facts(SearchCriteria(**criteria)))  # the context our model is given
 
 
 def test_a_region_restricts_the_issuer_instead_of_replacing_it(chat):

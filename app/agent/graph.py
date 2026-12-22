@@ -17,9 +17,10 @@ item ids; replies keep only references (app/agent/render.py).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -32,7 +33,7 @@ from langgraph.types import Checkpointer
 from app.agent import countries, evidence, goal_agent, overview, prompts, render, replies, vision
 from app.agent.catalog import Catalog, CatalogError, numista_url
 from app.agent.compare import Comparator
-from app.agent.llm import Brain, describe_criteria
+from app.agent.llm import Brain, NoAnswer, criteria_facts
 from app.agent.memory import ShortTermMemory
 from app.agent.middleware import QAContext
 from app.agent.periods import search_years, valid_years
@@ -50,12 +51,14 @@ from app.agent.schemas import (
 from app.domain.denomination import face_value
 from app.domain.objective import ConstraintStatus, SearchMode, SearchObjective
 from app.knowledge.retriever import search_knowledge
-from app.services import budget, dialogue, evaluation, offers, search_flow
+from app.services import budget, dialogue, evaluation, failures, offers, search_flow
 from app.services.enrichment import attach_pictures
 from app.services.search_flow import unavailable_reply
 from app.tools import build_registry
 from app.tools.registry import ToolContext, ToolRegistry
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, ChatContext, SearchState
+
+log = logging.getLogger(__name__)
 
 AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
 
@@ -136,7 +139,8 @@ def looks_english(text: str) -> bool:
 
 
 def _analysis(state: SearchState) -> InputAnalysis:
-    return InputAnalysis(**state["analysis"])
+    """The reading of the current message; nothing stated when there is none (it could not be read)."""
+    return InputAnalysis(**(state.get("analysis") or {"intent": "describe"}))
 
 
 def _criteria(state: SearchState) -> SearchCriteria:
@@ -317,10 +321,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
         )
         # The analyzer sees what we know so far (our own data: the objective, the criteria, the fields we asked):
         # one structured call reads the message in that context; local code below validates and applies it.
-        known = objective_of(state).summary() | {"details": json.loads(describe_criteria(_criteria(state)))}
+        known = objective_of(state).summary() | {"details": criteria_facts(_criteria(state))}
         history = [render.for_model(m) for m in state["messages"]]  # without N# and record links (D27)
         analysis = deps.brain.analyze(history, state["phase"], state.get("item_kind"), items,
                                       objective=known)
+        if analysis is None:  # the model failed: the search, an open question and kept results stay as they are
+            return {**_say(replies.ANALYSIS_FAILED), "analysis": None}
         return {"analysis": analysis.model_dump(), "search_failed": False, "agent_question": None,
                 "search_decision": None, "photo_offered": False}
 
@@ -464,7 +470,13 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
         return {**update, **_say(text), "not_mine_number": None}
 
     def ask_more_details(state: SearchState) -> dict:
-        return _say(deps.brain.clarification_question(state["item_kind"], _criteria(state), prompts.REASON_REJECTED))
+        return _say(question_for_details(state, prompts.REASON_REJECTED))
+
+    def question_for_details(state: SearchState, reason: str, settled: Collection[str] = ()) -> str:
+        """Our model's question; a fixed one when it could not write one."""
+        kind, criteria = state["item_kind"], _criteria(state)
+        return deps.brain.clarification_question(kind, criteria, reason, settled) \
+            or replies.more_details(kind, criteria.missing(settled))
 
     def ask_clarification(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """ONE question. Chosen by the clarification policy (a fixed, field-specific question: no LLM call), or by the
@@ -489,8 +501,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
                     "objective": objective.model_dump(mode="json"), "clarification_rounds": rounds}
         too_many = len(state.get("catalog_hits", [])) > MAX_RESULTS_SHOWN
         reason = prompts.REASON_TOO_MANY if too_many else prompts.REASON_TOO_BROAD
-        return {**_say(deps.brain.clarification_question(state["item_kind"], _criteria(state), reason,
-                                                         dialogue.settled_fields(objective))),
+        return {**_say(question_for_details(state, reason, dialogue.settled_fields(objective))),
                 "clarification_rounds": rounds}
 
     def acknowledge(state: SearchState) -> dict:
@@ -520,6 +531,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
         else:
             found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary(),
                                         description=_customer_words(state))
+            if found is None:  # the model failed: the hypotheses made from the same facts stay (a change of the
+                # facts has dropped them already: apply_message), and the lookup works without any
+                found = [i for i in map(Identification.model_validate, state.get("identifications") or [])
+                         if i.source != "reference"]
         found += search_flow.reference_hypotheses(criteria, objective, found, tools_on(runtime))
         return {"identifications": [i.model_dump() for i in found], "photo_hypotheses": None}
 
@@ -968,10 +983,19 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
             goals=job if screen else None, goal_note=goal_note(job) if screen else "",
         )
         conversation = [render.for_model(m) for m in state["messages"] if isinstance(m, (HumanMessage, AIMessage))]
-        result = deps.qa_agent.invoke({"messages": conversation}, context=context)
+        failed = False
+        try:
+            last = deps.qa_agent.invoke({"messages": conversation}, context=context)["messages"][-1]
+            text = str(last.text).strip() if isinstance(last, AIMessage) else ""
+            if not text:
+                raise NoAnswer
+        except Exception as error:  # a reply, not a failed chat; what its tools already wrote or found is kept
+            log.warning("question answering failed: %s", type(error).__name__)
+            failures.record(runtime.context.chat_id, "model: qa", error)
+            text, failed = replies.QA_FAILED, True
         update = goal_update(state, job) if screen else {"messages": []}
-        answer = _say(str(result["messages"][-1].content))["messages"]
-        return {**update, "messages": [*answer, *update["messages"]], "pending_question": None}
+        return {**update, "messages": [*_say(text)["messages"], *update["messages"]],
+                **({} if failed else {"pending_question": None})}  # kept for the next try
 
     def verify_candidate(state: SearchState, runtime: Runtime[ChatContext]) -> dict:
         """"Check in catalog" under an AI suggestion: ONE targeted lookup for that suggestion only (none when the
@@ -1041,6 +1065,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
         return "analyze_input" if looks_english(_last_customer_text(state)) else "reply_not_english"
 
     def route_after_analysis(state: SearchState) -> str:
+        if state.get("analysis") is None:
+            return END  # the message could not be read: answered already
         analysis = _analysis(state)
         phase = state["phase"]
         if analysis.intent == "not_english":
@@ -1212,7 +1238,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa:
     graph.add_edge("set_item_kind", END)
     graph.add_edge("set_era", "ask_description")
     graph.add_edge("set_method", END)
-    graph.add_conditional_edges("analyze_input", route_after_analysis, after_analysis)
+    graph.add_conditional_edges("analyze_input", route_after_analysis, [*after_analysis, END])
     graph.add_conditional_edges("defect_notice", route_after_analysis, after_analysis[2:])
     decided = ["ask_clarification", "ask_period", "ask_years", "name_currency", "acknowledge", "explain_insufficient",
                "identify_item", "rerank_held"]

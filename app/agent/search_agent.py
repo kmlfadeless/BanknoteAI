@@ -34,7 +34,7 @@ from app.agent.compare import Comparator
 from app.agent.schemas import Identification, ItemKind, SearchCriteria
 from app.services import budget
 from app.tools.builtin import SEARCH_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, failed_tool, known_tool
 
 log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
@@ -253,7 +253,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
             except Exception as error:  # a tool failure is an observation, not a crash
                 log.warning("search tool %s failed: %s", known_tool(call["name"], registry.names()),
                             type(error).__name__)
-                observation, status = {"error": type(error).__name__}, "error"
+                observation, status = failed_tool(), "error"
             agent_run.steps.append({"tool": known_tool(call["name"], registry.names()), "args": _safe_args(call.get("args")),
                                     "outcome": status})
             if call["name"] in KNOWLEDGE_TOOLS and status == "ok":

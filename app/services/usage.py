@@ -8,7 +8,7 @@ Cost, honestly:
 - "price_table": tokens times a price table given in code (none in the app; "model=input/output USD per million
   tokens"), marked as an estimate with the table's version;
 - "unknown": neither is available. Totals say how many calls had no cost ("incomplete").
-Never guessed. No message content, keys or other customers' data are recorded: counts, durations, model names.
+Never guessed. Every record names the prompt version it was made with. No message content, keys or other customers' data are recorded: counts, durations, model names.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
+
+from app.agent import prompts
 
 ROLES = {  # graph node -> role (a call may name its own: metadata "usage_role", e.g. the offer check)
     "analyze_input": "analysis", "merge_criteria": "analysis", "ask_clarification": "clarification",
@@ -65,6 +67,7 @@ class ModelCall:
     cost_source: str = "unknown"  # provider | price_table | unknown
     error: bool = False
     paid_by: str = "ai"  # ai (USD), or credits: a provider with its own allowance (Tavily), no USD
+    prompt_version: str = field(default_factory=prompts.version)  # the active one when the call was made
 
 
 @dataclass(eq=False)  # hashable by identity: LangChain puts callback handlers in sets when merging configs
@@ -73,7 +76,7 @@ class UsageRecorder(BaseCallbackHandler):
     calls: list[ModelCall] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self._open: dict[UUID, tuple[float, str, str]] = {}
+        self._open: dict[UUID, tuple[float, ModelCall]] = {}
         self._lock = threading.Lock()
 
     def on_chat_model_start(self, serialized: dict, messages: list, *, run_id: UUID, metadata: dict | None = None,
@@ -83,7 +86,7 @@ class UsageRecorder(BaseCallbackHandler):
         model = metadata.get("ls_model_name") or (serialized.get("kwargs") or {}).get("model_name") or "unknown"
         role = metadata.get("usage_role") or ROLES.get(node, node or "other")
         with self._lock:
-            self._open[run_id] = (time.monotonic(), role, str(model))
+            self._open[run_id] = (time.monotonic(), ModelCall(role=role, model=str(model)))
 
     def on_custom_event(self, name: str, data: Any, *, run_id: UUID, **kwargs: Any) -> None:
         """A provider request made outside LangChain (app/services/offers.py _report_usage)."""
@@ -100,9 +103,7 @@ class UsageRecorder(BaseCallbackHandler):
             self.calls.append(call)
 
     def on_llm_end(self, response, *, run_id: UUID, **kwargs: Any) -> None:
-        with self._lock:
-            started, role, model = self._open.pop(run_id, (time.monotonic(), "other", "unknown"))
-        call = ModelCall(role=role, model=model, ms=round((time.monotonic() - started) * 1000))
+        call = self._finished(run_id)
         try:
             message = response.generations[0][0].message
             usage = getattr(message, "usage_metadata", None) or {}
@@ -110,18 +111,32 @@ class UsageRecorder(BaseCallbackHandler):
             reported = ((message.response_metadata or {}).get("token_usage") or {}).get("cost")
         except (AttributeError, IndexError, TypeError):
             reported = None
-        if isinstance(reported, (int, float)):
-            call.cost_usd, call.cost_source = float(reported), "provider"
-        elif (estimate := self.prices.cost(model, call.tokens_in, call.tokens_out)) is not None:
-            call.cost_usd, call.cost_source = estimate, "price_table"
-        with self._lock:
-            self.calls.append(call)
+        self._add(call, reported)
 
     def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
+        """A failed call. One cut off at the output limit was answered and is paid: its error carries the usage."""
+        from app.agent.llm import finish_details
+
+        call = self._finished(run_id)
+        call.error = True
+        completion = getattr(error, "completion", None)
+        paid = finish_details(completion) if completion is not None else {}
+        call.tokens_in, call.tokens_out = int(paid.get("prompt_tokens") or 0), int(paid.get("completion_tokens") or 0)
+        self._add(call, paid.get("cost"), estimate=bool(paid.get("prompt_tokens")))
+
+    def _finished(self, run_id: UUID) -> ModelCall:
         with self._lock:
-            started, role, model = self._open.pop(run_id, (time.monotonic(), "other", "unknown"))
-            self.calls.append(ModelCall(role=role, model=model, error=True,
-                                        ms=round((time.monotonic() - started) * 1000)))
+            started, call = self._open.pop(run_id, (time.monotonic(), ModelCall(role="other", model="unknown")))
+        call.ms = round((time.monotonic() - started) * 1000)
+        return call
+
+    def _add(self, call: ModelCall, reported: object, estimate: bool = True) -> None:
+        if isinstance(reported, (int, float)):
+            call.cost_usd, call.cost_source = float(reported), "provider"
+        elif estimate and (cost := self.prices.cost(call.model, call.tokens_in, call.tokens_out)) is not None:
+            call.cost_usd, call.cost_source = cost, "price_table"
+        with self._lock:
+            self.calls.append(call)
 
     def summary(self, turn: dict | None = None) -> dict:
         """One message's usage: per role, totals, catalog / Commons requests and tools from the turn budget."""
@@ -143,6 +158,7 @@ class UsageRecorder(BaseCallbackHandler):
         events = (turn or {}).get("events", [])
         return {
             "models": sorted({c.model for c in models_}),
+            "prompt_version": self.calls[0].prompt_version if self.calls else prompts.version(),
             "model_calls": len(models_),
             "web_searches": {r: n for r in WEB_SEARCH_ROLES if (n := sum(1 for c in self.calls if c.role == r))},
             "tokens_in": sum(c.tokens_in for c in self.calls),

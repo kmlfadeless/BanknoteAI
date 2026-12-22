@@ -149,7 +149,7 @@ def test_every_denomination_example_the_model_is_given_parses_to_the_intended_va
 def test_both_extractions_carry_the_denomination_and_sides_contract():
     from app.agent import prompts
     first = prompts.FIRST_DESCRIPTION_SYSTEM.format(kind="coin", denomination_rule=prompts.DENOMINATION_RULE)
-    follow = prompts.ANALYZE_SYSTEM.format(phase="describe", kind="coin", items="", objective="{}", asked="nothing",
+    follow = prompts.ANALYZE_SYSTEM.format(phase="describe", kind="coin",
                                            denomination_rule=prompts.DENOMINATION_RULE)
     assert prompts.DENOMINATION_RULE in first and prompts.DENOMINATION_RULE in follow
     assert "also when no side is named" in first  # what is shown is kept without a named side
@@ -248,12 +248,12 @@ def test_a_cut_off_hypothesis_answer_is_asked_for_once_more_smaller():
 
 def test_the_smaller_attempt_is_the_only_one():
     model = _Model(_cut_off(), _cut_off(), {"items": []})
-    assert _identify(model) == [] and len(model.systems) == 2
+    assert _identify(model) is None and len(model.systems) == 2
 
 
 def test_other_failures_are_not_retried():
     model = _Model(RuntimeError("provider down"), {"items": []})
-    assert _identify(model) == [] and len(model.systems) == 1
+    assert _identify(model) is None and len(model.systems) == 1  # None: failed; []: nothing fits
 
 
 def test_every_model_call_has_an_output_limit():

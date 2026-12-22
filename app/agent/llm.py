@@ -3,18 +3,25 @@
 Nothing from the catalog (Numista) is ever passed in here: the LLM provider only gets the customer's messages, our
 own texts and data (the criteria collected from the customer, our identification facts) and, for the offer check,
 web search results as untrusted data.
+
+Instructions and data are kept apart: the system message holds our own words only; what comes from the customer or was
+derived from it is a user message (`data_message`: JSON; the conversation as it is).
+
+Failures: a call that fails, is cut off or has no usable answer never raises out of `analyze`, `clarification_question`,
+`identify` and `overview`: it is logged, recorded for the developer log (type only) and answered with None, and the
+graph goes on without it. `history` and `judge_offers` raise: their callers report the failure as an outcome.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
 import logging
+from collections.abc import Callable, Collection
 from typing import Literal, Protocol
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import RunnableLambda
+from langchain_core.runnables import RunnableLambda, ensure_config
 from langchain_core.utils.function_calling import convert_to_openai_function
 from openai import LengthFinishReasonError
 from pydantic import BaseModel, Field
@@ -22,6 +29,7 @@ from pydantic import BaseModel, Field
 from app.agent import countries, prompts
 from app.agent.schemas import (CurrencyOverview, FirstDescription, Identification, Identifications, InputAnalysis,
                                SearchCriteria)
+from app.services import failures
 
 log = logging.getLogger(__name__)
 
@@ -30,21 +38,32 @@ HISTORY_CHARS = 200  # each earlier message is cut to this (our long replies say
 DESCRIPTION_CHARS = 1500  # the customer's own words given to the identification (latest kept)
 
 
+class NoAnswer(ValueError):
+    """The model answered without the structured answer or the text it was asked for."""
+
+
+def data_message(**data) -> HumanMessage:
+    """Data for the model, apart from the instructions: JSON, so text in it cannot end the data and start anything."""
+    return HumanMessage(json.dumps(data, ensure_ascii=False, default=str))
+
+
 class Brain(Protocol):
     def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
-                objective: dict | None = None) -> InputAnalysis:
-        """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked)."""
+                objective: dict | None = None) -> InputAnalysis | None:
+        """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked).
+        None: the message could not be read (the model failed)."""
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str,
-                               settled: Collection[str] = ()) -> str: ...
+                               settled: Collection[str] = ()) -> str | None:
+        """None: the model failed (the graph asks a fixed question)."""
 
     def history(self, kind: str, items: list[dict], detail: bool) -> dict[int, str]: ...
 
     def judge_offers(self, facts: dict, candidates: list[dict]) -> dict[int, dict]: ...
 
     def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
-                 description: str = "") -> list[Identification]:
-        """The LLM's own ranked hypotheses of what the item is (no catalog data involved), from the structured
+                 description: str = "") -> list[Identification] | None:
+        """None: the model failed (an empty list: it knows nothing that fits). The LLM's own ranked hypotheses of what the item is (no catalog data involved), from the structured
         criteria (the customer's facts) and the customer's own words (description: their messages, corrections
         included); for a thematic search, items that show the theme (objective: SearchObjective.summary())."""
 
@@ -52,13 +71,13 @@ class Brain(Protocol):
         """The currency the customer asks about in general (no catalog data involved)."""
 
 
-def describe_criteria(criteria: SearchCriteria) -> str:
-    """The criteria for a prompt, with country names instead of codes."""
+def criteria_facts(criteria: SearchCriteria) -> dict:
+    """The criteria as data for a model, with country names instead of codes."""
     data = criteria.model_dump(exclude_defaults=True)
     for name in ("countries", "related_countries", "regions"):
         if name in data:
             data[name] = [countries.name_of(code) for code in data[name]]
-    return json.dumps(data, ensure_ascii=False)
+    return data
 
 
 def finish_details(completion) -> dict:
@@ -174,96 +193,102 @@ class LlmBrain:
     def _overview(self):
         return self._for("overview", CurrencyOverview)
 
+    def _answer(self, role: str, model, messages: list, read: Callable = lambda answer: answer, shorter: str = ""):
+        """The model's answer after `read`, or None when there is none. shorter: added to the instructions for ONE more
+        attempt when an answer was cut off at the output limit (a model looping in JSON mode). Never more."""
+        system, *rest = messages
+        for attempt, extra in enumerate(("", shorter) if shorter else ("",), 1):
+            try:
+                answer = model.invoke([SystemMessage(str(system.content) + extra), *rest])
+                if answer is None:
+                    raise NoAnswer
+                return read(answer)
+            except LengthFinishReasonError as error:
+                log.warning("%s cut off at the output limit (attempt %d): %s", role, attempt,
+                            finish_details(error.completion))
+                last = error
+            except Exception as error:
+                log.warning("%s failed: %s", role, type(error).__name__)
+                last = error
+                break
+        self._failed(role, last)
+        return None
+
+    def _failed(self, role: str, error: Exception) -> None:
+        """For the developer log: the step and the exception's type, with the chat of the running graph."""
+        failures.record((ensure_config().get("configurable") or {}).get("thread_id"), f"model: {role}", error)
+
     def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
-                objective: dict | None = None) -> InputAnalysis:
+                objective: dict | None = None) -> InputAnalysis | None:
         objective = objective or {}
         if is_first_description(phase, items, objective) and messages:
             # Nothing to relate the message to yet: a compact extraction of the last message only.
             system = SystemMessage(prompts.FIRST_DESCRIPTION_SYSTEM.format(kind=kind or "banknote or coin",
                                                                            denomination_rule=prompts.DENOMINATION_RULE))
-            return self._first_reader.invoke([system, HumanMessage(str(messages[-1].content))]).to_analysis()
+            return self._answer("analysis", self._first_reader, [system, HumanMessage(str(messages[-1].content))],
+                                read=lambda answer: answer.to_analysis())
         system = SystemMessage(prompts.ANALYZE_SYSTEM.format(
-            phase=phase, kind=kind or "not chosen yet", items=items or "none",
-            denomination_rule=prompts.DENOMINATION_RULE,
-            objective=json.dumps({k: v for k, v in objective.items() if k != "asked"}, ensure_ascii=False),
-            asked=", ".join(objective.get("asked") or []) or "nothing"))
+            phase=phase, kind=kind or "not chosen yet", denomination_rule=prompts.DENOMINATION_RULE))
+        context = data_message(listed=items or "none", known={k: v for k, v in objective.items() if k != "asked"},
+                               last_question_about=objective.get("asked") or "nothing")
         history = [m if len(str(m.content)) <= HISTORY_CHARS or m is messages[-1]
                    else m.model_copy(update={"content": str(m.content)[:HISTORY_CHARS] + " ..."})
                    for m in messages[-HISTORY_FOR_ANALYSIS:]]
-        return self._analyzer.invoke([system, *history])
+        return self._answer("analysis", self._analyzer, [system, context, *history])
 
     def history(self, kind: str, items: list[dict], detail: bool) -> dict[int, str]:
         """Short introductions (several items, one request) or a fuller story (one item), from OUR OWN
         identification facts only (app/agent/goal_agent.py). Errors reach the caller (the tool reports them)."""
         system = prompts.HISTORY_SYSTEM.format(length=prompts.HISTORY_DETAIL if detail else prompts.HISTORY_INTRO)
         answer = self._for("history", HistoryNotes).invoke(
-            [SystemMessage(system), HumanMessage(json.dumps({"kind": kind, "items": items}, ensure_ascii=False))],
+            [SystemMessage(system), data_message(kind=kind, items=items)],
             config={"metadata": {"usage_role": "history_writer"}})
+        if answer is None:
+            raise NoAnswer
         wanted = {item["number"] for item in items}
-        return {n.number: n.text.strip() for n in (answer.notes if answer else [])
-                if n.number in wanted and n.text.strip()}
+        return {n.number: n.text.strip() for n in answer.notes if n.number in wanted and n.text.strip()}
 
     def judge_offers(self, facts: dict, candidates: list[dict]) -> dict[int, dict]:
         """Which web search results are single offers of this item (app/services/offers.py). The pages' titles and
-        snippets are untrusted data, sent as JSON in the user message; the answer is labels only."""
+        snippets are untrusted data, sent as JSON in the user message; the answer is labels only. Errors reach the
+        caller (the check counts as unavailable)."""
         answer = self._for("offers", OfferVerdicts).invoke(
-            [SystemMessage(prompts.OFFER_CHECK),
-             HumanMessage(json.dumps({"item": facts, "pages": candidates}, ensure_ascii=False))],
+            [SystemMessage(prompts.OFFER_CHECK), data_message(item=facts, pages=candidates)],
             config={"metadata": {"usage_role": "offer_check"}})
+        if answer is None:
+            raise NoAnswer
         wanted = {c["id"] for c in candidates}
-        return {v.id: v.model_dump() for v in (answer.verdicts if answer else []) if v.id in wanted}
+        return {v.id: v.model_dump() for v in answer.verdicts if v.id in wanted}
 
     def clarification_question(self, kind: str, criteria: SearchCriteria, reason: str,
-                               settled: Collection[str] = ()) -> str:
+                               settled: Collection[str] = ()) -> str | None:
         """settled: fields the customer cannot answer or does not care about (never asked again)."""
-        system = SystemMessage(prompts.CLARIFY_SYSTEM.format(
-            kind=kind, reason=reason, criteria=describe_criteria(criteria),
-            missing=", ".join(criteria.missing(settled)) or "anything that makes it more specific",
-        ))
-        return str(self._model.invoke([system, HumanMessage("Write the question.")]).content)
+        def text(answer) -> str:
+            if not (question := str(answer.text).strip()):
+                raise NoAnswer
+            return question
+        system = SystemMessage(prompts.CLARIFY_SYSTEM.format(kind=kind, reason=reason))
+        facts = data_message(known=criteria_facts(criteria), missing_details=criteria.missing(settled))
+        return self._answer("clarification", self._model, [system, facts], read=text)
 
     def identify(self, kind: str, criteria: SearchCriteria, objective: dict | None = None,
-                 description: str = "") -> list[Identification]:
+                 description: str = "") -> list[Identification] | None:
         system = prompts.IDENTIFY_SYSTEM.format(kind=kind, number="Pick" if kind == "banknote" else "KM",
                                                 example="P-222" if kind == "banknote" else "KM#129")
+        facts = {"customer_facts": criteria_facts(criteria), "customer_words": description[-DESCRIPTION_CHARS:]}
         if objective and objective.get("mode") == "thematic_search" and objective.get("themes"):
-            excluded = objective.get("excluded_themes") or []
-            system += prompts.IDENTIFY_THEMATIC.format(
-                kind=kind, themes=" and ".join(objective["themes"]),
-                exclusions=f" (but not {', '.join(excluded)})" if excluded else "")
-        facts = HumanMessage(f"Facts the customer gave: {describe_criteria(criteria)}\n"
-                             f"The customer's own words (latest last): {description[-DESCRIPTION_CHARS:] or '-'}")
-        # One bounded recovery: an answer cut off at the output limit is asked for once more, smaller. Never more.
-        for attempt, extra in enumerate(("", prompts.IDENTIFY_SHORTER)):
-            try:
-                result = self._identifier.invoke([SystemMessage(system + extra), facts])
-            except LengthFinishReasonError as error:
-                log.warning("identification cut off at the output limit (attempt %d): %s", attempt + 1,
-                            finish_details(error.completion))
-                continue
-            except Exception as error:  # the search still works without it, only the ranking is weaker
-                log.warning("identification failed: %s", type(error).__name__)
-                return []
-            return [i.model_copy(update={"source": "model"}) for i in result.items[:5]]
-        return []
-
+            system += prompts.IDENTIFY_THEMATIC.format(kind=kind)
+            facts |= {"themes": objective["themes"], "excluded_themes": objective.get("excluded_themes") or []}
+        return self._answer(
+            "identification", self._identifier, [SystemMessage(system), data_message(**facts)],
+            read=lambda answer: [i.model_copy(update={"source": "model"}) for i in answer.items[:5]],
+            shorter=prompts.IDENTIFY_SHORTER)
 
     def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
         """The currency the customer asks about (country, name in catalog titles, years): our LLM's own knowledge."""
-        said = HumanMessage(f"What the customer said: {describe_criteria(criteria)}")
-        # One bounded recovery, as for the identification: an answer cut off at the output limit (a model looping in
-        # JSON mode) is asked for once more, shorter. Never more.
-        for attempt, extra in enumerate(("", prompts.OVERVIEW_SHORTER)):
-            try:
-                return self._overview.invoke([SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind) + extra), said])
-            except LengthFinishReasonError as error:
-                log.warning("currency overview cut off at the output limit (attempt %d): %s", attempt + 1,
-                            finish_details(error.completion))
-                continue
-            except Exception as error:
-                log.warning("currency overview failed: %s", type(error).__name__)
-                return None
-        return None
+        return self._answer("overview", self._overview, [SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind)),
+                                                         data_message(customer_facts=criteria_facts(criteria))],
+                            shorter=prompts.OVERVIEW_SHORTER)
 
 
 # The most output tokens one call may produce (hidden reasoning included). Without a limit a runaway answer can run to
