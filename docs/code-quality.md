@@ -9,6 +9,7 @@ Static analysis of BanknoteAI: what runs, what blocks a deployment, and the find
 | Command | Tools | In CI |
 |---|---|---|
 | `make lint` | Ruff (unused code, common mistakes, security, complexity), Pylint R0801 (duplicated code), and the check of `config.yaml` and all prompt versions | **blocks** |
+| – | Gitleaks: secrets in the whole git history (job `secrets-scan`) | **blocks**, before the image is built |
 | `make hooks` | the pre-commit hooks below, for this clone | – |
 | `make quality-report` | Radon (complexity), module sizes, Vulture (possibly unused code), shorter duplicates | advisory, on the run's summary page |
 | `make audit` | pip-audit (known vulnerabilities, needs the network) | advisory, with a warning |
@@ -19,7 +20,7 @@ the ones in that image. The optional `e5` packages are not in it, so they are no
 
 ## Pre-commit hooks
 
-`make hooks` installs them once per clone (`.pre-commit-config.yaml`). It needs uv and a running Docker. They check the
+`make hooks` installs them once per clone (`.pre-commit-config.yaml`). It needs uv, and Gitleaks or a running Docker. They check the
 staged changes, and a finding stops the commit:
 
 | Hook | Runs for | Time |
@@ -27,12 +28,17 @@ staged changes, and a finding stops the commit:
 | Ruff | staged Python files | under 1 s |
 | YAML, configuration and prompt versions | YAML files, `config.py`, `prompts.py` | about 1 s |
 | Duplicated code | Python files of the app | about 8 s: it compares all modules |
-| Secrets (Gitleaks) | every commit | about 1 s |
+| Secrets (Gitleaks) | every commit | under 1 s native, about 1 s in Docker |
 
 - The first three are the checks of `make lint` (`scripts/check.sh`) with the versions of `uv.lock`, run by uv in
   `.venv-hooks`. The tests, the image and the reports stay in CI.
-- Gitleaks runs from its official Docker image, pinned by digest; without Docker the commit stops. Made-up credentials
-  in tests are allowed one by one in `.gitleaks.toml`. **CI does not scan for secrets**, so this hook is the only check.
+- `scripts/secrets.sh` uses the `gitleaks` on the `PATH` when it can run (version 8.19 or later; on Windows for example
+  `winget install Gitleaks.Gitleaks`). If it is not installed or the system blocks it, the official Docker image is
+  used, pinned by digest. With neither, the commit stops. A linked git worktree needs the native one.
+- Made-up credentials in tests are allowed one by one in `.gitleaks.toml`, for the hook and for CI.
+- CI scans the full history again, so a skipped hook does not let a secret through to an image. **A secret that was
+  pushed is exposed all the same: revoke it**, removing the commit is not enough.
+- To update Gitleaks, change the version and checksum in `deploy.yml` and the image in `scripts/secrets.sh` together.
 - `make hooks-run` runs all hooks on all files. Gitleaks then still looks at staged changes only.
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 

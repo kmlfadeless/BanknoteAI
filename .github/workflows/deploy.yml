@@ -1,6 +1,6 @@
 # Deployment of the main branch to https://banknote.lozhkin.dev (Contabo VPS)
 #
-#   every push / pull request to main -> build the image, run the tests, check that the app starts (no secrets)
+#   every push / pull request to main -> scan for secrets, build the image, run the tests, check that the app starts (no secrets)
 #   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
 #
 # Publishing and deploying run only in the production repository (kmlfadeless/BanknoteAI). A copy of this
@@ -25,8 +25,36 @@ env:
   IMAGE: ghcr.io/kmlfadeless/banknoteai
 
 jobs:
+  # Blocking: no image is built, published or deployed when it fails. The gitleaks CLI scans the whole git history (a few
+  # seconds), as in the infrastructure repository; rules and allowed made-up values: .gitleaks.toml.
+  secrets-scan:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GITLEAKS_VERSION: 8.30.1 # the same as in scripts/secrets.sh
+      # sha256 of gitleaks_<version>_linux_x64.tar.gz from the release's checksums file; update both together.
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" gitleaks
+      # Findings fail the job; secrets are redacted in the output.
+      - name: gitleaks (all commits)
+        run: '"${RUNNER_TEMP}/gitleaks" git --redact --verbose --no-banner --config .gitleaks.toml .'
+
   image:
     name: Build (and push) the image
+    needs: secrets-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

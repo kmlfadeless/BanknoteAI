@@ -219,7 +219,8 @@ fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) 
 production image plus the development packages (the Dockerfile's `test` stage).
 
 **Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
-installs pre-commit hooks with the same checks plus secret detection (needs uv and Docker). `make quality-report` (complexity, module
+installs pre-commit hooks with the same checks plus secret detection (needs uv, and Gitleaks or Docker).
+CI also scans the whole history for secrets before it builds the image. `make quality-report` (complexity, module
 size, possibly unused code) and `make audit` (known vulnerabilities) only report. Rules and current findings:
 [docs/code-quality.md](docs/code-quality.md).
 
