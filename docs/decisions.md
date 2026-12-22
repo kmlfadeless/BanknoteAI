@@ -179,6 +179,8 @@ be sent. The N# and links stay where they are needed: catalog lookups, the datab
 and the web and Android API.
 *Why:* the local ranking could not tell apart notes of one value (10 hryven of 1918 and of 2004) and never used the
 customer's photo; the N# tells a model nothing it needs.
+*Clarified 22 Dec 2026:* the ranking brief also carries the customer's objective (search mode, themes, field statuses)
+and, in a thematic search, our own label of what is known about the theme: no further catalog data.
 *Extended by D28:* a record's own Pick / KM number may also be part of the shop search words the server builds
 (sent to the web search provider, not as model input). The review step (D29) gets our own identification's
 numbers, not the record's.

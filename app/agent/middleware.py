@@ -29,6 +29,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from app.agent import prompts, replies
+from app.tools.builtin import SHOP_TOOLS
 from app.tools.registry import ToolRefused, listed_numbers
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,18 @@ def tool_error(code: str, description: str) -> str:
     exception's text (it may carry provider responses, URLs, paths, keys or customer data). No retry: the same call
     fails the same way within one answer; the model can use another tool or answer without this one."""
     return json.dumps({"error": code, "description": description, "retry": False})
+
+
+def goal_instructions(offered: list[str]) -> str:
+    """The history and shopping part of the instructions, for the tools this answer is offered (deployment, provider
+    keys, a list or not): a tool that is not offered is never named."""
+    shops = [name for name in offered if name in SHOP_TOOLS]
+    parts = [prompts.QA_HISTORY] if "write_history" in offered else []
+    parts.append(prompts.QA_SHOPPING.format(
+        tools=" or ".join(shops) + (" (your choice)" if len(shops) > 1 else ""),
+        again="the other provider or another search option" if len(shops) > 1 else "another search option")
+        if shops else prompts.QA_NO_SHOPPING)
+    return "\n".join(parts)
 
 
 @dataclass(frozen=True)
@@ -94,7 +107,8 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
         self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
     ) -> ModelResponse:
         context: QAContext = request.runtime.context
-        system = prompts.QA_SYSTEM.format(kind=context.kind)
+        offered = [getattr(t, "name", "") for t in request.tools]
+        system = prompts.QA_SYSTEM.format(kind=context.kind, goals=goal_instructions(offered))
         system += "\n\nItems of this chat by number (JSON):\n" + json.dumps(context.index(), ensure_ascii=False)
         if context.selected_numbers:
             system += f"\nThe customer chose: {', '.join(map(str, context.selected_numbers))}."

@@ -14,8 +14,8 @@ How to read a tool here:
   app/tools/graph.py.
 
 What goes back to the model is OUR OWN data only: country codes and names, years, our reference texts with sources,
-our model's hypotheses, counts and outcomes. Catalog (Numista) records found by a catalog tool are put into the
-run's `sink` for the graph (short-term memory, the customer's list); the model only learns how many were found and
+our model's hypotheses, counts and outcomes. Catalog (Numista) records found by a catalog tool stay in the
+run's `SearchJob.hits` for the graph (short-term memory, the customer's list); the model only learns how many were found and
 which of OUR hypotheses they agree with. The ranking tools return our own labels and numbers about the shown
 results; their names, years and Pick/KM numbers are the only catalog data the model gets, never the N# (D27, the
 site owner's decision).
@@ -310,8 +310,10 @@ def _ranking(config: RunnableConfig):
 
 @tool(args_schema=NumbersArgs)
 def compare_with_photo(numbers: list[int] | None = None, *, config: RunnableConfig) -> dict:
-    """Compare the customer's photo with each result's catalog picture: a similarity 0..1 per result (our own \
-local comparison; you never see the pictures)."""
+    """Compare the customer's photo with each result's catalog picture (our own local comparison; you never see the \
+pictures). One verdict per result: same_design, different_design, inconclusive (no evidence either way) or \
+not_compared (nothing to compare); matched_points only with same_design. The same design does not establish the \
+exact issue, year, signature or catalogue number."""
     return _ranking(config).compare_with_photo(numbers or [])
 
 
@@ -494,7 +496,8 @@ SEARCH_AGENT_TOOLS = ("resolve_country", "search_issuer_knowledge", "resolve_cur
                       "finish_without_catalog", "convert_calendar_year")
 RANKING_AGENT_TOOLS = ("compare_with_photo", "score_parameters", "search_free_pictures", "finish_ranking")
 REVIEW_AGENT_TOOLS = ("search_again", "ask_before_showing", "show_results")
-GOAL_TOOLS = ("write_history_intros", "write_history", "search_tavily_offers", "search_openrouter_offers")
+SHOP_TOOLS = ("search_tavily_offers", "search_openrouter_offers")
+GOAL_TOOLS = ("write_history_intros", "write_history", *SHOP_TOOLS)
 # Without get_identification and search_issuer_knowledge: the goals agent's brief already carries our identification,
 # so in measured runs it never called them; leaving them out saves about 250 tokens a call.
 GOAL_AGENT_TOOLS = (*GOAL_TOOLS, "finish_goals")

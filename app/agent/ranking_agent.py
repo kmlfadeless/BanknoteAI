@@ -1,7 +1,8 @@
 """The ranking step: after the catalog search, our model orders the shown results with tools; the server decides
 what the tools may do and what the reasons may say.
 
-The model gets the customer's description (with what the photos showed, already applied to it: our own data) and,
+The model gets the customer's objective (`SearchObjective`: identify one item, a theme, a catalogue number; themes
+and how firm each fact is), their description (with what the photos showed, already applied to it: our own data) and,
 for each shown catalog result, its list number, name, years and Pick or KM number (the site owner's decision, D27:
 these may go to the model; nothing else of the catalog record does, not even the Numista N# or link). Tools
 (`compare_with_photo` and `score_parameters` are first run by the program for all results, and their labels are
@@ -39,7 +40,9 @@ from langsmith import traceable
 from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
-from app.domain.denomination import compare_denominations, same_unit, unit_of, unit_of_record
+from app.domain.denomination import compare_denominations, face_value, same_unit, unit_of, unit_of_record
+from app.domain.objective import SearchMode, SearchObjective
+from app.domain.ranking import Code
 from app.services import budget
 from app.tools.builtin import RANKING_AGENT_TOOLS
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool, listed_numbers
@@ -67,7 +70,12 @@ REASONS = {
     "colours_fit": "colours fit",
     "free_picture_found": "free picture found",
 }
+PHOTO_REASONS = ("closest_to_photo", "looks_like_photo", "differs_from_photo", "no_picture_to_compare")
 CLOSEST_MARGIN = 0.02
+# Our labels of the required themes (ResultRef.theme_status), as RANK_THEMATIC explains them; else "unverified".
+THEME_LABELS = {label: label for label in ("verified", "not_found", "hypothesis", "reference")}
+# What the customer wants, for the prompt; any other mode is ranked as an identification.
+TASKS = {SearchMode.THEMATIC_SEARCH: prompts.RANK_THEMATIC, SearchMode.CATALOG_LOOKUP: prompts.RANK_LOOKUP}
 
 
 @dataclass
@@ -80,7 +88,9 @@ class RankJob:
     items: dict[int, ItemDetails]  # by list number (short-term memory; never given to the model)
     criteria: SearchCriteria
     candidates: list[Identification] = field(default_factory=list)
-    photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: no photo)
+    objective: SearchObjective = field(default_factory=SearchObjective)  # the search mode, themes, field statuses
+    photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: nothing to compare)
+    photo_kept: bool = False  # a customer photo exists, also when it cannot be compared here (photos None)
     picture_score: Callable[[list, list[str]], dict] | None = None  # (photo keypoints, catalog links) -> score
     find_pictures: Callable[[list[str], list[str]], list[Picture]] | None = None  # Commons: searches, prefixes
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] | None = None
@@ -209,7 +219,8 @@ class RankJob:
     def _photo_guarded(self, order: list[int]) -> list[int]:
         """One item identified by its photo: the model's order stands, within two guards from our own evidence.
         Facts: a result that breaks more of the customer's facts (country, face value, currency, years) never stays
-        before one that breaks fewer (a stable sort: among equals the model's order is kept). Design: a result of
+        before one that breaks fewer (a stable sort: among equals the model's order is kept); a fact the customer is
+        unsure of or only prefers cannot be broken (`_conflicts`). Design: a result of
         another design (few matched points) never stays before one of the photo's design that breaks no more facts;
         a result not compared is unknown and keeps its place; results of the photo's design keep the model's order
         among themselves (one design is printed in several years). Without a comparison only the facts guard
@@ -239,10 +250,21 @@ class RankJob:
 
     def _conflicts(self, number: int) -> int:
         """How many of the customer's facts a result breaks: our own labels (no request), the tool's or computed the
-        same way."""
-        fit = self.parameters.get(number) or self._fit(self.items[number], self._claim(number))
-        return sum((fit["country"] == "conflict", fit["face_value"] == "conflict", fit["currency"] == "different",
-                    fit["years"] == "outside"))
+        same way. A field they are unsure of or only prefer (`SearchObjective.soft_fields`) is a hint, never broken.
+        The unit of a stated face value ("10 hryven") is in both the face value's and the currency's label, so with
+        one of the two soft the other is judged by its own words only."""
+        c, item, soft = self.criteria, self.items[number], self.objective.soft_fields()
+        claim = self._claim(number)
+        fit = self.parameters.get(number) or self._fit(item, claim)
+        value, currency = fit["face_value"] == "conflict", fit["currency"] == "different"
+        if "currency" in soft:  # the amount alone
+            value = value and face_value(c.denomination) != face_value(item.denomination or item.title)
+            currency = False
+        elif "denomination" in soft:  # the currency they named apart from the face value
+            currency = same_unit(c.currency, unit_of_record(item.denomination, item.title),
+                                 claim.unit_aliases if claim else (), record=True) is False
+        return sum((fit["country"] == "conflict" and "country" not in soft, value and "denomination" not in soft,
+                    currency, fit["years"] == "outside" and "period" not in soft))
 
     def _claim(self, number: int) -> Identification | None:
         ref = next((r for r in self.refs if r.number == number), None)
@@ -370,6 +392,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     # Our own local checks are run by the program for all results before the first model round (the model would
     # otherwise spend a round on each); the brief carries their labels and the model decides with them.
     checks = {}
+    comparison = "not_available"
     for name in ("compare_with_photo", "score_parameters"):
         if name in rank_run.tools_offered:
             try:
@@ -378,9 +401,17 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
             except ToolRefused as error:
                 rank_run.steps.append({"tool": name, "numbers": [], "outcome": "refused", "reason": error.code,
                                        "by": "program"})
+                if name == "compare_with_photo":  # it stays refused for this run (an unreadable photo, no OpenCV)
+                    comparison = "failed"
+                    tools = [t for t in tools if t.name != name]
+                    rank_run.tools_offered.remove(name)
+    if "compare_with_photo" in checks:
+        comparison = "done"
     bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.RANKING_AGENT),
-                HumanMessage(brief(job, "compare_with_photo" in offered, checks))]
+    reasons = applicable_reasons(job, photo=comparison == "done",
+                                 free_pictures="search_free_pictures" in rank_run.tools_offered)
+    messages = [SystemMessage(prompts.RANKING_AGENT.format(task=TASKS.get(job.objective.mode, prompts.RANK_IDENTIFY))),
+                HumanMessage(brief(job, comparison, reasons, checks))]
     turn = budget.current()
     with tracing_context(enabled=False):
         for _ in range(max_rounds):
@@ -428,22 +459,41 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     return rank_run
 
 
-def brief(job: RankJob, photo: bool, checks: dict | None = None) -> str:
-    """What the model ranks: the customer's description (ours; photo readings are already applied to it), and per
-    result its list number, name, years and Pick or KM number (allowed for the model; nothing else of the record,
-    no N#)."""
+def applicable_reasons(job: RankJob, photo: bool, free_pictures: bool) -> list[str]:
+    """The reason codes the model is offered: without those no tool call of this run could support (photo reasons
+    without a photo comparison; a free picture when picture search is off or one item is identified). Whether a
+    reason holds for a result is decided at the end only (`RankJob._supported`)."""
+    return [r for r in REASONS if (photo or r not in PHOTO_REASONS)
+            and (r != "free_picture_found" or (free_pictures and not job.identifying))]
+
+
+def brief(job: RankJob, comparison: str, reasons: list[str], checks: dict | None = None) -> str:
+    """What the model ranks: the customer's objective and description (ours; photo readings are already applied to
+    it), and per result its list number, name, years and Pick or KM number (allowed for the model; nothing else of
+    the record, no N#), with our own label of the required themes. comparison: of the customer's photo, if there is
+    one: done, failed (cannot succeed in this run) or not_available (not offered here)."""
+    photo = job.photo_kept or job.photos is not None
     c = job.criteria
+    objective = {k: v for k, v in job.objective.summary().items() if v and k not in ("asked", "asked_before")}
     said = {k: v for k, v in {
-        "countries": [countries.name_of(code) for code in c.countries], "value": c.denomination,
-        "currency": c.currency, "years": [c.year_from, c.year_to], "era": c.era,
+        "place": c.place_text, "countries": [countries.name_of(code) for code in c.countries],
+        "regions": [countries.name_of(code) for code in c.regions],
+        "excluded_countries": [countries.name_of(code) for code in c.excluded_countries],
+        "value": c.denomination, "currency": c.currency, "years": [c.year_from, c.year_to],
+        "approximate_years": c.approximate_years, "era": c.era, "catalogue_number": c.catalog_number,
+        "material": c.material, "category": c.category, "other": c.other,
         "sides": [s.model_dump(exclude_defaults=True) for s in c.sides]}.items() if v and v != [None, None]}
+    themed = job.objective.mode == SearchMode.THEMATIC_SEARCH and bool(job.objective.required_themes())
     results = []
     for ref in job.refs:
         item = job.items[ref.number]
         number = item.catalog_ids.pick if job.kind == "banknote" else item.catalog_ids.krause
         results.append({"number": ref.number, "name": item.title, "years": item.years,
-                        **({"catalogue_number": number} if number else {})})
-    return json.dumps({"item": job.kind, "customer_said": said,
-                       "customer_photo_available": photo, "results_in_current_order": results,
+                        **({"catalogue_number": number} if number else {}),
+                        **({"theme": THEME_LABELS.get(ref.theme_status, "unverified")} if themed else {}),
+                        **({"shows_excluded_theme": True} if Code.THEME_EXCLUDED in item.match.evidence else {})})
+    return json.dumps({"item": job.kind, "objective": objective, "customer_said": said,
+                       "customer_photo_available": photo, **({"photo_comparison": comparison} if photo else {}),
+                       "results_in_current_order": results,
                        **({"local_checks": checks} if checks else {}),
-                       "reasons_you_may_give": list(REASONS)}, ensure_ascii=False, default=str)
+                       "reasons_you_may_give": reasons}, ensure_ascii=False, default=str)

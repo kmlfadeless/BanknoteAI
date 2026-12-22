@@ -88,7 +88,8 @@ our hypotheses, the numbered search options or the list's labels). Then the loop
 
 The loop ends at the first **settled decision** (a catalog lookup, `ask_customer` or `finish_without_catalog` in the
 search step; a review decision; `finish_ranking`; `finish_goals`), at an answer without a tool call, or at the round
-limit. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
+limit. Later calls of the same reply are refused before they run (in the ranking and goals steps with the reason code
+`already_finished`): no tool budget, provider request or allowance is used. A refused `finish_goals` ends nothing. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
 `budget_exhausted`, `round_limit`). One call traced end to end: [tools.md](tools.md#one-tool-call-end-to-end-search_catalog-in-the-search-step).
 
 ## What the models decide, and what code decides
@@ -176,7 +177,7 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
 - **Never pay twice**: an equivalent request already made in the chat (same plan, same title words; for a text search
   also the same criteria) is not sent again (`searched_keys`); its page is ranked again from short-term memory
   while there (`searched_pages`, up to 6 non-empty pages), and an empty page is remembered for the whole chat.
-- **After a model failure** (`no_decision`, `invalid`, `provider_error`, `budget_exhausted`, `round_limit`) a
+- **After a model failure** (`no_decision`, `provider_error`, `budget_exhausted`, `round_limit`) a
   deterministic search runs only in the two documented safe cases (`search_flow.safe_fallback`): the customer's own
   catalogue number, or one page of the country the customer named. Otherwise no request, and the reply says so.
 
@@ -238,10 +239,17 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
    shared-hypothesis labels, at most 8 shown when identifying, 5 in a discovery list.
 5. **Ranking agent**: our two local checks run first for all results (`compare_with_photo`, `score_parameters`;
    their labels are in the brief as `local_checks`, measured to save two model rounds), then the model may search
-   free pictures and calls `finish_ranking`. The server keeps every result (the model only orders them; AI
+   free pictures and calls `finish_ranking`. The brief has the customer's **objective** (`SearchObjective.summary()`:
+   search mode, required / excluded / preferred themes, field statuses), their facts, and the prompt says what is
+   ranked: ONE item (`RANK_IDENTIFY`), a catalogue number (`RANK_LOOKUP`) or items showing a theme (`RANK_THEMATIC`).
+   In a thematic search each result also has our `theme_status` label (`unverified` unless something is known) and
+   an excluded theme its record shows is flagged. Only reasons that can apply are offered
+   (`ranking_agent.applicable_reasons`: no photo reasons without a usable photo comparison, no `free_picture_found`
+   when identifying one item or with picture search off). The server keeps every result (the model only orders them; AI
    suggestions stay after catalog results) and keeps a reason only when a tool result supports it. When **one item
    is identified by its photo**, two guards apply to the model's order: a result that breaks more of the customer's
-   facts never stays before one that breaks fewer, and a result of another design never stays before one of the
+   facts never stays before one that breaks fewer (a field the customer is unsure of or only prefers,
+   `SearchObjective.soft_fields`, is never counted as broken), and a result of another design never stays before one of the
    photo's design; beside a same-design result, results of a reliable other-design verdict move to "Show the
    others" and are not saved (`search_flow._by_photo_design`). Without such a photo the model's order stands.
 
@@ -253,7 +261,9 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
   `same_design` from 60 matched points, `different_design` under 15 when every compared catalog picture was at
   least 179 px long before scaling, otherwise `inconclusive`; `not_compared` without a picture or when the
   download fails. "Same design" never means the same issue or year. If OpenCV or numpy is missing, the tool is
-  refused with `photo_comparison_unavailable` (never confused with "no photo"). Measurements and limits:
+  refused with `photo_comparison_unavailable` (never confused with "no photo"). A comparison refused in the program's
+  own first check (also `photo_unreadable`) cannot succeed later in the run: the tool is not offered to the model, the
+  brief says `customer_photo_available: true, photo_comparison: failed`, and the log's `photo_comparison` has the code. Measurements and limits:
   [tools.md](tools.md#photo-comparison-measurements-21-dec-2026).
 - **Wikimedia Commons pictures** are separate: matched to an item by file name only (face value, years, currency or
   country, kind; a Pick number decides alone), then compared with the catalog's picture in memory: alike by a
@@ -286,7 +296,8 @@ not commands: the agent decides whether and how to act.
   was left out after a new list, a short note says why (results not told apart, identification not sure enough).
 - **Requested**: **History** / **Where to buy** under a result, or a question in the chat, is the customer's own
   request (`customer_asked`, or the question agent with the same tools). It is answered with a new message at the
-  end of the chat. **History** becomes **Full history** once an introduction exists; texts and offers are kept with
+  end of the chat (for a question: after the answer, which points to it). The question agent's instructions name only
+  the history and shop tools it is offered (`middleware.goal_instructions`). **History** becomes **Full history** once an introduction exists; texts and offers are kept with
   the chat, so a reload asks nothing.
 - **History**: `write_history_intros(numbers)` (several results, one AI request) and `write_history(number)` (one or
   two paragraphs); only our own identification goes to the writer, at most 2 writer calls per run, nothing
