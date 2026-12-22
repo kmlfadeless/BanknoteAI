@@ -203,7 +203,9 @@ options, never words (`language`, `currency_spelling` from the offered list, `ye
 `include_catalogue_reference`, `feature` from the offered identifying features); the server builds the query,
 reserves the daily search, sends ONE provider request, checks every page (deterministic checks, then the semantic
 `OFFER_CHECK`) and returns an observation with the outcome, sites, matched facts, reason counts, `quality`,
-`offers_for_this_result` and `shop_requests_left`. After a successful `finish_goals` every later call of the same reply
+`offers_for_this_result` and `shop_requests_left`. `GoalJob.search_shops` shows these steps in order: `_shop_query`
+(the model's options), `_earlier_search` and `_check_again` (the same search is never sent twice), `_reserve_request`
+and `_new_search` (the allowance; a request not sent is given back). After a successful `finish_goals` every later call of the same reply
 is refused (`already_finished`) before it runs or costs anything. At most 5 rounds, 3 provider requests and 2 history writer calls
 per run. Details: [agents.md](agents.md#the-customers-goals-history-and-shopping).
 

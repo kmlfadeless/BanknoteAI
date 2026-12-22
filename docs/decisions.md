@@ -292,3 +292,9 @@ further would only pass a dozen values between functions that are never used alo
 not sent). Whose catalogue number a record answers is worked out from the current criteria, for each record.
 *Why:* a key taken earlier, or a mark stored with the page, goes stale: the same words were paid for twice, and the
 customer's own record disappeared when it came from memory.
+
+**D44. A shop page is judged by one function per kind of evidence, and a doubt always outweighs a match.**
+In `offers._check` each function notes what fits and names a conflict or a doubt by its reason code; `_grade` alone gives
+the verdict. The functions stay in `offers.py`, next to `ShopFacts` and `Candidate`.
+*Why:* the reason codes reach the agent and the developer log, so each needs one place. A module of its own would import
+`offers` and be imported by it.

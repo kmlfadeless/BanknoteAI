@@ -44,8 +44,8 @@ staged changes, and a finding stops the commit:
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 
 **Rules worth knowing**
-- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). The functions already
-  above it carry `# noqa: C901`. Do not add new ones; Ruff reports a `noqa` that is no longer needed.
+- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). No function
+  in `app/` is above it. Do not add a `# noqa: C901`; split the function instead.
 - **Duplicates:** six or more similar lines in two modules of the app fail the check. Tests are not checked.
 - **Line length** is not enforced and there is no automatic formatting.
 - `tests/` has relaxed rules (`per-file-ignores`): asserts, made-up keys and imported fixtures are normal there.
@@ -72,14 +72,11 @@ staged changes, and a finding stops the commit:
 
 ### Priority 2: overly complex functions
 
-Average complexity is good (5.0, rank B). 38 functions have rank D or worse. The densest:
+Average complexity is good (5.0, rank A). 35 functions have rank D or worse. The densest:
 
 | Function | Radon | Lines | Suggested step |
 |---|---|---|---|
-| `offers._check` | 72 | 95 | A list of small page checks, each returning its matches and conflicts. |
-| `replies.results_texts` | 71 | 83 | One function per search outcome. |
 | `search_flow.run_search` | 51 | 98 | None for now: it shows the order of one search turn (D42). |
-| `goal_agent.search_shops` | 52 | 101 | Separate the preconditions, the request and the observation. |
 
 `build_graph` (done) had the highest C901 value (205, over 1,092 lines) because all graph nodes were functions nested in
 it. It now only wires them (value 5, 84 lines). Of the functions that came out of it, the densest are
@@ -107,11 +104,21 @@ The search turn (done) is split into steps, and ranking and presenting moved to 
 | `rank_and_present` | 56 -> 24 | 14 -> 5 | 87 -> 46 |
 | `rank_with_agent` | 46 -> 24 | 11 -> 8 | 67 -> 36 |
 
+The shop search and the text of a result list (done) stay in their modules, as functions:
+
+| Function | Radon | C901 | Lines | Now |
+|---|---|---|---|---|
+| `offers._check` | 72 -> 14 | 30 -> 8 | 95 -> 21 | one function per kind of evidence, then `_grade` |
+| `GoalJob.search_shops` | 52 -> 12 | 19 -> 10 | 101 -> 49 | query, earlier search, checking it again, request |
+| `replies.results_texts` | 71 -> 5 | 20 -> 2 | 83 -> 8 | a theme's examples, one item's matches, shared lines |
+
+The densest extracted functions are `_identification_texts` (19), `_year_evidence` (16) and `_shop_query` (15).
+
 ### Priority 3: large modules
 
 | Module | Lines | Possible split |
 |---|---|---|
-| `app/services/offers.py` | 1,021 | Providers, page checks, and facts with query building. |
+| `app/services/offers.py` | 1,052 | Providers, page checks, and facts with query building. |
 | `app/agent/service.py` | 944 | Photos, results and Found, and the run of one turn. |
 
 `app/agent/graph.py` (done, 1,280 lines) is now 115 lines, with the nodes in `app/agent/nodes/` (seven modules, 51 to
@@ -146,6 +153,6 @@ parameter of `lookup._linked`, and a duplicated import. Left for a decision:
   chat. Most log the type of the error; new ones should too.
 - **`date.today()`** uses the server's time zone. It is only used for the current year, so it matters for a few hours
   around New Year.
-- **44 functions with more than five parameters**, mostly in the search and ranking steps.
+- **45 functions with more than five parameters**, mostly in the search and ranking steps.
 
-Next is `offers._check`: a change of its own, with the offline tests as the safety net.
+The planned splits of complex functions are done; the large modules above are the next candidates.
