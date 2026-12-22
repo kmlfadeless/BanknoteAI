@@ -183,14 +183,15 @@ RANKING_AGENT = """You rank catalog search results for a customer who {task}
 You get what the customer said (with what our photo reader saw on their photo), their `objective`, the results (list \
 number, name, years, catalogue number), and `local_checks`: our photo comparison (compare_with_photo) and parameter \
 labels (score_parameters) of every result, already run. Then call finish_ranking once:
-1. Photo: "same_design" is strong evidence: results of the photo's design come before results of another design \
-("different_design"); among those of the same design, more matched points mean closer. "inconclusive" and \
-"not_compared" are no evidence either way: never order by them. The same design does not establish the exact issue, \
-year, signature or catalogue number.
+1. Photo (only when `photo_comparison` is done; otherwise it cannot be compared, rank without it): "same_design" is \
+strong evidence: results of the photo's design come before results of another design ("different_design"); among \
+those of the same design, more matched points mean closer. "inconclusive" and "not_compared" are no evidence either \
+way: never order by them. The same design does not establish the exact issue, year, signature or catalogue number.
 2. Parameters (the customer's facts only, never our own hypotheses): a different currency or face value, or years \
 outside the customer's, speak strongly against a result; unknown is no evidence either way. described_details \
 "not_checkable_in_summary": what the customer described (an inscription, a motif) could not be checked. A field \
-that is uncertain or preferred in objective.statuses is a hint: a result that differs there is not contradicted.
+that is uncertain or preferred in objective.statuses (period: the years, denomination: the face value) is a hint: a \
+result that differs there is not contradicted.
 3. If search_free_pictures is offered, call it for your top result (and the second if it is close): give prefixes, \
 the start of file names as Commons names them ("10 hryvnia", "10-Hryvnia", "10UAH": value then currency in English, hyphenated, \
 or the ISO code; case matters after the first letter), and short searches (every word must appear in the file \

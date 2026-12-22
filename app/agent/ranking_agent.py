@@ -40,7 +40,7 @@ from langsmith import traceable
 from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
-from app.domain.denomination import compare_denominations, same_unit, unit_of, unit_of_record
+from app.domain.denomination import compare_denominations, face_value, same_unit, unit_of, unit_of_record
 from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.services import budget
@@ -89,7 +89,8 @@ class RankJob:
     criteria: SearchCriteria
     candidates: list[Identification] = field(default_factory=list)
     objective: SearchObjective = field(default_factory=SearchObjective)  # the search mode, themes, field statuses
-    photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: no photo)
+    photos: Callable[[], list] | None = None  # the customer's photos as keypoints (lazy; None: nothing to compare)
+    photo_kept: bool = False  # a customer photo exists, also when it cannot be compared here (photos None)
     picture_score: Callable[[list, list[str]], dict] | None = None  # (photo keypoints, catalog links) -> score
     find_pictures: Callable[[list[str], list[str]], list[Picture]] | None = None  # Commons: searches, prefixes
     pictures_check: Callable[[list[Picture], list[str]], tuple[list[Picture], str]] | None = None
@@ -218,7 +219,8 @@ class RankJob:
     def _photo_guarded(self, order: list[int]) -> list[int]:
         """One item identified by its photo: the model's order stands, within two guards from our own evidence.
         Facts: a result that breaks more of the customer's facts (country, face value, currency, years) never stays
-        before one that breaks fewer (a stable sort: among equals the model's order is kept). Design: a result of
+        before one that breaks fewer (a stable sort: among equals the model's order is kept); a fact the customer is
+        unsure of or only prefers cannot be broken (`_conflicts`). Design: a result of
         another design (few matched points) never stays before one of the photo's design that breaks no more facts;
         a result not compared is unknown and keeps its place; results of the photo's design keep the model's order
         among themselves (one design is printed in several years). Without a comparison only the facts guard
@@ -248,10 +250,21 @@ class RankJob:
 
     def _conflicts(self, number: int) -> int:
         """How many of the customer's facts a result breaks: our own labels (no request), the tool's or computed the
-        same way."""
-        fit = self.parameters.get(number) or self._fit(self.items[number], self._claim(number))
-        return sum((fit["country"] == "conflict", fit["face_value"] == "conflict", fit["currency"] == "different",
-                    fit["years"] == "outside"))
+        same way. A field they are unsure of or only prefer (`SearchObjective.soft_fields`) is a hint, never broken.
+        The unit of a stated face value ("10 hryven") is in both the face value's and the currency's label, so with
+        one of the two soft the other is judged by its own words only."""
+        c, item, soft = self.criteria, self.items[number], self.objective.soft_fields()
+        claim = self._claim(number)
+        fit = self.parameters.get(number) or self._fit(item, claim)
+        value, currency = fit["face_value"] == "conflict", fit["currency"] == "different"
+        if "currency" in soft:  # the amount alone
+            value = value and face_value(c.denomination) != face_value(item.denomination or item.title)
+            currency = False
+        elif "denomination" in soft:  # the currency they named apart from the face value
+            currency = same_unit(c.currency, unit_of_record(item.denomination, item.title),
+                                 claim.unit_aliases if claim else (), record=True) is False
+        return sum((fit["country"] == "conflict" and "country" not in soft, value and "denomination" not in soft,
+                    currency, fit["years"] == "outside" and "period" not in soft))
 
     def _claim(self, number: int) -> Identification | None:
         ref = next((r for r in self.refs if r.number == number), None)
@@ -378,7 +391,8 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
         return rank_run
     # Our own local checks are run by the program for all results before the first model round (the model would
     # otherwise spend a round on each); the brief carries their labels and the model decides with them.
-    checks = {}  # a check that was refused (no usable photo, not available) stays refused for this run
+    checks = {}
+    comparison = "not_available"
     for name in ("compare_with_photo", "score_parameters"):
         if name in rank_run.tools_offered:
             try:
@@ -387,11 +401,17 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
             except ToolRefused as error:
                 rank_run.steps.append({"tool": name, "numbers": [], "outcome": "refused", "reason": error.code,
                                        "by": "program"})
+                if name == "compare_with_photo":  # it stays refused for this run (an unreadable photo, no OpenCV)
+                    comparison = "failed"
+                    tools = [t for t in tools if t.name != name]
+                    rank_run.tools_offered.remove(name)
+    if "compare_with_photo" in checks:
+        comparison = "done"
     bound = model.bind_tools(tools)
-    reasons = applicable_reasons(job, photo="compare_with_photo" in checks,
+    reasons = applicable_reasons(job, photo=comparison == "done",
                                  free_pictures="search_free_pictures" in rank_run.tools_offered)
     messages = [SystemMessage(prompts.RANKING_AGENT.format(task=TASKS.get(job.objective.mode, prompts.RANK_IDENTIFY))),
-                HumanMessage(brief(job, "compare_with_photo" in rank_run.tools_offered, reasons, checks))]
+                HumanMessage(brief(job, comparison, reasons, checks))]
     turn = budget.current()
     with tracing_context(enabled=False):
         for _ in range(max_rounds):
@@ -447,10 +467,12 @@ def applicable_reasons(job: RankJob, photo: bool, free_pictures: bool) -> list[s
             and (r != "free_picture_found" or (free_pictures and not job.identifying))]
 
 
-def brief(job: RankJob, photo: bool, reasons: list[str], checks: dict | None = None) -> str:
+def brief(job: RankJob, comparison: str, reasons: list[str], checks: dict | None = None) -> str:
     """What the model ranks: the customer's objective and description (ours; photo readings are already applied to
     it), and per result its list number, name, years and Pick or KM number (allowed for the model; nothing else of
-    the record, no N#), with our own label of the required themes."""
+    the record, no N#), with our own label of the required themes. comparison: of the customer's photo, if there is
+    one: done, failed (cannot succeed in this run) or not_available (not offered here)."""
+    photo = job.photo_kept or job.photos is not None
     c = job.criteria
     objective = {k: v for k, v in job.objective.summary().items() if v and k not in ("asked", "asked_before")}
     said = {k: v for k, v in {
@@ -471,6 +493,7 @@ def brief(job: RankJob, photo: bool, reasons: list[str], checks: dict | None = N
                         **({"theme": THEME_LABELS.get(ref.theme_status, "unverified")} if themed else {}),
                         **({"shows_excluded_theme": True} if Code.THEME_EXCLUDED in item.match.evidence else {})})
     return json.dumps({"item": job.kind, "objective": objective, "customer_said": said,
-                       "customer_photo_available": photo, "results_in_current_order": results,
+                       "customer_photo_available": photo, **({"photo_comparison": comparison} if photo else {}),
+                       "results_in_current_order": results,
                        **({"local_checks": checks} if checks else {}),
                        "reasons_you_may_give": reasons}, ensure_ascii=False, default=str)

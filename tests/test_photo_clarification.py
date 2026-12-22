@@ -71,7 +71,7 @@ class Model:
         done = [m for m in messages if isinstance(m, ToolMessage)]
         self.observations = [(m.name, json.loads(m.content)) for m in done]
         names = [m.name for m in done]
-        if brief["customer_photo_available"] and "compare_with_photo" not in names:  # offered: a photo to compare
+        if brief.get("photo_comparison") == "done" and "compare_with_photo" not in names:  # offered: a photo to compare
             return call("compare_with_photo", numbers=[])
         if "score_parameters" not in names:
             return call("score_parameters", numbers=[])

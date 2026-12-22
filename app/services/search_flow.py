@@ -668,7 +668,7 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
         candidates=[Identification(**i) for i in state.get("identifications", [])],
         objective=dialogue.objective_of(state),
         photos=(lambda: picture_check.photo_designs(photos)) if comparison == "available" else None,
-        picture_score=deps.picture_similarity,
+        photo_kept=bool(photos), picture_score=deps.picture_similarity,
         find_pictures=(lambda queries, prefixes: [Picture(**p) for p in tools["find_pictures"].invoke(
             {"queries": queries, "prefixes": prefixes})])
         if pictures_on else None,
@@ -679,6 +679,9 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,
                           revision=state.get("result_revision", 0))
     run = ranking_agent.run(deps.search_model, deps.registry, context, job)
+    # Refused for the whole run (for example photo_unreadable): the log says why, not "available".
+    comparison = next((s["reason"] for s in run.steps if s["tool"] == "compare_with_photo"
+                       and s["outcome"] == "refused" and s.get("by") == "program"), comparison)
     by_number = {ref.number: ref for ref in shown}
     for number, found in job.found_pictures.items():
         by_number[number].pictures = found
