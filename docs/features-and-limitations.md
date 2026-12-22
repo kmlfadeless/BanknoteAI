@@ -1,6 +1,6 @@
 # Features and limitations
 
-What BanknoteAI does today, where each part lives in the code, and what it does not do. The website
+What BanknoteAI does, where each part lives in the code, and what it does not do. The website
 https://banknote.lozhkin.dev runs the version of `main` that was deployed last (see the [README](../README.md)).
 
 **Contents:** [Features](#features) · [Limitations](#limitations) · [Deliberate choices](#deliberate-choices) ·
@@ -93,7 +93,6 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
 - **Single process:** one gunicorn worker, because catalogue records and sign-in codes live in its memory. A restart
   clears them, and the app does not scale horizontally.
 - **No database backups** on the production server yet.
-- **Production tracing** to LangSmith is configured but has not been verified for the deployed app.
 - **Android app:** replies can be stale after switching chats quickly.
 
 ## Deliberate choices

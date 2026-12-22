@@ -1,6 +1,6 @@
 # Identification by photo
 
-Status: **always on**. Each customer photo is read by one vision call of the
+Each customer photo is read by one vision call of the
 LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MODEL_CHOICES` lists it with the
 `vision` capability). No separate OCR engine: the model reads the printed text.
 
@@ -35,8 +35,7 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
      (`country_read`) as ONE further page plan: refused for the automatic request, searched on "One more search".
      The catalog names some issuers with a state's dates ("Russian Socialist Federative Soviet Republic
      (1917-1922)"), not its notes': within our country data's years the country's own issuer is still asked, not a
-     related one (`NumistaCatalog._issuer_of`; live, 21 Dec 2026: rsfsr, 1923, "25" listed N#226819 and N#226827,
-     where the Soviet Union's page had neither).
+     related one (`NumistaCatalog._issuer_of`).
    - Nothing usable (blurred, not a banknote, a coin in a banknote chat): the reasons, and the upload step stays.
    - `identify_item` uses the photo hypotheses instead of the identification call; then the usual search,
      ranking, pictures and result cards.

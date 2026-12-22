@@ -2,7 +2,7 @@
 
 The chat that helps a customer find a banknote or a coin. Code: `app/agent/`.
 
-**Status:** the whole dialogue works end to end with the real services: models through OpenRouter, the Numista
+The services behind it: models through OpenRouter, the Numista
 API (made-up "Demo Republic" items when `NUMISTA_API_KEY` is not set), PostgreSQL, and search by photo (the vision
 model reads one or two photos, [images.md](images.md)). The app works in **English only**.
 
@@ -629,14 +629,14 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
   on real karbovanets pictures (no other value passed; 22 of 34 same-item pairs did); or the same printed design by
   feature matching (25 or more matched points, `COMMONS_SAME_DESIGN`, OpenCV ORB at the pictures' own size: this
   pairing was not part of the photo-comparison measurements, whose 60 / 15 thresholds apply only to the customer's
-  photo, see [tools.md](tools.md#photo-comparison-measurements-21-dec-2026)).
+  photo, see [tools.md](tools.md#photo-comparison-how-the-thresholds-were-chosen)).
 - In a search by photo, fitting Commons pictures the catalog's picture could not confirm (none, or not
   downloadable) are compared with the customer's photos by our vision model: one call (`SameNote`), at most 6
   pictures of 640 px, never catalog data (`picture_check.PhotoCheck`); those that show the photographed item are
   shown as checked.
 - At most the front and the back. Shown: Commons pictures first; otherwise Numista's while the memory has them.
   Found: Commons or the "no image" icon.
-- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error` (often, 20 Dec 2026): tried twice
+- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error` (often): tried twice
   more (after 1 s and 2.5 s), then the files whose names begin like the query ("10 hryvnia", "10-Hryvnia": a lookup
   by name, `list=allimages`, which does not use the search engine); else no pictures (never a failed search). The User-Agent names the app and its public contact
   (`COMMONS_USER_AGENT` in config.py).
@@ -882,10 +882,4 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 - All results shown are kept (our own data only); the Found list shows the visible ones.
 - No local LLM: the production server has no GPU. Comparison and country detection stay plain code.
 - PostgreSQL, not a vector database: everything stored is structured and per customer and chat.
-- Thresholds for now: 3 clarifying rounds, at most 8 results shown, minimum specificity 4.
-
-## Next
-
-- Database backups on the production server (PostgreSQL runs there; it has no backups yet).
-- Rating of answers and an evaluation report (Ragas or DeepEval): see
-  [features-and-limitations.md](features-and-limitations.md).
+- Thresholds: 3 clarifying rounds, at most 8 results shown, minimum specificity 4.

@@ -278,7 +278,7 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
   refused with `photo_comparison_unavailable` (never confused with "no photo"). A comparison refused in the program's
   own first check (also `photo_unreadable`) cannot succeed later in the run: the tool is not offered to the model, the
   brief says `customer_photo_available: true, photo_comparison: failed`, and the log's `photo_comparison` has the code. Measurements and limits:
-  [tools.md](tools.md#photo-comparison-measurements-21-dec-2026).
+  [tools.md](tools.md#photo-comparison-how-the-thresholds-were-chosen).
 - **Wikimedia Commons pictures** are separate: matched to an item by file name only (face value, years, currency or
   country, kind; a Pick number decides alone), then compared with the catalog's picture in memory: alike by a
   difference hash plus colour layout (two tiers) or by 25 ORB matched points (`COMMONS_SAME_DESIGN`). A picture that

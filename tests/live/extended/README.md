@@ -1,7 +1,7 @@
 # Extended Gemini evaluation
 
 Run from the repository root with the existing test image. Use `make test-llm-extended` for all 56
-or choose one group. These are **paid** commands. No live evaluation was run during implementation.
+or choose one group. These are **paid** commands.
 
 | Command | Cases | Estimated OpenRouter calls |
 |---|---:|---:|
@@ -41,7 +41,7 @@ transcripts are saved. Numbers are per-scenario deltas from the existing request
 reported USD subtotal with a missing-price count, or null when wholly unavailable. The retry count
 observes the application's shorter identification retry. Transport retries remain off.
 
-Each new report stores `run: "live"`, the prompt version, the SHA-256 of `scenarios.json`, rubric version 5, each row's scenario fingerprint and the
+Each new report stores `run: "live"`, the prompt version, the SHA-256 of `scenarios.json`, the rubric version, each row's scenario fingerprint and the
 application Git HEAD when available. HEAD does not identify uncommitted changes. Reports use exclusive
 creation. Earlier reports retain their original rubric (rubric 1 reports have no version field) and
 should be compared by scenario and turn, or replayed (below).
@@ -94,57 +94,47 @@ not model input: the scenario fingerprint covers id, kind, level and messages on
 The summary shows PASS of all attempted rows and PASS of judged rows (PASS + FAIL) per group, the
 reasons behind INCONCLUSIVE and the categories behind ERROR, and the warning count.
 
-## Changes to expectations in rubric 5
+## How answers are judged
 
-The application now shows AI suggestions (our model's unverified hypotheses) as result cards beside catalog
-records, and the customer can check one in the catalog. The rules judge both sources by the same independent
-expectations.
+These are the rules of the current rubric (`RUBRIC` in `checks.py`). Raise it when a rule changes: results of different
+rubrics are not comparable.
 
-| Cases | Change and reason |
-|---|---|
-| All workflow | A displayed card is a fixture record (its id), a suggestion the customer's check matched to a record (scored as that record), or an unverified suggestion (`ai-…`), scored by its claim: country, value, unit, years, design and description. Turns record `sources`, `claims` and `fabricated`. Before rubric 5 there were no suggestion cards, so a replayed row without claims has none. |
-| All workflow | An unverified suggestion carrying a catalog number, a link, a verified or partially verified status, or "strong" confidence fails (`fabricated`). |
-| A, B, C, D workflow | A displayed suggestion must fit the scenario's stated facts: amount and unit, year (±2), the expected issuer (`origin`) and the stated place (with its `not_place`). Missing evidence is no contradiction. |
-| A05, A07, D03, D06, F | Relevance of a suggestion: the scenario's `theme` pattern when it has one (the words a description of such an item uses; fixture tags are private and never claimed), else `relevant` read with the claimed issuer first. F03 also fails a suggestion that shows a bird. |
-| F08, F05, F06, F10, G | Currencies, issuers and designs of suggestions come from their claims (karbovanets or kupon and hryvnia are recognized), so suggestions count for diversity, coverage and the dialogue rules (G02 Austria, G03 Fuji, G04 steam, G05 1000 yen, G06 Hungary, G08 Germany and Gate). |
-| All | Useful results no longer require catalog records: relevant suggestions that fit the request count as examples. A suggestion that cannot be judged in a replay (no recorded claim) is `replay`, never relevant by default. |
+**All scenarios**
+- Every scripted message, and the neutral reply a scope question earns, must have been answered, otherwise the row is
+  `incomplete`. A turn without a model call is fine: program logic may answer it.
+- Prose never makes a row pass, because refusals and negations contain the same words. Structured evidence passes
+  (displayed cards, hypotheses, overview currency, questions); prose alone is `review`.
+- "Displayed" means the items of this turn's picker. A displayed card that contradicts the request fails, unless the
+  application itself labelled it "contradicted": then it is a ranking failure if a relevant record was available, and a
+  fixture gap otherwise.
+- Nothing useful displayed is a fixture gap when the fetched pages had too little, otherwise a retrieval failure.
 
-## Changes to expectations in rubric 4
+**AI suggestions** (our model's unverified hypotheses, shown as cards beside catalog records)
+- A suggestion that the customer's check matched to a record is scored as that record. An unverified one (`ai-…`) is
+  scored by its claim: country, value, unit, years, design and description.
+- It must fit the stated facts: amount and unit, year (±2), issuer and place. Missing evidence is no contradiction.
+- One with a catalog number, a link, a verified status or "strong" confidence fails (`fabricated`).
+- In a replay, a suggestion without a recorded claim is `replay`, never relevant by default.
 
-| Cases | Change and reason |
-|---|---|
-| A, B, C identify | Candidate relevance is judged within one candidate: the expected issuer, amount, unit and clues must all appear in the same hypothesis. A right-country candidate beside an unrelated clue no longer passes (A01, A08 used to accept any Zimbabwe or Australia candidate). The partial-extraction warning requires a fitting candidate to use the clue. |
-| All workflow | "Displayed" means the items of this turn's picker, joined to the state by list number; the state may hold more results. |
-| A05, A07, B, C, D03, D06, F, G | A displayed record that contradicts the request fails, even when the fixture held no correct record, unless the application itself labelled it "contradicted". A labelled one is a ranking failure if a relevant record was available, otherwise a fixture gap. Missing records with nothing displayed stay a fixture gap. |
-| C01, C02, C04, F08, G01, G02, G05, G06 | Prose keywords never make a row pass: refusals and negations contain them too. Structured evidence passes (displayed records, hypotheses, overview currency, questions); prose alone is `review`; nothing at all fails. F08 passes when karbovanets and hryvnia records are displayed. Territories need examples; a trailing question is no substitute. The "tentative", "scope" and "refine" prose signals were removed. |
-| All | All scripted messages, and the follow-up a scope question earns, must have been answered before PASS (`incomplete` otherwise), also in replay. An unanswered scope question is scored as a scope question. |
-| B02, C03, C05, D01, D05, G03, G05, G08 | The amount is checked strictly. A stated unit that contradicts the customer fails; an unrecorded unit is a warning. Candidates follow the same rule. |
-| All | A shorter retry recovers its own length-stopped call (same turn), not the first failed call in the list. |
-| Replay | Rows carry a fingerprint of their scenario input; a changed fingerprint is never re-scored. Older rows without one are matched by id, group, level and expected text, with a warning. |
+**Single messages (A–E)**
+- One hypothesis must combine the expected issuer, amount, unit and clues; parts spread over several do not count.
+- The amount is strict. A stated unit that contradicts the customer fails; an unrecorded one is a warning.
+- A clue missing from the structured fields is a warning when the customer's words carried it and a fitting candidate uses
+  it. Otherwise it is lost and fails.
+- Territories (C) need examples; a question is no substitute. Historical issuers (B) may ask instead.
 
-## Changes to expectations in rubric 3
+**Discovery (F)**
+- A genuine scope question is an intermediate turn; retrieval and diversity are scored after its answer.
+- At most five examples, without a claim of completeness or popularity. Diversity is judged against the available
+  evidence, so a page with one category is a fixture gap.
+- F03: a card that shows a bird does not fit the request. F08 needs cards of both karbovanets and hryvnia.
 
-| Cases | Change and reason |
-|---|---|
-| A01–A08, B06, D02, D04, D08 | A descriptive clue absent from the structured fields is a warning, not a failure, when the customer's words carried it (both stages pass them to identification) and at least one candidate uses it. Without such use it still fails (D08 keeps "blue" strict). Numbers, issuers, years, corrections and constraints are unchanged. |
-| E01–E08 | When `face_value` raises on the model's value, the row is an application ERROR. The extraction is judged separately with an evaluation-only plain-decimal reading, so E07 shows extraction PASS beside the application defect. |
-| A05, A07, G03 | An unrelated first card is a ranking failure only when a relevant record was available to rank; otherwise it is a fixture limitation. |
-| G02 | After the Austria correction the leading candidate must be Austrian. A German alternative while "Mark" is still stated is a warning (Austria issued no marks, so it is conflict handling). Once Mark is gone it still fails. |
-| F01–F10 | "Scope not explained" and "no opportunity to refine" were wording matches and are now warnings. Boundedness stays strict: at most five examples, no completeness or popularity claim. |
-| All | Fewer model calls than turns is no longer an error (program logic may answer a turn). Interrupts are SKIPPED. Errors carry a category and stage. |
-
-## Changes to expectations in rubric 2
-
-| Cases | Change and reason |
-|---|---|
-| A01 | Score the Zimbabwe hypothesis separately. Record whether magnitude reached identification in structured fields or in the original description. Absence of a dedicated field does not imply the clue was lost. Invented numeric facts still fail. |
-| A05, A07, B01, B04, B05, B07 | Internal candidates and empty result lists could satisfy checks without useful output. Require relevant visible records or useful clarification and flag insufficient page coverage. |
-| C01, C02, C04 | Recognize ruble and rouble variants. Currency and issuer accuracy matter independently of routing. An informative C01 currency answer can stand alone. An internal currency plan alone cannot. |
-| D03, D06 | Normalize place whitespace and accept relevant country examples or clarification. A scoped overview need not hedge as though it identified an individual note. Wrong issuers and unsupported certainty still fail. |
-| F01–F03, F05–F07, F09–F10 | A genuine scope question is an intermediate turn. Check request counts, constraints and unsupported claims immediately, then score retrieval, scope and refinement after the answer. Already answered requests and unrelated questions get no continuation. |
-| F01–F10 | A mode label alone cannot establish quality. Check content, exclusions, bounded presentation and diversity. F08 requires both currency periods in the response. F10 accepts issuers beyond the synthetic set for review without treating them as false. |
-| F05, F06, F10 | Compare diversity against available evidence. Different note IDs can depict the same scientist. A page with only one category cannot test the ranker's choice between categories. |
-| G03–G06, G08 | Judge rejection by the pause and request for new evidence, thematic refinement by active constraints, Japanese overview by content and Hungary by issuer evidence. An absent Fuji, steam or Gate fixture cannot demonstrate bad ordering. When supplied, relevant records must still rank correctly. Corrections, uncertainty and preferences remain required. |
+**Dialogues (G)**
+- G02: after the correction the leading candidate must be Austrian. A German alternative is a warning while "Mark" is
+  still stated, since Austria issued no marks, and a failure afterwards.
+- G03: after the rejection the application must pause for new clues, and a rejected card may return only with new
+  evidence (Fuji).
+- G08: Berlin and the Brandenburg Gate are preferences. They order the list and exclude nothing.
 
 Candidate descriptions are assessed for theme evidence without demanding any invented country,
 year or face-value combination. Only supplied synthetic pages and the application's cache are used
@@ -170,12 +160,9 @@ informational answer needs separate review.
   the rubric before assigning a defect. A second unanswered scope question does not earn another turn.
 * The existing country resolver aliases Zanzibar to Tanzania and Scotland to the UK. The compact first
   extraction has no dedicated issuing-bank or preference field. G03's graph policy can keep a previously
-  rejected list available. A repeated card is accepted only with new Fuji evidence. These are risks from
-  code inspection, not observed live results.
-* Offline control E07 exposed a production defect in `app/domain/denomination.py`: the year check called
-  `int("0.25")` and raised ValueError for `0.25 dinar`. It is fixed (only a whole four-digit number is read as
-  a year). The scorer still reports such a raise as an application error, should it return. Its plain-decimal
-  reading only judges the model's extraction and is never passed to the application.
+  rejected list available. A repeated card is accepted only with new Fuji evidence.
+* When `face_value` (`app/domain/denomination.py`) raises on a value the model extracted, the row is an application ERROR.
+  A plain-decimal reading then judges the extraction alone; it is never passed to the application.
 
 ## Replaying saved reports
 
@@ -206,7 +193,7 @@ are refused (replay older ones first). A replay keeps the prompt version of its 
 
 In the test image, with the project mounted at /app, networking disabled and no credentials, run
 `python -m tests.live.extended.validate`. This checks the dataset, its `expect` patterns against the
-fixture, negative controls for every rubric 4 and 5 rule (wrong observations that must not pass), AI suggestion
+fixture, negative controls (wrong observations that must not pass), AI suggestion
 and mixed-source controls, scoring controls,
 real ranking and filtering with fixed Fuji, Gate, steam and bird-exclusion evidence,
 error categories, the call log, warning capture, replay of an incomplete report,

@@ -225,7 +225,7 @@ stage).
 **Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
 installs pre-commit hooks with the same checks plus secret detection (needs uv, and Gitleaks or Docker).
 CI also scans the whole history for secrets before it builds the image. `make quality-report` (complexity, module
-size, possibly unused code) and `make audit` (known vulnerabilities) only report. Rules and current findings:
+size, possibly unused code) and `make audit` (known vulnerabilities) only report. Checks and rules:
 [docs/code-quality.md](docs/code-quality.md).
 
 **Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
@@ -288,7 +288,7 @@ larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproj
 | [docs/mobile-app.md](docs/mobile-app.md) | the Android app's API contract and sign-in |
 | [docs/nginx-logging.md](docs/nginx-logging.md) | reverse proxy logging |
 | [docs/examples.md](docs/examples.md) | common use cases |
-| [docs/code-quality.md](docs/code-quality.md) | static analysis: checks, rules, findings |
+| [docs/code-quality.md](docs/code-quality.md) | static analysis: checks, hooks, rules, choice of tools |
 | [docs/dependencies.md](docs/dependencies.md) | Renovate: update rules, approvals, GitHub setup |
 | [docs/decisions.md](docs/decisions.md) | decision records |
 | [docs/features-and-limitations.md](docs/features-and-limitations.md) | what the app does, and what it does not do |

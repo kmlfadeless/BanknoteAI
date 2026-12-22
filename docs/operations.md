@@ -23,9 +23,8 @@ Six different kinds of limit; they are independent of each other.
 values, and a change is a commit and a deployment. A developer's `config.local.yaml` may set other values; it is
 git-ignored and excluded from images, so it cannot affect production. The app refuses to start with an invalid file.
 
-Until 22 December 2026 the limits were environment variables (`NUMISTA_USER_DAILY_LIMIT` and others). The app no longer
-reads them and logs a warning when one is still set. The GitHub variables and the server's deploy command are cleaned
-up in a fixed order: `docs/banknote-app.md`, "Limits", in the infrastructure repository.
+Environment variables of earlier versions for these limits (`RETIRED_VARIABLES` in `config.py`) have no effect; the app
+logs a warning when one is still set.
 
 ## Per-action budget
 

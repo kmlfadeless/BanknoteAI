@@ -36,7 +36,7 @@ again and charges the turn's budget once. Per-customer switches existed for a wh
 model. Limiting plugins to `app.plugins.*` keeps loading safe.
 
 **D7. Search by photo: one vision call per photo, photos not kept by default.**
-First prepared and switched off; now always on. Each photo (at most two) is read by one vision call of the chosen
+Each photo (at most two) is read by one vision call of the chosen
 model, within the turn's `photo_reads` budget. The readings become the search criteria; a guessed catalog number is
 kept as a hypothesis, never as a criterion. Photos are stored only when the customer switches on "Save my photos".
 *Why:* the photo is the easiest description for a customer. The budget bounds the cost, and storing nothing by
@@ -88,7 +88,7 @@ formats and field names: it cannot promise to find an arbitrary unknown secret i
 One structured analysis per message reads the customer's words (place vs purchase place vs exclusion, periods, short
 answers, removed or excluded themes). Local code validates and applies it: countries, years, units, ranking,
 deduplication, quota, privacy, tool switches, loop prevention. The regex readers of short replies, place context and
-periods (about 230 lines) were removed.
+periods were removed.
 *Why:* each regex rule needed special cases and competed with the analyzer; the analyzer already had the fields.
 
 **D17. Candidate generation stays one bounded step before the search step.**
