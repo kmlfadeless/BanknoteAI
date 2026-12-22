@@ -51,7 +51,6 @@ class ToolContext:
     enabled: frozenset[str]  # tool names this customer has on (after dependencies)
     revision: int = 0
     services: dict[str, Any] = field(default_factory=dict)  # adapters: catalog, memory, retriever, pictures, ...
-    sink: dict[str, Any] = field(default_factory=dict)  # what tools produced for the graph (never sent to the model)
     calls: list[dict] = field(default_factory=list)  # our own log: tool, outcome, ms (no catalog data)
 
     def config(self) -> RunnableConfig:

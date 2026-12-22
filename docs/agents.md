@@ -177,7 +177,7 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
 - **Never pay twice**: an equivalent request already made in the chat (same plan, same title words; for a text search
   also the same criteria) is not sent again (`searched_keys`); its page is ranked again from short-term memory
   while there (`searched_pages`, up to 6 non-empty pages), and an empty page is remembered for the whole chat.
-- **After a model failure** (`no_decision`, `invalid`, `provider_error`, `budget_exhausted`, `round_limit`) a
+- **After a model failure** (`no_decision`, `provider_error`, `budget_exhausted`, `round_limit`) a
   deterministic search runs only in the two documented safe cases (`search_flow.safe_fallback`): the customer's own
   catalogue number, or one page of the country the customer named. Otherwise no request, and the reply says so.
 

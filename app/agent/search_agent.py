@@ -14,8 +14,8 @@ request). It may:
 same for Numista). Catalog records go to `job.hits` for the graph, never to the model.
 
 The outcome is explicit (`AgentRun.outcome`), so the caller never confuses a decision with a failure:
-searched | clarify | finished | no_decision (text without a tool call) | invalid (a refused or broken call only)
-| provider_error | budget_exhausted | round_limit | catalog_off. Only for the failure outcomes may the caller use its
+searched | clarify | finished | no_decision (text without a tool call) | provider_error | budget_exhausted
+| round_limit (also after refused or broken calls only) | catalog_off. Only for the failure outcomes may the caller use its
 documented deterministic fallback; a decision (clarify, finished) is never overridden by a search.
 """
 
@@ -38,8 +38,7 @@ from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_too
 
 log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
-DECISIONS = ("ask_customer", "finish_without_catalog")
-FAILURES = ("no_decision", "invalid", "provider_error", "budget_exhausted", "round_limit")
+FAILURES = ("no_decision", "provider_error", "budget_exhausted", "round_limit")
 
 
 def with_words(plan: lookup.Plan, wanted: str, candidates: list, criteria, tool: str) -> lookup.Plan:

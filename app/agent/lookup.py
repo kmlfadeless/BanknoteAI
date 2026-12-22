@@ -36,7 +36,6 @@ from app.domain.denomination import face_value
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
 BY_NUMBER, BY_COUNTRY, BY_DESCRIPTION = "catalogue number", "country and years", "description"
-BROWSE_PAGE = 50  # Numista's page size
 
 # (text, year_from, year_to) -> our country codes: the local country finder.
 Resolve = Callable[[str, int | None, int | None], list[str]]
