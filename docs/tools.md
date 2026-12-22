@@ -306,8 +306,8 @@ points, the wrong one 23: noise. Offline measurements, with no picture kept:
   `KNOWLEDGE_EMBEDDINGS=e5` and the model is installed. To install it, build with `--build-arg WITH_E5=1`
   (the `e5` extra in `pyproject.toml`, CPU torch; the model is downloaded into the image at build time, because the container
   file system is read-only). Without it, or if loading fails, the n-gram vectors are used and a warning is logged.
-  **Not tested:** the e5 path was not built or run in this project's test runs (the suite runs offline without the
-  model); its retrieval quality has not been measured against the n-gram vectors;
+  **Not covered by the test suite**, which runs without the model: the e5 image was built once and the model loaded
+  offline (2026-12-22); its retrieval quality has not been measured against the n-gram vectors;
 - a filter by period.
 
 The ranked lists are fused with reciprocal rank fusion. The retrieval is *agentic*: the search model decides when

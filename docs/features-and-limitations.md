@@ -85,7 +85,7 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
 
 - No answer ratings, and the assistant does not learn from feedback. **Confirm match** only keeps the item in Found.
 - Customers cannot choose a tone, set temperature or token limits, or switch single tools on and off.
-- Embedding-based retrieval (e5) is prepared but not built or measured.
+- Embedding-based retrieval (e5) is an optional build that is not used in production; its quality is not measured.
 
 ### Operation
 
