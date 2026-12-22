@@ -196,9 +196,9 @@ def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind
         return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace, **extra)]
     if plan.method == BY_NUMBER:
         found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
-        return _linked(found, BY_NUMBER, indexes, members, comparator, criteria)
+        return _linked(found, BY_NUMBER, indexes, members, comparator)
     page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace, value=plan.value)
-    return _linked(page, BY_COUNTRY, indexes, members, comparator, criteria)
+    return _linked(page, BY_COUNTRY, indexes, members, comparator)
 
 
 def _named_value(criteria: SearchCriteria, candidates: list[Identification]) -> str | None:
@@ -229,7 +229,7 @@ def shared_face_value(candidates: list[Identification]) -> str | None:
 
 
 def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members: list[Identification],
-            comparator: Comparator, criteria: SearchCriteria) -> list[Hit]:
+            comparator: Comparator) -> list[Hit]:
     """Every item of the page, each linked to the plan's hypothesis it agrees with (local comparison) or to none.
     Nothing is dropped here: a record that does not fit a (possibly wrong) hypothesis is still a candidate; the
     ranking and the presentation policy decide what is shown (app/services/presentation.py)."""

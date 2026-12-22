@@ -11,6 +11,7 @@ A model's decision to ask or to stop is never overridden by a search.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -134,8 +135,8 @@ def safe_fallback(plans: list[lookup.Plan], criteria: SearchCriteria, candidates
     if first.method == lookup.BY_NUMBER and first.source == "customer":
         return "customer_number"
     if first.method == lookup.BY_COUNTRY and candidates:
-        named_codes = criteria.countries and first.codes and set(first.codes) <= set(
-            [*criteria.countries, *criteria.related_countries])
+        named_codes = criteria.countries and first.codes and set(first.codes) <= {
+            *criteria.countries, *criteria.related_countries}
         named_text = not first.codes and criteria.place_text and \
             first.country.strip().casefold() == criteria.place_text.strip().casefold()
         if named_codes or named_text:
@@ -226,7 +227,7 @@ def still_rejected(state: dict, criteria: SearchCriteria, item_of=None) -> set[s
     return set(state.get("rejected_item_ids") or []) - set(reconsidered(state, criteria, item_of))
 
 
-def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
+def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,  # noqa: C901
                objective: SearchObjective, plan_index: int | None = None, plan_words: str = "") -> dict:
     """plan_index: the plan the review step chose (`follow_up_search`): run as the turn's automatic follow-up;
     plan_words: its title words for a text search (checked by the review step against our evidence)."""
@@ -321,10 +322,8 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         if plan_index not in left:
             return base | {"search_failed": False, "catalog_hits": [], "search_decision": decision | {
                 "outcome": "finished", "code": "review_plan_not_left"}, "last_search": last_search | {"requests": 0}}
-        try:
+        with contextlib.suppress(ToolRefused):
             job.run_option(left.index(plan_index))
-        except ToolRefused:
-            pass
     elif more:
         decision["code"] = "customer_asked_one_more_search"
     elif deps.search_model is not None and fast is None:
@@ -358,17 +357,15 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                            "search_decision": decision | {"outcome": "finished", "reason": "no_plausible_candidates"},
                            "last_search": last_search | {"requests": 0}}
     if not job.searched and plan_index is None:
-        try:
+        with contextlib.suppress(ToolRefused):
             job.run_option(job.first_option())
-        except ToolRefused:
-            pass
         decision["outcome"] = decision.get("outcome") or "searched"
         if decision["by"] == "model":
             decision["outcome"] = "searched"
     for i, index in enumerate(left):  # a text search the agent gave title words: kept with them (another key)
         plans[index] = job.plans[i]
     executed = [left[i] for i in job.done if i < len(left)]
-    extra = [p for p in job.plans[len(ordered):]]  # a number lookup the model added
+    extra = list(job.plans[len(ordered):])  # a number lookup the model added
     plans_all = plans + extra
     executed += [len(plans) + i for i in range(len(extra)) if (len(ordered) + i) in job.done]
     if job.error is not None:  # a failed request is not done: it may be repeated later

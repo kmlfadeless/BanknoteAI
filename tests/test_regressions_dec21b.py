@@ -14,7 +14,6 @@ from app.services import dialogue, offers
 from app.services.quota import InMemoryModelAllowance
 from app.tools.registry import ToolRefused
 from tests.test_goal_agent import FIFTY, observations, provider_calls, setup
-from tests.test_regressions_dec21 import GERMANY, judge_says
 from tests.test_offers import Session
 from tests.test_regressions_dec21 import GERMANY, judge_says, tavily_pages
 from tests.test_tools import call

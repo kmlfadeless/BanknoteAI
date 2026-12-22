@@ -236,7 +236,7 @@ def test_photo_refusals_carry_a_reason_code_for_the_developer_log(monkeypatch):
     with pytest.raises(ToolRefused) as refused:
         _job().compare_with_photo([])
     assert refused.value.code == "no_customer_photo"
-    plain = _job(photos=lambda: [], picture_score=lambda photos, urls: {})
+    plain = _job(photos=list, picture_score=lambda photos, urls: {})
     with pytest.raises(ToolRefused) as refused:
         plain.compare_with_photo([])
     assert refused.value.code == "photo_unreadable"

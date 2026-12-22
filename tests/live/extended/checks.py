@@ -266,7 +266,7 @@ def assess(case, turns):
     for n, t in enumerate(turns, 1):
         t["checks"], t["warnings"] = {}, []
         CLAIMS.clear()  # reports before rubric 5 had no AI cards: no claims recorded means none displayed
-        CLAIMS.update(t["claims"] if "claims" in t else {})
+        CLAIMS.update(t.get("claims", {}))
 
         def check(ok, problem, area="response"):
             missing = sorted(set(UNRECORDED))
@@ -288,7 +288,7 @@ def assess(case, turns):
         check(sum(calls.get(k, 0) for k in ("search", "browse", "number")) <= 1 and calls.get("details", 0) <= 1
               and not calls.get("figures"), "unnecessary catalog calls", "retrieval")
         check(len(set(t["shown"])) == len(t["shown"]), "duplicate results")
-        check(not (t["fabricated"] if "fabricated" in t else []),
+        check(not t.get("fabricated", []),
               "AI suggestion shown with a catalog reference or verified status")
         check(t["intent"] not in (None, "off_topic", "not_english"), "request not understood", "extraction")
         if t["signals"]["clarifies"]:
@@ -361,7 +361,7 @@ def suggestions(case, t, check):
             check(not wrong, f"AI suggestion {i} contradicts the request: {', '.join(wrong)}")
 
 
-def single(case, t, check, warn):
+def single(case, t, check, warn):  # noqa: C901
     """Visual, historical, territorial and ambiguous single-message scenarios, driven by "expect"."""
     sid, e = case["id"], case.get("expect", {})
     f, ex, hs, s, shown = t["facts"], t["extracted"], t["hypotheses"], t["signals"], t["shown"]
@@ -460,7 +460,7 @@ def issuer(case, t, check):
             missing_results(t, check, problem, relevant)
 
 
-def discovery(case, t, check, warn, preliminary=False):
+def discovery(case, t, check, warn, preliminary=False):  # noqa: C901
     sid, e, f, s, shown = case["id"], case["expect"], t["facts"], t["signals"], t["shown"]
     check(not s["claims_all"], "unsupported completeness claim")
     check(not s["popularity"], "unsupported popularity claim")
@@ -516,7 +516,7 @@ def discovery(case, t, check, warn, preliminary=False):
               "fixture" if possible < 2 and t["pages"] else "ranking")
 
 
-def dialogue(sid, n, t, turns, check, warn):
+def dialogue(sid, n, t, turns, check, warn):  # noqa: C901
     f, s, hs, shown = t["facts"], t["signals"], t["hypotheses"], t["shown"]
     where, amount, status, themes = place(f), value(f), t["statuses"], t["themes"]
     start, end = f.get("year_from"), f.get("year_to")

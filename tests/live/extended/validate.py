@@ -365,14 +365,14 @@ def validate():
 
 def collect():
     base = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
-    offline = subprocess.run(base + ["tests"], text=True, capture_output=True)
+    offline = subprocess.run(base + ["tests"], text=True, capture_output=True, check=False)
     assert offline.returncode == 0 and "::test_extended[" not in offline.stdout, offline.stdout[-1000:]
     print("Default discovery excludes extended cases.", flush=True)
     for group in [None, "", *GROUPS]:
         args = ["-m", "llm", "tests/live"]
         if group is not None:
             args += ["-o", "python_files=cases.py", "-k", "test_extended" + (" and " + group if group else "")]
-        result = subprocess.run(base + args, text=True, capture_output=True)
+        result = subprocess.run(base + args, text=True, capture_output=True, check=False)
         assert result.returncode == 0, result.stdout + result.stderr
         items = [line for line in result.stdout.splitlines() if "::" in line]
         if group is None:

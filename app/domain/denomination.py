@@ -122,7 +122,7 @@ def same_name(a: str, b: str) -> bool:
     shorter = min(len(a), len(b))
     if shorter < 4:
         return False
-    return len(os.path.commonprefix([a, b])) >= min(STEM, max(4, shorter - 2))
+    return len(os.path.commonprefix([a, b])) >= min(STEM, max(4, shorter - 2))  # noqa: RUF071 (letters, not paths)
 
 
 def names_meet(ours, theirs) -> bool:

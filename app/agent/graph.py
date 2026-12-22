@@ -182,7 +182,7 @@ def _on_screen(state: SearchState) -> dict[int, ResultRef]:
 objective_of = dialogue.objective_of
 
 
-def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
+def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):  # noqa: C901
     def save_results(state: SearchState, runtime: Runtime[ChatContext], refs: list[ResultRef],
                      visible: bool = True) -> None:
         """A list shown: saved (our own data only). visible: in the customer's Found list now."""

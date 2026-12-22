@@ -186,7 +186,7 @@ def _overlaps(years: list[int], low: int | None, high: int | None) -> bool | Non
     return any(low <= y <= high for y in years)
 
 
-def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], linked: int | None,
+def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], linked: int | None,  # noqa: C901
           prior_index: int, weights: Weights = WEIGHTS) -> Ranked:
     evidence: list[Code] = []
     points, conflicts = 0.0, 0

@@ -207,7 +207,7 @@ def _cleared(criteria: SearchCriteria, name: str) -> SearchCriteria:
     return criteria
 
 
-def apply_turn(objective: SearchObjective, before: SearchCriteria, after: SearchCriteria,
+def apply_turn(objective: SearchObjective, before: SearchCriteria, after: SearchCriteria,  # noqa: C901
                update: CriteriaUpdate | None, text: str, proposed_mode: SearchMode | None,
                resolve: Resolve, intent: str = "describe") -> TurnResult:
     """`before`: the criteria before this message; `after`: with this message's values merged (place, period)."""

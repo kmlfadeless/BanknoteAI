@@ -264,7 +264,7 @@ def without_catalog(reason: str | None, objective, kind: str) -> str:
     return text.format(kind=kind, themes=themes, place="")
 
 
-def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) -> dict:
+def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) -> dict:  # noqa: C901
     """Intro and footer of a result list, with what was and was not verified (our own words only)."""
     from app.services.presentation import theme_line
 

@@ -6,7 +6,7 @@ licence. Numista's pictures may not: they live only in the short-term memory (do
   (Commons gives picture links for at most 50 files a request: one search alone saw only its first 50 files). Errors (also "too many requests") give no pictures, never a failed search.
 * `queries(...)`: what to search for, from OUR OWN data only (the LLM identification, the currency overview, the
   customer's words): no Numista data leaves the app. Commons search needs every word, so the queries are short.
-* `pictures_for(item, found)`: program logic, local: which of the found files show this item. A file must name the
+* `fitting(item, found)`: program logic, local: which of the found files show this item. A file must name the
   item's face value and, if it names years, one in the item's years; a Pick number in the file name decides alone.
   Our LLM is not involved, and the Numista data used for matching stays in the app.
 """
@@ -158,7 +158,10 @@ def _picture(page: dict) -> Picture | None:
     if not (image and link):
         return None
     meta = info.get("extmetadata", {})
-    plain = lambda name: html.unescape(re.sub(r"<[^>]+>", "", meta.get(name, {}).get("value", ""))).strip()
+
+    def plain(name: str) -> str:
+        return html.unescape(re.sub(r"<[^>]+>", "", meta.get(name, {}).get("value", ""))).strip()
+
     return Picture(file=page.get("title", ""), image=image, page=link, author=plain("Artist")[:200],
                    licence=plain("LicenseShortName")[:100], side=_side(page.get("title", "")))
 
@@ -341,12 +344,8 @@ def _stems(text: str) -> set[str]:
     return {w[:5] for w in re.findall(r"[^\W\d_]{4,}", text.lower()) if w not in _GENERIC}
 
 
-def pictures_for(item: ItemDetails, found: list[Picture]) -> list[Picture]:
-    """The files that show this item: at most the front and the back."""
-    return front_and_back(fitting(item, found))
-
-
 def front_and_back(fitting_: list[Picture]) -> list[Picture]:
+    """Of the files that show an item (`fitting`): at most the front and the back."""
     front = [p for p in fitting_ if p.side == "obverse"][:1]
     back = [p for p in fitting_ if p.side == "reverse"][:1]
     return front + back or fitting_[:1]
@@ -385,8 +384,8 @@ def fitting(item: ItemDetails, found: list[Picture]) -> list[Picture]:
             dated.add(picture.image)  # names a year of the item: before files without a year
         named_words = _stems(name)
         if not (money & named_words or names_meet(money_words, _words(name)) or codes & _codes(picture.file)
-                or unit and any(canonical_unit(w) == unit for w in _words(name))  # "roubles" for "ruble"
-                or place & named_words and _MONEY.search(name)):
+                or (unit and any(canonical_unit(w) == unit for w in _words(name)))  # "roubles" for "ruble"
+                or (place & named_words and _MONEY.search(name))):
             continue  # the currency, or the country and a word for money ("Ukraine-1992-Bill-100"), must be named
         named = countries.find_places(name.replace("_", " ").replace("-", " "))
         if issuer and named.countries and issuer not in named.countries:  # another country's note

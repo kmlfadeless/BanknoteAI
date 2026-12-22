@@ -10,7 +10,7 @@ def create_app(config_class: type = Config) -> Flask:
     if not app.config.get("SECRET_KEY"):
         if not (app.debug or app.testing):  # a public default key would let anyone forge a session cookie
             raise RuntimeError("FLASK_SECRET_KEY is not set")
-        app.config["SECRET_KEY"] = "dev-insecure-key"
+        app.config["SECRET_KEY"] = "dev-insecure-key"  # noqa: S105 (debug and tests only)
 
     # In production the app runs behind a reverse proxy that terminates HTTPS.
     # This makes Flask build https:// URLs (needed for the Google callback URL).

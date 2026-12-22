@@ -149,7 +149,7 @@ def test_a_thumbnail_is_small_and_made_from_the_saved_photo():
 
 
 # --- Through the web app (website and Android) ---------------------------------------------------------------------
-def test_the_app_follows_the_cursor_and_older_apps_still_get_every_chat(chat, phone):  # noqa: F811
+def test_the_app_follows_the_cursor_and_older_apps_still_get_every_chat(chat, phone):
     ids = make_chats(chat.chats, "user-1", 23)
     make_chats(chat.chats, "user-2", 3)
     pages, before = [], None
@@ -168,7 +168,7 @@ def test_the_app_follows_the_cursor_and_older_apps_still_get_every_chat(chat, ph
     assert phone.get("/api/chats?limit=10&before=garbage").status_code == 400
 
 
-def test_the_app_gets_found_and_photos_by_page_and_never_another_customers(chat, phone):  # noqa: F811
+def test_the_app_gets_found_and_photos_by_page_and_never_another_customers(chat, phone):
     found_items(chat, "user-1", "c-a", 25)
     found_items(chat, "user-2", "c-x", 30)
     save_photos(chat, "user-1", "c-p", 21)
@@ -184,7 +184,7 @@ def test_the_app_gets_found_and_photos_by_page_and_never_another_customers(chat,
     assert phone.get("/api/chat/c-q/photos/ph_c-q_00?size=thumb").status_code == 404  # another customer's
 
 
-def test_the_website_pages_and_the_chat_lists_next_entries(chat, browser):  # noqa: F811
+def test_the_website_pages_and_the_chat_lists_next_entries(chat, browser):
     make_chats(chat.chats, "user-1", 14)
     found_items(chat, "user-1", "c-a", 41)
     save_photos(chat, "user-1", "c-p", 25)

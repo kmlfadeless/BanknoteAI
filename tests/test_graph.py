@@ -142,7 +142,7 @@ def test_broad_description_gets_clarifying_questions_until_the_limit(chat):
     policy chooses it: no LLM call)."""
     chat.start()
     asked = []
-    for round_ in (1, 2, 3):
+    for _ in range(3):
         reply = chat.say("something purple", intent="describe",
                          criteria_update={"era": "unknown", "sides": [{"colors": ["purple"]}]})
         asked.append(texts(reply)[0])

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC, datetime
+from itertools import pairwise
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -86,7 +87,7 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
     config = {"configurable": {"thread_id": chat_id}}
     snapshots = list(reversed(list(graph.get_state_history(config))))  # oldest first
     turns: list[dict] = []
-    for before, after in zip(snapshots, snapshots[1:]):
+    for before, after in pairwise(snapshots):
         if not before.next:  # the end of a run -> the next run's input: not a step
             continue
         node = ", ".join(before.next)

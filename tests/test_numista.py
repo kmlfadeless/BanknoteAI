@@ -225,9 +225,8 @@ def test_unknown_ids_and_errors():
 def test_no_request_without_an_open_turn_budget():
     session = FakeSession()
     numista = catalog(session)
-    with budget.opened(None):
-        with pytest.raises(NoActiveBudget):
-            numista.get("numista-420")
+    with budget.opened(None), pytest.raises(NoActiveBudget):
+        numista.get("numista-420")
     assert session.calls == []
 
 

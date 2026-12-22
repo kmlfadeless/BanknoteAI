@@ -284,12 +284,12 @@ class PostgresResultsStore:
             for item_id, found in pictures.items():
                 conn.execute(
                     f"""UPDATE search_results SET pictures = %s, updated_at = now()
-                        WHERE chat_id = %s AND item_id = %s {latest}""",
+                        WHERE chat_id = %s AND item_id = %s {latest}""",  # noqa: S608 (`latest` is fixed text above, the values are parameters)
                     (Jsonb([p.model_dump() for p in found]), chat_id, item_id, chat_id))
             for item_id, facts in (sources or {}).items():
                 conn.execute(
                     f"""UPDATE search_results SET open_sources = %s, updated_at = now()
-                        WHERE chat_id = %s AND item_id = %s {latest}""",
+                        WHERE chat_id = %s AND item_id = %s {latest}""",  # noqa: S608 (`latest` is fixed text above, the values are parameters)
                     (Jsonb([f.model_dump() for f in facts]), chat_id, item_id, chat_id))
 
     def choose(self, chat_id: str, item_ids: list[str]) -> None:

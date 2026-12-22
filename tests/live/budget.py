@@ -95,7 +95,8 @@ def _locked() -> Iterator[None]:
             break
         except FileExistsError:
             if time.monotonic() > deadline:
-                raise LiveBudgetUnavailable(f"live budget locked by another run ({path}); remove a stale lock by hand")
+                raise LiveBudgetUnavailable(f"live budget locked by another run ({path}); remove a stale lock by hand") \
+                    from None
             time.sleep(0.05)
     try:
         os.close(handle)

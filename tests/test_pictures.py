@@ -5,7 +5,7 @@ import pytest
 import requests
 
 from app.agent import pictures as pictures_module
-from app.agent.pictures import CommonsPictures, pictures_for, queries, values_in
+from app.agent.pictures import CommonsPictures, fitting, front_and_back, queries, values_in
 from app.agent.schemas import CatalogIds, CurrencyOverview, Identification, ItemDetails, Picture, SearchCriteria
 from tests.test_chats import client, describe  # noqa: F401 (client: a fixture)
 from tests.test_overview import overview_chat
@@ -31,6 +31,10 @@ def note(title, value, years, country="Ukraine", currency="Karbovanets", pick=No
 def test_face_values_in_file_names(name, value):
     assert value in values_in(name)
     assert 93 not in values_in(name)  # a Pick number is not a value
+
+
+def pictures_for(item, found):
+    return front_and_back(fitting(item, found))
 
 
 def test_the_files_of_the_item_front_first_then_back():

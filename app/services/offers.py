@@ -46,6 +46,7 @@ Providers:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -323,7 +324,7 @@ class ShopFacts:
         if self.value:
             return bool(self.issuer or self.currency or self.unit)
         features = self.features()
-        return bool(self.issuer) and (bool(self.years) and bool(features) or len(features) >= 2)
+        return bool(self.issuer) and ((bool(self.years) and bool(features)) or len(features) >= 2)
 
     def missing(self) -> str:
         """What a shop search would need, in the customer's words (empty when usable)."""
@@ -364,7 +365,7 @@ class ShopFacts:
     def year_range(self, of_type: bool = False) -> tuple[int, int] | None:
         years = [int(y) for y in _YEAR.findall(self.years or "")]
         if self.open_range and years:
-            years.append(max(max(years), date.today().year))
+            years.append(max(*years, date.today().year))
         if of_type:
             years += [int(y) for y in _YEAR.findall(self.type_years or "")]
         return (min(years), max(years)) if years else None
@@ -658,14 +659,12 @@ def _report_usage(role: str, model: str, usage: dict | None) -> None:
     no USD). Numbers only; outside a graph run nobody listens."""
     usage = usage if isinstance(usage, dict) else {}
     cost = usage.get("cost")
-    try:
+    with contextlib.suppress(Exception):  # no run to report to (a script, a test without callbacks)
         dispatch_custom_event("provider_usage", {
             "role": role, "model": model, "tokens_in": int(usage.get("prompt_tokens") or 0),
             "tokens_out": int(usage.get("completion_tokens") or 0),
             "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
             "credits": 1 if role == "tavily_search" else 0})
-    except Exception:  # no run to report to (a script, a test without callbacks)
-        pass
 
 
 def query_key(provider: str, query: str, country_code: str) -> str:
@@ -844,7 +843,7 @@ def _not_a_shop(site: str) -> bool:
             or bool(_REFERENCE_HOST.search(site)))
 
 
-def _check(c: Candidate, facts: ShopFacts) -> None:
+def _check(c: Candidate, facts: ShopFacts) -> None:  # noqa: C901
     """The deterministic layer: obvious conflicts, and the positive evidence a relevant offer needs."""
     if not c.url.startswith("https://"):
         return _reject(c, "not_https")
@@ -886,7 +885,7 @@ def _check(c: Candidate, facts: ShopFacts) -> None:
         if inside:
             c.matches.append("year")
             other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
-            one_year = ours_years[0] == ours_years[1] or bool(entry) and entry[0] == entry[1]
+            one_year = ours_years[0] == ours_years[1] or (bool(entry) and entry[0] == entry[1])
         elif type_years and any(type_years[0] <= y <= type_years[1] for y in years):
             other_date = True
         else:

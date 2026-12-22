@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Callable
+from collections.abc import Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langsmith import traceable
@@ -375,7 +375,7 @@ def _traced_outputs(rank_run: RankRun) -> dict:
 
 @traceable(name="ranking_agent", run_type="chain", tags=["metadata_only"], process_inputs=_traced_inputs,
            process_outputs=_traced_outputs)
-def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:
+def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:  # noqa: C901
     """model -> tool calls -> observations -> model ..., until `finish_ranking` or a limit. Tracing is off for the
     model and tool calls (the results' names and years are in them); the run itself is traced with metadata only."""
     from langsmith import tracing_context

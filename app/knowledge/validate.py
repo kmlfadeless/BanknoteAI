@@ -16,7 +16,6 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 DATA = Path(__file__).parent / "data"
-STATUSES = ("current", "historical", "unrecognized", "fantasy")
 
 
 class Region(BaseModel):

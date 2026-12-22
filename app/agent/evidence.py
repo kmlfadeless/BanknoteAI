@@ -184,9 +184,7 @@ def text_claim(held: Identification, update: CriteriaUpdate, criteria: SearchCri
     if update.catalog_number:
         state("pick" if kind == "banknote" else "km", "catalog_number", update.catalog_number)
     if (update.year_from or update.year_to) and criteria.year_from:
-        if criteria.approximate_years:
-            ignored.append("years")
-        elif "period" in unsure:
+        if criteria.approximate_years or "period" in unsure:
             ignored.append("years")
         else:
             facts |= {"year_from": criteria.year_from, "year_to": criteria.year_to or criteria.year_from}

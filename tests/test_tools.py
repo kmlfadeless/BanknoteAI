@@ -3,11 +3,10 @@
 import json
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app import plugins
 from app.agent import replies
-from app.agent.schemas import Identification
 from app.plugins.calendar_years import convert_calendar_year
 from app.services import budget
 from app.tools import build_registry, builtin
@@ -202,7 +201,7 @@ def test_local_only_mode_also_refuses_card_requests(chat):
     with pytest.raises(ChatStateError, match="switched off"):
         chat.service.printing_figures(chat.id, 1, "user-1")
     fetched = []
-    chat.catalog.get = lambda item_id: fetched.append(item_id)
+    chat.catalog.get = fetched.append
     chat.service.details(chat.id, 1, "user-1")
     assert fetched == []  # our own data and the link only
 
@@ -217,5 +216,3 @@ def test_identity_comes_from_the_server_not_the_model():
     assert set(registry.get("get_identification").tool.tool_call_schema.model_fields) == {"number"}
     with pytest.raises(ToolRefused, match="no item"):
         registry.call("get_identification", {"number": 9}, context(phase="results", facts={1: {}}))
-    assert HumanMessage  # noqa: B018 (imported for symmetry with the other tests)
-    assert Identification

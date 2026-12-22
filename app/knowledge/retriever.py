@@ -198,7 +198,7 @@ class Retriever:
         rankings = {
             "exact": self._exact(text, latin),
             "fuzzy": self._fuzzy(text, latin),
-            "bm25": self._ranked(self._bm25.scores(tokens(text) + ([t for t in latin.split()] if latin != text else []))),
+            "bm25": self._ranked(self._bm25.scores(tokens(text) + (latin.split() if latin != text else []))),
             "vector": self._ranked(self._vectors.scores(query), minimum=0.12),
         }
         fused: dict[int, float] = {}

@@ -220,7 +220,7 @@ def fuzzy_country(text: str) -> str | None:
     it is close (ratio >= FUZZY_MIN) and points to one country only. Exact keywords are `find_places`' job."""
     from difflib import SequenceMatcher
 
-    words = {w for w in re.findall(r"[^\W\d_]{5,}", (text or "").lower())}
+    words = set(re.findall(r"[^\W\d_]{5,}", (text or "").lower()))
     best: dict[str, float] = {}
     for keyword, kind, code in _keywords():
         if kind != "country" or " " in keyword or len(keyword) < 5:

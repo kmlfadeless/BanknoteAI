@@ -221,7 +221,7 @@ class GoalJob:
             log.warning("history writer failed: %s", type(error).__name__)
             return None
 
-    def search_shops(self, provider: str, number: int, strategy: dict) -> dict:
+    def search_shops(self, provider: str, number: int, strategy: dict) -> dict:  # noqa: C901
         item = self._item(number)
         country = offers.COUNTRIES[self.country]
         tool = f"search_{provider}_offers"
@@ -546,7 +546,7 @@ def _stop(job: GoalJob) -> dict:
             "last_search_outcome": last.get("outcome"), "last_search_quality": last.get("quality")}
 
 
-def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:
+def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:  # noqa: C901
     """model -> tool calls -> observations (ToolMessages) -> model ... until finish_goals or an answer without a
     tool call (its words are not shown: the customer reads our fixed English replies). A successful finish_goals
     ends the run at once: later calls of the same reply are refused before they run (`already_finished`)."""
