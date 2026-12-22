@@ -56,7 +56,7 @@ staged changes, and a finding stops the commit:
 |---|---|
 | Ruff | Blocking: fast, and precise after tuning. |
 | Pylint | Only R0801, which Ruff does not have. Its other checks overlap with Ruff. |
-| Radon | Advisory. It also counts boolean operators and comprehensions, so it finds dense functions that C901 misses (`run_search`: C901 13, Radon 50). Its maintainability index is not used: it is 0 for every large module here and says no more than the line count. |
+| Radon | Advisory. It also counts boolean operators and comprehensions, so it finds dense functions that C901 misses (`run_search`: C901 14, Radon 50). Its maintainability index is not used: it is 0 for every large module here and says no more than the line count. |
 | Vulture | Advisory. Most hits are used by a framework, a template, JavaScript or stored data; each needs a look by hand. |
 | pip-audit | Advisory. A newly published advisory must not stop an unrelated deployment. |
 
@@ -78,7 +78,7 @@ Average complexity is good (5.0, rank B). 38 functions have rank D or worse. The
 |---|---|---|---|
 | `offers._check` | 72 | 95 | A list of small page checks, each returning its matches and conflicts. |
 | `replies.results_texts` | 71 | 83 | One function per search outcome. |
-| `search_flow.run_search` | 50 | 91 | None for now: it shows the order of one search turn (D42). |
+| `search_flow.run_search` | 50 | 98 | None for now: it shows the order of one search turn (D42). |
 | `goal_agent.search_shops` | 52 | 101 | Separate the preconditions, the request and the observation. |
 
 `build_graph` (done) had the highest C901 value (205, over 1,092 lines) because all graph nodes were functions nested in
@@ -103,12 +103,9 @@ The search turn (done) is split into steps, and ranking and presenting moved to 
 
 | Function | Radon | C901 | Lines |
 |---|---|---|---|
-| `run_search` | 95 -> 50 | 31 -> 13 | 169 -> 91 |
+| `run_search` | 95 -> 50 | 31 -> 14 | 169 -> 98 |
 | `rank_and_present` | 56 -> 24 | 14 -> 5 | 87 -> 46 |
 | `rank_with_agent` | 46 -> 24 | 11 -> 8 | 67 -> 36 |
-
-**Open:** a catalogue-number lookup that the search agent adds to the plans itself is not recorded in the chat
-(`searched_keys`, `searched_pages`), so the same request can be paid again. This is older than the split, which kept it.
 
 ### Priority 3: large modules
 
@@ -119,7 +116,7 @@ The search turn (done) is split into steps, and ranking and presenting moved to 
 
 `app/agent/graph.py` (done, 1,280 lines) is now 115 lines, with the nodes in `app/agent/nodes/` (seven modules, 51 to
 201 lines) and the conditional edges in `app/agent/routing.py` (235). `app/services/search_flow.py` (done, 994 lines) is
-now 680, with ranking and presentation in `search_results.py` (415).
+now 692, with ranking and presentation in `search_results.py` (415).
 
 ### Priority 4: duplicated code
 

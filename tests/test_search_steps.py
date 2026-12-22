@@ -4,19 +4,23 @@
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app.agent import lookup, picture_check, search_agent
 from app.agent.catalog import CatalogError
 from app.agent.compare import LocalComparator
 from app.agent.memory import ShortTermMemory
+from app.agent.numista import NumistaCatalog
 from app.agent.schemas import CatalogIds, Identification, ItemDetails, ResultRef, SearchCriteria, ai_id
 from app.agent.search_agent import AgentRun, SearchJob
 from app.domain.objective import Asked, SearchMode, SearchObjective, ThemeTerm
 from app.domain.ranking import Code, Ranked
 from app.services import budget, search_flow, search_results
+from app.services.quota import InMemoryQuota
 from app.tools import build_registry
 from app.tools.graph import make_graph_tools
 from app.tools.registry import ToolContext
+from tests.test_numista import TYPE_420, FakeSession, hit
 
 REGISTRY = build_registry()
 ALL = REGISTRY.enabled({}, {})
@@ -253,3 +257,144 @@ def test_nothing_to_order_asks_no_model(fields, count, expected):
     deps.memory.put("c", [item(f"n{n}") for n in range(1, count + 1)])
     given = state(results=[listed(n).model_dump() for n in range(1, 4)])
     assert search_results.rank_with_agent(deps, given, "u", "c", ALL) == expected
+
+
+# --- A catalogue number the search agent looks up on its own ----------------------------------------------------------
+class Numbers(Shelf):
+    """Only number lookups find something: one record per number. Records what was asked."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = []
+
+    def find_by_number(self, kind, codes, country, number, trace):
+        self.asked.append((*codes, number))
+        self.items = [] if number == "404" else [item(f"n{number}")]
+        return self._page(trace)
+
+
+class Agent:
+    """A scripted search agent: calls search_by_catalog_number with `number`, then says nothing more."""
+
+    def __init__(self, number=None, country="Soviet Union"):
+        self.number, self.country, self.told = number, country, []
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def invoke(self, messages):
+        if isinstance(messages[-1], ToolMessage):
+            self.told.append(str(messages[-1].content))
+            return AIMessage("done")
+        return AIMessage("", tool_calls=[{"name": "search_by_catalog_number", "id": "1",
+                                          "args": {"number": self.number, "country": self.country}}])
+
+
+UNSURE = {"year_from": 1961}  # no country: no page is preferred to a number, and nothing is a safe fallback
+
+
+def numbers():
+    agent, catalog = Agent(), Numbers()
+    deps, paid = made(catalog, search_model=agent), state(UNSURE, guess())
+
+    def turn(number, **changed):
+        agent.number = number
+        paid.update(changed)
+        update = search(deps, paid)
+        paid.update(update)
+        return update
+    return SimpleNamespace(agent=agent, catalog=catalog, deps=deps, state=paid, turn=turn)
+
+
+def ids(update):
+    return [h["id"] for h in update["catalog_hits"]]
+
+
+def test_a_number_the_agent_adds_is_recorded_like_a_planned_one():
+    chat = numbers()
+    update = chat.turn("P-222")
+    assert ids(update) == ["n222"] and update["last_search"]["requests"] == 1
+    [index] = update["plans_done"]
+    assert update["search_plans"][index]["number"] == "222" and index == update["last_search"]["plan"]
+    [key], [(page_key, page)] = update["searched_keys"], update["searched_pages"].items()
+    assert "|".join(key) == page_key and page == [{"id": "n222", "found_by": lookup.BY_NUMBER}]  # ids only
+
+
+def test_the_same_number_in_later_turns_is_reused_without_a_request():
+    chat = numbers()
+    chat.turn("P-222")
+    for criteria in (UNSURE, {"year_from": 1962}):  # also after the customer changed something
+        again = chat.turn("222", criteria=SearchCriteria(**criteria).model_dump())
+        assert ids(again) == ["n222"] and again["last_search"]["requests"] == 0
+        assert again["search_decision"] == {"by": "model", "outcome": "searched", "code": "reused_equivalent_search"}
+    assert chat.catalog.asked == [("soviet_union", "222")] and len(chat.state["searched_keys"]) == 1
+
+
+def test_a_later_plan_for_the_same_number_is_not_another_request():
+    chat = numbers()
+    chat.turn("P-222")
+    chat.turn("P-222", identifications=[guess(pick="P-222").model_dump()])  # planned now, with the hypothesis's years
+    [planned] = [i for i, p in enumerate(chat.state["search_plans"]) if p["number"] == "222"]
+    assert planned in chat.state["plans_done"] and chat.catalog.asked == [("soviet_union", "222")]
+
+
+def test_different_numbers_are_different_requests():
+    chat = numbers()
+    found = [ids(chat.turn(number)) for number in ("P-222", "P-222a", "P-223", "P-222a")]
+    assert found == [["n222"], ["n222a"], ["n223"], ["n222a"]]
+    assert [number for _, number in chat.catalog.asked] == ["222", "222a", "223"]
+    assert len(chat.state["searched_pages"]) == 3
+
+
+def test_an_expired_page_is_neither_shown_nor_paid_again():
+    chat, now = numbers(), [0.0]
+    chat.deps.memory = ShortTermMemory(3600, clock=lambda: now[0])
+    chat.turn("P-222")
+    now[0] = 3601
+    update = chat.turn("P-222")
+    assert update["catalog_hits"] == [] and update["search_decision"]["reason"] == "no_safe_fallback"
+    assert "already looked up" in chat.agent.told[-1] and chat.catalog.requests == 1
+
+
+def test_an_empty_answer_is_remembered_and_a_failed_one_is_not():
+    chat = numbers()
+    chat.turn("P-404")
+    assert chat.turn("P-404")["catalog_hits"] == [] and chat.catalog.requests == 1
+    chat.catalog.error = CatalogError("down")
+    assert chat.turn("P-222")["search_failed"] and len(chat.state["searched_keys"]) == 1
+    chat.catalog.error = None
+    assert ids(chat.turn("P-222")) == ["n222"]  # retried
+
+
+def test_a_reused_page_leaves_out_what_the_customer_rejected():
+    chat = numbers()
+    chat.turn("P-222")
+    assert chat.turn("P-222", rejected_item_ids=["n222"])["catalog_hits"] == [] and chat.catalog.requests == 1
+
+
+def test_the_tool_says_no_catalogue_text_about_reused_records():
+    key = lookup.Plan(lookup.BY_NUMBER, "hypothesis", codes=["soviet_union"], number="222").key()
+    job = SearchJob(Shelf(), LocalComparator(), "banknote", [], SearchCriteria(), [], [],
+                    already_searched={tuple(str(v) for v in key)}, earlier_hits=lambda key: [{"id": "n222"}])
+    told = job.run_number("P-222", "Soviet Union")
+    assert told["items_found"] == 1 and "without a new request" in told["note"] and "n222" not in str(told)
+    assert job.settled and job.catalog.requests == 0
+
+
+def test_a_reused_number_uses_no_quota():
+    session = FakeSession(search_results=[[hit(TYPE_420)]])
+    quota = InMemoryQuota()
+    chat = numbers()
+    chat.agent.country = "Canada"
+    chat.deps.catalog = NumistaCatalog("test-key", session=session, quota=quota)
+    assert len(chat.turn("P-222")["catalog_hits"]) == 1
+    sent, used = len(session.calls), dict(quota.by_family)
+    assert len(chat.turn("P-222")["catalog_hits"]) == 1
+    assert len(session.calls) == sent and quota.by_family == used and used
+    assert [path for path, _ in session.calls].count("/types") == 1
+
+
+def test_hypotheses_with_one_number_share_its_request():
+    guesses = [guess(pick="P-222"), guess("50 Rubles 1991", year=1991, pick="P-222"), guess(pick="P-223")]
+    plans = search_flow.new_plans(made(), "banknote", guesses, SearchCriteria(countries=["soviet_union"]), IDENTIFY, [])
+    assert [(p.number, p.members) for p in plans if p.method == lookup.BY_NUMBER] == [("222", [0, 1]), ("223", [2])]

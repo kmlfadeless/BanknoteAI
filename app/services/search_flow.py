@@ -297,14 +297,19 @@ def _no_example(state: dict, criteria: SearchCriteria, objective: SearchObjectiv
                                          "reason": "no_plausible_candidates"}}
 
 
+def _reused_search(hits: list[dict], decision: dict, last_search: dict) -> dict:
+    """The records of an earlier request instead of a new one."""
+    return {"search_failed": False, "catalog_hits": hits, "search_error": None,
+            "search_decision": decision | {"outcome": "searched", "code": "reused_equivalent_search"},
+            "last_search": last_search | {"requests": 0, "reused_hits": len(hits)}}
+
+
 def _no_plan_left(deps, state: dict, chat_id: str, criteria: SearchCriteria, repeated: list[tuple],
                   last_search: dict) -> dict:
     """Every plan was run. repeated: the keys of this message's plans that were paid for earlier in the chat; their
     pages are ranked again while short-term memory has them (no request)."""
     if reused := _reuse(deps, state, chat_id, criteria, repeated):
-        return {"search_failed": False, "catalog_hits": reused, "search_error": None,
-                "search_decision": {"by": "deterministic", "outcome": "searched", "code": "reused_equivalent_search"},
-                "last_search": last_search | {"requests": 0, "reused_hits": len(reused)}}
+        return _reused_search(reused, {"by": "deterministic"}, last_search)
     code = "equivalent_search_done" if repeated else "no_plan_left"
     return {"search_failed": False, "catalog_hits": [],
             "search_decision": {"by": "deterministic", "outcome": "finished", "code": code},
@@ -388,6 +393,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
     # Choose: the review step, the customer, a rule, or the search agent.
     job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, [plans[i] for i in left],
                     trace, SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys),
+                    earlier_hits=lambda key: _reuse(deps, state, chat_id, criteria, [key]),
                     observed_countries={*criteria.countries, *criteria.related_countries},
                     automatic=not more or plan_index is not None)
     fast = None if more else _fast_path(job.plans, criteria, objective)
@@ -410,6 +416,9 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
         return planned | question | {"search_failed": False, "catalog_hits": [], "search_decision": decision,
                                      "last_search": last_search | {"requests": 0}}
 
+    if job.reused:  # the agent asked for a number already looked up in this chat
+        return planned | _reused_search(job.reused, decision, last_search | {"plans": len(plans)})
+
     # Look up, unless the agent did.
     if not job.searched:
         with contextlib.suppress(ToolRefused):
@@ -422,8 +431,11 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
                 "search_failed": True, "search_error": unavailable_reply(job.error), "catalog_hits": [],
                 "last_search": last_search | {"error": getattr(job.error, "reason", "unavailable")}}
 
-    # Remember. Known gap: a number lookup the agent ADDED to the plans (`SearchJob.run_number`) is not recorded.
-    executed = [left[i] for i in job.done if i < len(left)]
+    # Remember, also a number lookup the agent added to the plans (`SearchJob.run_number`).
+    added = job.plans[len(left):]
+    left += range(len(plans), len(plans) + len(added))
+    plans += added
+    executed = [left[i] for i in job.done]
     keys = [_key(plans[i], planning) for i in executed]
     kept = _kept_hits(state, criteria, job.hits)
     deps.memory.put(chat_id, [h.item for h in kept])

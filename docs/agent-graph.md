@@ -312,7 +312,8 @@ At most one catalog lookup per turn. Outcomes:
   face value and currency in the catalog's title search (still one request) and are part of the request's key.
 
 An equivalent request already made in the chat (same plan, same title words, and for a text search the same
-criteria) is not sent again.
+criteria) is not sent again. A catalogue number the agent adds itself is recorded like a planned one, and years do
+not count for a number lookup, because they are not sent.
 Its page is ranked again from short-term memory while it is there. A successful empty answer is a result too: an
 empty page is remembered for the whole chat (`search_flow.page_update`, `cached_page`), so neither the search,
 the "Check in catalog" button nor a repeated currency overview (keyed by its countries and years) asks again. A

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app.agent import countries, lookup, prompts
@@ -64,6 +65,8 @@ class SearchJob:
     objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
     decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
     already_searched: set = field(default_factory=set)  # request keys paid for earlier in this chat
+    earlier_hits: Callable[[tuple], list[dict]] | None = None  # request key -> its hits still in short-term memory
+    reused: list[dict] = field(default_factory=list)  # the hits of an earlier request, instead of a new one
     # The countries the customer named or their photo showed (with related issuers): what a page must stay within
     # to be preferred over a catalogue number our model inferred (lookup.stronger_page).
     observed_countries: set = field(default_factory=set)
@@ -71,7 +74,7 @@ class SearchJob:
 
     @property
     def searched(self) -> bool:
-        return bool(self.done) or self.error is not None
+        return bool(self.done or self.reused) or self.error is not None
 
     @property
     def settled(self) -> bool:
@@ -152,7 +155,12 @@ class SearchJob:
         for index, known in enumerate(self.plans):
             if known.key() == plan.key():
                 return self._execute(index)
-        if tuple(str(v) for v in plan.key()) in self.already_searched:
+        key = tuple(str(v) for v in plan.key())
+        if key in self.already_searched:  # never paid again: its page, while short-term memory has it
+            self.reused = self.earlier_hits(key) if self.earlier_hits else []
+            if self.reused:
+                return {"outcome": "found", "items_found": len(self.reused),
+                        "note": "looked up earlier in this chat: the same records again, without a new request"}
             raise ToolRefused("search_by_catalog_number", "this number was already looked up in this chat")
         self.plans.append(plan)
         return self._execute(len(self.plans) - 1)

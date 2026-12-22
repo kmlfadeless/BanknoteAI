@@ -65,8 +65,10 @@ class Plan:
     words: str = ""  # a text search's title words, chosen by an agent from our own evidence (title_words)
 
     def key(self) -> tuple:
-        return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
-                self.year_to, self.number, self.value, self.words.casefold())
+        """What the request asks for. A number lookup sends no years (`execute`), so they do not make it another one."""
+        years = (None, None) if self.method == BY_NUMBER else (self.year_from, self.year_to)
+        return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", *years,
+                self.number, self.value, self.words.casefold())
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -140,7 +142,9 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
 
     unique: dict[tuple, Plan] = {}
     for plan in plans:
-        unique.setdefault(plan.key(), plan)
+        first = unique.setdefault(plan.key(), plan)
+        if plan.method == BY_NUMBER:  # one request for all hypotheses with this number, whatever their years
+            first.members = list(dict.fromkeys([*first.members, *plan.members]))
     return list(unique.values())
 
 
