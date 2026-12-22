@@ -3,7 +3,7 @@
 #  - no .env: the repository's .env is hidden behind an empty file and BANKNOTEAI_NO_DOTENV=1, the keys are empty;
 #  - no internet: the test container is only on an internal Docker network (no route out);
 #  - a throwaway PostgreSQL (in memory) on that network, removed afterwards; never the compose database.
-# Build the image once with `make test-image` (that step needs the network for pip; the tests never do).
+# Build the image once with `make test-image` (that step downloads the packages; the tests need no network).
 # Usage: sh scripts/test-offline.sh [pytest arguments]
 set -eu
 export MSYS_NO_PATHCONV=1  # Git Bash on Windows: keep container paths as they are

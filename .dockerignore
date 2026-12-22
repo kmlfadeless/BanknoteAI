@@ -12,7 +12,15 @@ Dockerfile
 docker-compose.yml
 Makefile
 .github
-*.md
+
+# Documentation: nothing reads it at run time
+docs
+**/*.md
+
+# Local tool caches and counters
+.pytest_cache
+.ruff_cache
+.live-llm-budget.json*
 
 # Developer chat-log exports (diagnostic input only: never in the image)
 chat-*.json

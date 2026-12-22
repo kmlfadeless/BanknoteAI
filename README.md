@@ -143,6 +143,22 @@ make help                 # every command
 reference data and builds the retrieval index offline. Without `OPENROUTER_API_KEY` the chat pages say the assistant
 is not configured. Without `FLASK_SECRET_KEY` the app starts only with `FLASK_DEBUG=1` (or in tests).
 
+### Dependencies
+
+Python packages are declared in `pyproject.toml` and locked with hashes in `uv.lock` ([uv](https://docs.astral.sh/uv/)):
+production (`dependencies`), development (the `dev` group: pytest) and optional embeddings (the `e5` extra). Docker
+installs them, so uv is not needed on your computer:
+
+```sh
+make lock                                    # after editing pyproject.toml; keeps the other versions
+make lock ARGS="--upgrade-package certifi"   # upgrade one indirect package
+make build test-image                        # rebuild the images with the new lock
+```
+
+Direct dependencies are pinned with `==`: change the version in `pyproject.toml`. A build fails when `uv.lock` does not
+match it. In the images the packages are in `/opt/venv`, outside `/app`, because Docker Compose mounts the repository
+over `/app`. With uv installed, `uv sync` creates a local `.venv` (Python 3.13) for an editor; Docker never uses it.
+
 ## External services
 
 | Service | Needed for | Required? |
@@ -180,14 +196,15 @@ Limits, quotas and costs in detail: [docs/operations.md](docs/operations.md).
 Offline (no keys, no network, no cost). Build the test image once:
 
 ```sh
-make test-image           # builds banknoteai-test (needs the network for pip)
+make test-image           # builds banknoteai-test (needs the network for the packages)
 make test                 # unit tests: -m "not integration and not llm"
 make test-integration     # graph, chat service, web app and a throwaway PostgreSQL
 ```
 
 Both run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
 is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models are scripted and HTTP sessions are
-fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the built image.
+fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the
+production image plus the development packages (the Dockerfile's `test` stage).
 
 **Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
 OpenRouter with the key from `.env`; nothing else is reachable (synthetic catalogue, no Numista, Commons, Google or
@@ -233,7 +250,7 @@ customer-facing text is the website's Privacy Policy (`/privacy`).
 - English only.
 
 **Possible improvements:** an evaluation set with a Ragas or DeepEval report; answer ratings used to tune prompts; a
-larger knowledge base with embeddings (e5, prepared in `requirements-e5.txt`, not measured).
+larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproject.toml`, not measured).
 
 ## More documentation
 

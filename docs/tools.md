@@ -304,7 +304,7 @@ points, the wrong one 23: noise. Offline measurements, with no picture kept:
 - BM25;
 - character n-gram vectors (multilingual and typo-tolerant), or multilingual-e5-small embeddings when
   `KNOWLEDGE_EMBEDDINGS=e5` and the model is installed. To install it, build with `--build-arg WITH_E5=1`
-  (`requirements-e5.txt`, CPU torch; the model is downloaded into the image at build time, because the container
+  (the `e5` extra in `pyproject.toml`, CPU torch; the model is downloaded into the image at build time, because the container
   file system is read-only). Without it, or if loading fails, the n-gram vectors are used and a warning is logged.
   **Not tested:** the e5 path was not built or run in this project's test runs (the suite runs offline without the
   model); its retrieval quality has not been measured against the n-gram vectors;

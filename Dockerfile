@@ -1,25 +1,58 @@
 # BanknoteAI. Locally: docker compose (Makefile). Production: built by GitHub Actions, pushed to GHCR and run by the
 # infrastructure repository's `banknote_app` role (read-only root file system, uid 10001, behind nginx).
-FROM python:3.13-slim
+#
+#   uv          Python and uv, no packages (`make lock`)
+#   deps        the locked production packages in /opt/venv
+#   deps-dev    the same plus the development packages (pytest)
+#   app         the app: no uv, no development packages
+#   test        `app` plus the development packages (`make test-image`, CI)
+#   production  the default target: exactly `app`
+#
+# The virtual environment is /opt/venv, outside /app: docker compose and the test scripts mount the repository over
+# /app, which would hide an environment in /app/.venv (or replace it by the developer's own, made for another system).
+FROM ghcr.io/astral-sh/uv:0.13.10 AS uv-binary
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    HOME=/tmp
-
+FROM python:3.13-slim AS uv
+COPY --from=uv-binary /uv /usr/local/bin/uv
+# The image's own Python, never a downloaded one; bytecode is compiled now, because the container is read-only later.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON=/usr/local/bin/python3.13 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
 WORKDIR /app
 
-COPY requirements.txt requirements-e5.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+FROM uv AS deps
+COPY pyproject.toml uv.lock ./
+# --locked: the build fails when uv.lock does not match pyproject.toml.
+RUN uv sync --locked --no-dev --no-cache
 
 # Optional e5 embeddings for the knowledge retriever (off by default; see docs/tools.md "Retrieval"). The model is
 # downloaded at build time into the image, because the container runs with a read-only root file system.
 ARG WITH_E5=0
 ENV HF_HOME=/opt/hf
-RUN if [ "$WITH_E5" = "1" ]; then \
-      pip install --no-cache-dir -r requirements-e5.txt && \
-      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('intfloat/multilingual-e5-small')"; \
+RUN mkdir -p /opt/hf && if [ "$WITH_E5" = "1" ]; then \
+      uv sync --locked --no-dev --extra e5 --no-cache && \
+      /opt/venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('intfloat/multilingual-e5-small')"; \
     fi
 
+FROM deps AS deps-dev
+# --inexact: keep the e5 packages when they were installed.
+RUN uv sync --locked --inexact --no-cache
+
+FROM python:3.13-slim AS app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
+    HF_HOME=/opt/hf \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+
+WORKDIR /app
+
+COPY --from=deps /opt/hf /opt/hf
+COPY --from=deps /opt/venv /opt/venv
 COPY . .
 
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin app
@@ -37,3 +70,13 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # a second copy with IP addresses and chat paths is not kept here. Errors still go to the (redacted) error log.
 # See docs/nginx-logging.md.
 CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "120", "wsgi:app"]
+
+# The offline tests run without any network access (scripts/test-offline.sh). Root, because the test scripts write
+# reports and counters to the mounted repository.
+FROM app AS test
+COPY --from=deps-dev /opt/venv /opt/venv
+USER root
+HEALTHCHECK NONE
+
+# Last, so a plain `docker build .` and docker compose build it.
+FROM app AS production

@@ -223,3 +223,10 @@ In the photo step the composer's Send button sends the photos ("Send photo" / "S
 button was removed. The upload panel offers three ways (choose files, drag and drop, paste with Ctrl+V / ⌘+V); a
 touch device shows only what works there.
 *Why:* one way to send in every step; the label says what will be sent.
+
+**D33. Dependencies are managed with uv, inside Docker.**
+`pyproject.toml` declares production packages, the `dev` group and the `e5` extra; `uv.lock` fixes every version with
+its hash, also of indirect packages. The Dockerfile installs from the lock into `/opt/venv`; the production image has
+neither uv nor the development packages. The test image is the production image plus the `dev` group.
+*Why:* pinned direct packages alone let indirect ones change between two builds. The environment is outside `/app`
+because Compose and the test scripts mount the repository there.

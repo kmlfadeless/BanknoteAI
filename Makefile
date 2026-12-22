@@ -4,7 +4,7 @@ endif
 APP_PORT ?= 5000
 
 .PHONY: help start stop restart logs build test test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
-	knowledge
+	knowledge lock
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
 help:
@@ -28,6 +28,9 @@ help:
 	$(info )
 	$(info Data)
 	$(info - knowledge         Validate the reference data and build the retrieval index, offline)
+	$(info )
+	$(info Dependencies)
+	$(info - lock              Update uv.lock after a change in pyproject.toml, uv runs in Docker; e.g. make lock ARGS="--upgrade-package flask")
 	$(info - help              Show this list)
 	@exit 0
 
@@ -48,7 +51,7 @@ build:
 
 # Tests run offline: no .env, no internet, a throwaway database (scripts/test-offline.sh). Build the image first.
 test-image:
-	docker build -f tests/Dockerfile -t banknoteai-test .
+	docker build --target test -t banknoteai-test .
 
 # Native Windows Make may start without Git Bash or Docker Desktop on PATH.
 ifeq ($(OS),Windows_NT)
@@ -90,6 +93,13 @@ llm-budget-reset:
 knowledge:
 	docker run --rm --network none -v "$(CURDIR):/app" -v "$(CURDIR)/tests/empty.env:/app/.env:ro" -w /app \
 		-e BANKNOTEAI_NO_DOTENV=1 -e HF_HUB_OFFLINE=1 banknoteai-test python -m app.knowledge.build
+
+# Dependencies: uv from the Dockerfile's `uv` stage, so no local uv is needed. Existing versions are kept unless ARGS
+# asks for an upgrade. Rebuild the images afterwards (make build, make test-image).
+lock: export MSYS_NO_PATHCONV := 1
+lock:
+	docker build --target uv -t banknoteai-uv .
+	docker run --rm -v "$(CURDIR):/app" banknoteai-uv uv lock $(ARGS)
 
 .PHONY: test-llm-extended
 EXTENDED_GROUPS := visual historical territories ambiguous denominations discovery dialogue
