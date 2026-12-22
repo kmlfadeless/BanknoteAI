@@ -344,8 +344,8 @@ not commands: the agent decides whether and how to act.
   is a conflict); a relevant offer needs positive evidence (our face value, and our year or the exact reference).
   Then the **semantic check** (`OFFER_CHECK`, one model call per search, at most 8 pages, titles and snippets as
   untrusted data): `page` (single offer?), `same_item` (`exact`, `same_type`, `other_issue`, `no`, `unclear`),
-  `status` (sold?), `market`. A page it left out is not shown; if it is unavailable, what our title checks accept is
-  shown as *variant not confirmed* with `checked: false`.
+  `status` (sold?), `market`. A page it left out, or never read (beyond those 8), is not shown; if it is unavailable,
+  what our title checks accept is shown as *variant not confirmed* with `checked: false`.
 - **Exact issue vs variant not confirmed**: `exact_issue` only with a known face value of ours (a zero face value,
   as on souvenir notes, is known) and the exact catalogue number or a stated year equal to our one year (or a
   one-year catalog entry); without a face value, a matching catalogue number or year still shows the offer, labelled

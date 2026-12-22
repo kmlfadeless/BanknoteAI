@@ -688,7 +688,8 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
     """known: the semantic check's verdicts (by URL) from the same pages checked for another result, given only
     when the check was told the same about the item (judge_key): reused, only pages without one are checked. The
     check unavailable: what our title checks accept is shown as `same_type`, `checked` False (not confirmed as a
-    listing for sale, its design or its seller); a page the check ran on but left out is not shown."""
+    listing for sale, its design or its seller); a page the check ran on but left out is not shown, nor is one beyond
+    the first JUDGED, which it never saw."""
     candidates: list[Candidate] = []
     for title, url, snippet in pages:
         candidate = _candidate(title, url, snippet)
@@ -696,9 +697,9 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
             continue
         candidates.append(candidate)
         _check(candidate, facts)
-    open_ = [c for c in candidates if c.verdict != "rejected"][:JUDGED]
+    open_ = [c for c in candidates if c.verdict != "rejected"]
     known = dict(known or {})  # only verdicts given for the same judging inputs (judge_key): see the goals agent
-    todo = [c for c in open_ if c.url not in known]
+    todo = [c for c in open_[:JUDGED] if c.url not in known]
     judged = "reused" if open_ and not todo else "not_needed"
     if todo:
         judged = "unavailable"
@@ -712,7 +713,7 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
             else:
                 judged = "used"
                 known |= {c.url: answers[i] for i, c in enumerate(todo) if isinstance(answers.get(i), dict)}
-    for c in open_:  # a verdict, the check unavailable, or a page the check left out (not shown)
+    for c in open_:  # every one: a verdict, the check unavailable, or a page without a verdict (not shown)
         _apply_judgement(c, known.get(c.url), unavailable=judged == "unavailable" and c.url not in known)
     for c in candidates:
         if c.verdict == "relevant":

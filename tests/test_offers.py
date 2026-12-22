@@ -393,3 +393,74 @@ def test_the_first_conflict_is_the_reason():
     page = listing("50 Hryven replica 1961 P-7")
     offers._check(page, HRYVEN)
     assert (page.verdict, page.reason, page.matches) == ("rejected", "replica_or_souvenir", [])
+
+
+# --- More pages than the semantic check reads -------------------------------------------------------------------------
+MANY = [(f"50 Demo Dollars 2010 UNC {n}", f"https://shop{n:02}.example.de/item", "Preis 12,50 €")
+        for n in range(offers.JUDGED + 3)]
+BEYOND = [f"shop{n:02}.example.de" for n in range(offers.JUDGED, len(MANY))]
+
+
+def many(provider):
+    """All of MANY as this provider answers."""
+    if provider == "tavily":
+        return Response(200, {"results": [{"title": t, "url": u, "content": c} for t, u, c in MANY]})
+    return Response(200, {"choices": [{"message": {"annotations": [
+        {"type": "url_citation", "url_citation": {"title": t, "url": u, "content": c}} for t, u, c in MANY]}}]})
+
+
+def found(provider, judge):
+    search_ = offers.OfferSearch("t-key", "o-key", "https://or.example/api/v1", "m", session=Session(many(provider)))
+    return search_.search(provider, FIFTY, "DE", "50 Demo Dollar 2010", judge)
+
+
+@pytest.mark.parametrize("provider", ["tavily", "openrouter"])
+def test_a_page_beyond_the_semantic_check_is_never_shown_as_checked(provider):
+    asked = []
+
+    def refuses(facts, pages):
+        asked.append(len(pages))
+        return {p["id"]: {"page": "article_or_reference", "same_item": "no"} for p in pages}
+
+    attempt = found(provider, refuses)
+    assert asked == [offers.JUDGED] and attempt.offers == [] and attempt.outcome == "partial_matches_only"
+    assert {c.site: c.reason for c in attempt.candidates if c.verdict == "partial"} == dict.fromkeys(
+        BEYOND, "not_checked")
+    assert attempt.quality()["exact_issue"] == 0 and not {u for _, u, _ in MANY[offers.JUDGED:]} & set(attempt.verdicts)
+
+
+@pytest.mark.parametrize("provider", ["tavily", "openrouter"])
+def test_accepted_pages_are_shown_without_the_unchecked_rest(provider):
+    attempt = found(provider, lambda facts, pages: {pages[-1]["id"]: {
+        "page": "single_offer", "same_item": "exact", "status": "for_sale", "market": "seller_in_country"}})
+    assert [(o.site, o.fit, o.checked) for o in attempt.offers] == [("shop07.example.de", "exact_issue", True)]
+
+
+@pytest.mark.parametrize("provider", ["tavily", "openrouter"])
+def test_without_the_check_every_page_is_marked_unconfirmed(provider):
+    def down(facts, pages):
+        raise RuntimeError("down")
+
+    for judge in (None, down):
+        attempt = found(provider, judge)
+        assert attempt.judged == "unavailable" and len(attempt.offers) == offers.SHOWN
+        assert {(c.fit, c.checked) for c in attempt.candidates} == {("same_type", False)}
+
+
+def test_reused_verdicts_count_at_any_place_and_only_for_their_own_page():
+    yes = {"page": "single_offer", "same_item": "exact", "status": "for_sale", "market": "seller_in_country"}
+    germany, asked = offers.COUNTRIES["DE"], []
+
+    def silent(facts, pages):
+        asked.append([p["site"] for p in pages])
+        return {}
+
+    judged = {url: yes for _, url, _ in MANY[1:]}  # all but the first page
+    attempt = offers.assess("tavily", MANY, FIFTY, germany, silent, judged)
+    assert asked == [["shop00.example.de"]]
+    assert {c.site: c.reason for c in attempt.candidates if c.verdict != "relevant"} == {
+        "shop00.example.de": "not_checked"}
+    few = {url: yes for _, url, _ in MANY[:offers.JUDGED]}  # nothing left to ask, and three pages nobody read
+    attempt = offers.assess("tavily", MANY, FIFTY, germany, silent, few)
+    assert attempt.judged == "reused" and len(asked) == 1
+    assert [c.site for c in attempt.candidates if c.reason == "not_checked"] == BEYOND
