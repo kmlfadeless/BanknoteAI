@@ -1,13 +1,17 @@
 """The goals agent (app/agent/goal_agent.py) in whole chats: the customer's goals and requests reach the model, the
 model chooses tools and reacts to their observations, the server enforces scope, privacy, country and limits."""
 import json
+from dataclasses import replace
 
+import pytest
 import requests
 
 from langchain_core.messages import AIMessage, ToolMessage
 
+from app.agent import goal_agent
 from app.services import offers
 from app.services.quota import InMemoryModelAllowance
+from app.tools.registry import ToolRefused
 from tests.test_graph import OUR_50, texts
 from tests.test_offers import CITED, TAVILY, Response, Session
 from tests.test_tools import ScriptedToolModel, call
@@ -343,3 +347,124 @@ def test_the_only_result_gets_its_introduction_and_the_full_history_without_a_co
     reply = chat.service.item_history("user-1", chat.id, 1)  # "Full history", no Confirm match first
     assert reply["messages"][-1]["history"]["number"] == 1 and reply["goals"]["history"]["1"]["detail"]
     assert chat.state().get("selected_item_ids", []) == []
+
+
+# --- The steps of one shop search, without a chat ---------------------------------------------------------------------
+HRYVEN_2013 = offers.ShopFacts(kind="banknote", name="10 Hryven, Ukraine", issuer="Ukraine", denomination="10 hryven",
+                               currency="Hryvnia", years="2006-2015", number="P#119A", type_years="2013",
+                               design=("Portrait of Ivan Mazepa",))
+HRYVEN_2006 = replace(HRYVEN_2013, type_years="2006")  # another catalog entry: the same search facts
+PAGES = Response(200, {"results": [
+    {"title": "Ukraine 10 Hryven 2013 UNC", "url": "https://a.example.de/1", "content": ""},
+    {"title": "Ukraine 10 Hryven 2006 UNC", "url": "https://b.example.de/2", "content": ""}]})
+
+
+def shopping(*answers, daily=5, memory=None, earlier=None, **fields):
+    """A run over two entries of one identification. earlier: the run before it in the same chat."""
+    memory = {} if memory is None else memory
+    allowance = InMemoryModelAllowance(daily, provider="shop_search")
+    kept = {"shop": earlier.shop, "searched": earlier.searched} if earlier else {}
+    base = {"kind": "banknote", "country": "DE", "wants": {"buy": True}, "user_id": "u", "history_writer": None,
+            "event": {"type": "customer_asked", "goal": "buy", "number": 1}, "allowance": allowance,
+            "items": {1: goal_agent.GoalItem(1, "r1", "", HRYVEN_2013),
+                      2: goal_agent.GoalItem(2, "r2", "", HRYVEN_2006)},
+            "offer_search": offers.OfferSearch("t", "", session=Session(*answers)),
+            "remember": memory.__setitem__, "recall": memory.get}
+    return goal_agent.GoalJob(**base | kept | fields)
+
+
+def counted(job):
+    return len(job.offer_search._session.calls), sum(job.allowance._used.values())
+
+
+def sites(job, ref):
+    return [o["site"] for o in job.shop[ref]["offers"]]
+
+
+@pytest.mark.parametrize("strategy, used", [
+    ({}, {"language": "local", "currency_spelling": "usual", "catalogue_reference": True, "feature": False}),
+    ({"language": "klingon"}, {"language": "local"}), ({"language": "english"}, {"language": "english"}),
+    ({"include_year": False, "year_strategy": "range"}, {"year_strategy": "none"}),
+    ({"include_catalogue_reference": False}, {"catalogue_reference": False}),
+    ({"feature": "Ivan Mazepa"}, {"feature": True})])
+def test_the_strategy_the_model_picked(strategy, used):
+    query, told = goal_agent._shop_query("t", HRYVEN_2013, offers.COUNTRIES["DE"], strategy)
+    assert told.items() >= used.items() and "Mazepa" not in str(told)  # codes only
+    assert ("Mazepa" in query) is told["feature"] and ("119" in query) is told["catalogue_reference"]
+
+
+@pytest.mark.parametrize("strategy", [{"currency_spelling": "bitcoin"}, {"year_strategy": "exact"},  # ours is a range
+                                      {"feature": "free shipping"}])
+def test_words_of_the_models_own_are_refused_before_any_request(strategy):
+    job = shopping()
+    with pytest.raises(ToolRefused) as refused:
+        job.search_shops("tavily", 1, strategy)
+    assert refused.value.code == "invalid_arguments" and counted(job) == (0, 0) and job.diagnostics == []
+
+
+def test_one_search_serves_both_entries_each_with_its_own_year():
+    job = shopping(PAGES)
+    first, second = job.search_shops("tavily", 1, {}), job.search_shops("tavily", 2, {})
+    assert counted(job) == (1, 1) and first["shop_requests_left"] == second["shop_requests_left"]
+    assert (sites(job, "r1"), sites(job, "r2")) == (["a.example.de"], ["b.example.de"])
+    assert second["checked_again_from_result"] == 1 and "checked_again_from_result" not in first
+    assert job.diagnostics[1]["duplicate"]["checked_again"] == "candidates"
+    again = job.search_shops("tavily", 1, {})
+    assert again["outcome"] == "already_searched" and counted(job) == (1, 1)
+    assert job.diagnostics[2]["duplicate"] == {"of_result": 1, "reason": "same_result_same_query",
+                                               "request_made": False}
+
+
+def test_expired_pages_leave_the_shown_offers_and_then_nothing():
+    first = shopping(PAGES)
+    first.search_shops("tavily", 1, {})
+    later = shopping(earlier=first)  # a later message; the pages are gone
+    later.search_shops("tavily", 2, {})
+    assert later.diagnostics[0]["duplicate"]["checked_again"] == "kept_offers" and sites(later, "r2") == []
+    lost = shopping(shop={}, searched=first.searched)
+    assert lost.search_shops("tavily", 1, {})["outcome"] == "already_searched" and counted(lost) == (0, 0)
+    assert lost.diagnostics[0]["duplicate"]["reason"] == "earlier_search_not_kept"
+
+
+def test_offers_replaced_by_another_countrys_are_searched_again():
+    first = shopping(PAGES)
+    first.search_shops("tavily", 1, {})
+    austria = shopping(PAGES, earlier=first, country="AT")
+    austria.search_shops("tavily", 1, {})
+    back = shopping(PAGES, earlier=austria)
+    assert back.search_shops("tavily", 1, {})["outcome"] == "relevant_offers_found" and counted(back) == (1, 1)
+
+
+@pytest.mark.parametrize("answer, outcome, sent", [(Response(503), "temporary_failure", 1),
+                                                   (Response(432), "provider_quota_exhausted", 1)])
+def test_a_failed_request_counts_and_may_be_repeated(answer, outcome, sent):
+    job = shopping(answer, PAGES)
+    assert job.search_shops("tavily", 1, {})["outcome"] == outcome and counted(job) == (sent, sent)
+    assert job.searched == [] and job.search_shops("tavily", 1, {})["outcome"] == "relevant_offers_found"
+
+
+def test_a_request_that_was_not_sent_is_given_back():
+    job = shopping()
+    assert job.search_shops("openrouter", 1, {})["outcome"] == "provider_unavailable"  # no key
+    assert counted(job) == (0, 0) and job.shop_requests == 0
+
+
+def test_the_daily_limit_stops_every_provider():
+    job = shopping(daily=0)
+    for provider in ("tavily", "openrouter"):
+        told = job.search_shops(provider, 1, {})
+        assert told["outcome"] == "daily_limit_reached" and told["applies_to"].startswith("every shop provider")
+    assert job.blocked == {"r1": "daily_limit_reached"} and len(job.diagnostics) == 1 and counted(job) == (0, 0)
+
+
+def test_the_step_limit_comes_before_the_customers_allowance():
+    job = shopping(shop_requests=goal_agent.MAX_SHOP_REQUESTS)
+    with pytest.raises(ToolRefused) as refused:
+        job.search_shops("tavily", 1, {})
+    assert refused.value.code == "tool_budget" and counted(job) == (0, 0)
+
+
+def test_an_item_without_our_identification_is_not_searched():
+    job = shopping(items={1: goal_agent.GoalItem(1, "r1", "", None)})
+    assert job.search_shops("tavily", 1, {})["outcome"] == "insufficient_identification"
+    assert job.blocked == {"r1": "insufficient_identification"} and counted(job) == (0, 0)

@@ -62,6 +62,32 @@ LANGUAGE_NAMES = {"de": "German", "cs": "Czech", "da": "Danish", "es": "Spanish"
 STOP_REASONS = ("goal_met", "no_suitable_offers", "results_not_told_apart", "not_sure_enough", "provider_problem",
                 "limit_reached", "nothing_to_do")
 SHOWN = ("relevant_offers_found", "partial_matches_only", "no_relevant_offers")  # the provider answered
+DAILY_LIMIT_REACHED = {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
+
+
+def _shop_query(tool: str, facts: offers.ShopFacts, country: offers.Country, strategy: dict) -> tuple[str, dict]:
+    """(the query, the strategy used). The model picks among the result's own search options; anything else is
+    refused, never searched."""
+    language = strategy.get("language") if strategy.get("language") in offers.LANGUAGES else "local"
+    spelling = str(strategy.get("currency_spelling") or "")
+    if spelling and spelling.casefold() not in {s.casefold() for s in facts.spellings(country)}:
+        raise ToolRefused(tool, "currency_spelling must be one of the search_options", "invalid_arguments")
+    year = str(strategy.get("year_strategy") or "auto")
+    if strategy.get("include_year") is False:
+        year = "none"
+    if year == "auto":
+        year = facts.default_year()
+    if year not in facts.year_options():
+        raise ToolRefused(tool, f"year_strategy must be one of {facts.year_options()} for this result "
+                                "(a year range is never searched as one year of it)", "invalid_arguments")
+    with_reference = bool(strategy.get("include_catalogue_reference", True)) and facts.reference() is not None
+    feature = facts.feature_words(str(strategy.get("feature") or ""))
+    if strategy.get("feature") and not feature:
+        raise ToolRefused(tool, "feature must be a few words of one of search_options.identifying_features",
+                          "invalid_arguments")
+    return facts.query(country, language, spelling, year, with_reference, feature), {
+        "language": language, "currency_spelling": spelling or "usual", "year_strategy": year,
+        "catalogue_reference": with_reference, "feature": bool(feature)}
 
 
 @dataclass
@@ -221,97 +247,45 @@ class GoalJob:
             log.warning("history writer failed: %s", type(error).__name__)
             return None
 
-    def search_shops(self, provider: str, number: int, strategy: dict) -> dict:  # noqa: C901
+    def search_shops(self, provider: str, number: int, strategy: dict) -> dict:
+        """One shop search for one result: the observation for the model. The same search is never sent twice in a
+        chat; the pages of an earlier one are checked again for this result instead."""
         item = self._item(number)
         country = offers.COUNTRIES[self.country]
         tool = f"search_{provider}_offers"
-        language_ = strategy.get("language") if strategy.get("language") in offers.LANGUAGES else "local"
-        spelling = str(strategy.get("currency_spelling") or "")
         base = {"provider": provider, "number": number, "country": country.name}
         if item.facts is None or not item.facts.usable:
             self.blocked[item.ref_id] = "insufficient_identification"
             return base | {"outcome": "insufficient_identification"}
         if self.limit_reached:  # the same limit for both providers: nothing is asked again
-            return base | {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
-        facts = item.facts
-        if spelling and spelling.casefold() not in {s.casefold() for s in facts.spellings(country)}:
-            raise ToolRefused(tool, "currency_spelling must be one of the search_options", "invalid_arguments")
-        year = str(strategy.get("year_strategy") or "auto")
-        if strategy.get("include_year") is False:
-            year = "none"
-        if year == "auto":
-            year = facts.default_year()
-        if year not in facts.year_options():
-            raise ToolRefused(tool, f"year_strategy must be one of {facts.year_options()} for this result "
-                                    "(a year range is never searched as one year of it)", "invalid_arguments")
-        with_reference = bool(strategy.get("include_catalogue_reference", True)) and facts.reference() is not None
-        feature = facts.feature_words(str(strategy.get("feature") or ""))
-        if strategy.get("feature") and not feature:
-            raise ToolRefused(tool, "feature must be a few words of one of search_options.identifying_features",
-                              "invalid_arguments")
-        query = facts.query(country, language_, spelling, year, with_reference, feature)
-        used = {"language": language_, "currency_spelling": spelling or "usual", "year_strategy": year,
-                "catalogue_reference": with_reference, "feature": bool(feature)}
+            return base | DAILY_LIMIT_REACHED
+        query, used = _shop_query(tool, item.facts, country, strategy)
         base["strategy"] = used
         shared = self.shares_facts_with(item)
         key = offers.query_key(provider, query, self.country)
+
         duplicate = None
-        stored = self._candidates(key)
-        # Kept offers answer only for the country they were found for (the key has the country; the kept offers
-        # are replaced when the profile country changes): a search of this country whose offers were replaced by
-        # another country's is made again, or checked again on its pages still in short-term memory.
-        here = country.name
-        mine = self.shop.get(item.ref_id) or {}
-        own = mine.get("country") == here and key in (mine.get("keys") or [])
-        earlier = number if own else stored["number"] if stored else self._searched_by(key)
-        replaced = not (own or stored or earlier is not None) and any(
-            key in (s.get("keys") or []) and s.get("country") != here for s in self.shop.values())
-        if (stored or key in self.searched) and not replaced:
-            if own or (earlier is None and not stored):
+        if earlier := self._earlier_search(item, key):
+            if earlier["answered"]:
                 self._log(item, provider, used, shared, "already_searched", {}, {
-                    "of_result": earlier, "reason": "same_result_same_query" if own
-                    else "earlier_search_not_kept", "request_made": False})
+                    "of_result": earlier["number"], "reason": earlier["answered"], "request_made": False})
                 self._show_kept(item)
                 return base | {"outcome": "already_searched", "same_search_facts_as": shared}
-            if stored:  # ALL of that search's pages, checked again for this result (its own years); the semantic
-                # check's verdicts only where it was told the same about the item (same design words, years, ...)
-                judged = dict(stored.get("judged") or {})
-                jk = offers.judge_key(facts, country)
-                attempt = offers.assess(provider, stored["pages"], facts, country, self._judge(), judged.get(jk))
-                judged[jk] = (judged.get(jk) or {}) | attempt.verdicts
-                self._keep_candidates(key, stored["number"], stored["pages"], judged)
-                duplicate = {"of_result": earlier, "reason": "same_query", "request_made": False,
-                             "checked_again": "candidates"}
-            else:  # its candidates expired with the chat's short-term memory: only the shown offers are left
-                kept_shop = self.shop.get(self.items[earlier].ref_id) or {}
-                attempt = offers.reassess(provider, kept_shop.get("offers") or [], facts, country,
-                                          kept_shop.get("judged_for", ""))
-                duplicate = {"of_result": earlier, "reason": "same_query", "request_made": False,
-                             "checked_again": "kept_offers"}
+            attempt, checked_again = self._check_again(item, provider, key, earlier)
+            duplicate = {"of_result": earlier["number"], "reason": "same_query", "request_made": False,
+                         "checked_again": checked_again}
         else:
             if self.offer_search is None:
                 return base | {"outcome": "provider_unavailable"}
             if self.shop_requests >= MAX_SHOP_REQUESTS:
                 raise ToolRefused(tool, "shop search limit of this step reached", "tool_budget")
-            if self.allowance is not None:
-                try:  # checked and counted in one step: two searches at once cannot both take the last one
-                    self.allowance.reserve(self.user_id, 1)
-                except QuotaRefused:
-                    self._log(item, provider, used, shared, "daily_limit_reached", {}, None)
-                    self.limit_reached = True
-                    self.blocked[item.ref_id] = "daily_limit_reached"
-                    return base | {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
-            sent: list = []  # this call's own requests (the provider client is shared by all chats)
-            pages = self.offer_search.fetch(provider, query, self.country, sent)
-            made = len(sent)
-            self.shop_requests += made
-            if self.allowance is not None and made != 1:  # reserved one; a request not sent is given back
-                (self.allowance.release if made < 1 else self.allowance.add)(self.user_id, abs(made - 1))
-            if isinstance(pages, str):
-                attempt = offers.Attempt(provider, pages)
-            else:
-                attempt = offers.assess(provider, pages, facts, country, self._judge())
-                self._keep_candidates(key, number, pages, {offers.judge_key(facts, country): attempt.verdicts})
+            if not self._reserve_request():
+                self._log(item, provider, used, shared, "daily_limit_reached", {}, None)
+                self.limit_reached = True
+                self.blocked[item.ref_id] = "daily_limit_reached"
+                return base | DAILY_LIMIT_REACHED
+            attempt = self._new_search(item, provider, query, key)
+
         if attempt.outcome in SHOWN and key not in self.searched:
             self.searched.append(key)
         self._log(item, provider, used, shared, attempt.outcome, attempt.diagnostics(), duplicate)
@@ -322,6 +296,70 @@ class GoalJob:
         if duplicate:
             observation["checked_again_from_result"] = duplicate["of_result"]
         return observation
+
+    def _earlier_search(self, item: GoalItem, key: str) -> dict | None:
+        """The same search made before in this chat, or None: a request is needed. {"number": the result it was made
+        for, "stored": its pages while short-term memory has them, "answered": why there is nothing to check again
+        for this result ("" when there is)}.
+        Kept offers answer only for the country they were found for (the key has the country; the kept offers are
+        replaced when the profile country changes): a search of this country whose offers were replaced by another
+        country's is made again, or checked again on its pages still in short-term memory."""
+        here = offers.COUNTRIES[self.country].name
+        stored = self._candidates(key)
+        mine = self.shop.get(item.ref_id) or {}
+        if mine.get("country") == here and key in (mine.get("keys") or []):
+            found = {"number": item.number, "stored": stored, "answered": "same_result_same_query"}
+            return found if stored or key in self.searched else None
+        if stored:
+            return {"number": stored["number"], "stored": stored, "answered": ""}
+        if key not in self.searched:
+            return None
+        number = self._searched_by(key)
+        if number is not None:
+            return {"number": number, "stored": None, "answered": ""}
+        replaced = any(key in (s.get("keys") or []) and s.get("country") != here for s in self.shop.values())
+        return None if replaced else {"number": None, "stored": None, "answered": "earlier_search_not_kept"}
+
+    def _check_again(self, item: GoalItem, provider: str, key: str, earlier: dict) -> tuple[offers.Attempt, str]:
+        """An earlier search checked for this result (its own years), without a request: (the attempt, on what)."""
+        country, stored = offers.COUNTRIES[self.country], earlier["stored"]
+        if stored:  # ALL of that search's pages; the semantic check's verdicts only where it was told the same about
+            # the item (same design words, years, ...)
+            judged = dict(stored.get("judged") or {})
+            told = offers.judge_key(item.facts, country)
+            attempt = offers.assess(provider, stored["pages"], item.facts, country, self._judge(), judged.get(told))
+            judged[told] = (judged.get(told) or {}) | attempt.verdicts
+            self._keep_candidates(key, stored["number"], stored["pages"], judged)
+            return attempt, "candidates"
+        # Its candidates expired with the chat's short-term memory: only the shown offers are left.
+        kept = self.shop.get(self.items[earlier["number"]].ref_id) or {}
+        return offers.reassess(provider, kept.get("offers") or [], item.facts, country,
+                               kept.get("judged_for", "")), "kept_offers"
+
+    def _reserve_request(self) -> bool:
+        """One search of the customer's daily allowance, checked and counted in one step: two searches at once cannot
+        both take the last one. False: used up."""
+        if self.allowance is not None:
+            try:
+                self.allowance.reserve(self.user_id, 1)
+            except QuotaRefused:
+                return False
+        return True
+
+    def _new_search(self, item: GoalItem, provider: str, query: str, key: str) -> offers.Attempt:
+        """The provider request (one is reserved), its pages checked for this result and kept for the others."""
+        sent: list = []  # this call's own requests (the provider client is shared by all chats)
+        pages = self.offer_search.fetch(provider, query, self.country, sent)
+        made = len(sent)
+        self.shop_requests += made
+        if self.allowance is not None and made != 1:  # reserved one; a request not sent is given back
+            (self.allowance.release if made < 1 else self.allowance.add)(self.user_id, abs(made - 1))
+        if isinstance(pages, str):
+            return offers.Attempt(provider, pages)
+        country = offers.COUNTRIES[self.country]
+        attempt = offers.assess(provider, pages, item.facts, country, self._judge())
+        self._keep_candidates(key, item.number, pages, {offers.judge_key(item.facts, country): attempt.verdicts})
+        return attempt
 
     def _candidates(self, key: str) -> dict | None:
         found = self.pages.get(key)
