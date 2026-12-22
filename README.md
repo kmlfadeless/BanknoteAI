@@ -180,6 +180,7 @@ GitHub secrets and variables through the deploy workflow; empty ones are not wri
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLM_MODEL`, `LLM_MODEL_CHOICES` | `google/gemini-3.8-flash`; one Claude Haiku entry | default model; models a customer may choose (`id\|Label\|capabilities`, `;`-separated) |
+| `PROMPT_VERSION` | `1.0.0` | version of the model prompts ([docs/prompts.md](docs/prompts.md)) |
 | `LLM_USER_DAILY_LIMIT` | 150 | AI model calls one customer may cause per UTC day |
 | `OFFERS_USER_DAILY_LIMIT` | 100 | shop provider requests (Tavily and OpenRouter web search together) per customer and UTC day |
 | `NUMISTA_MONTHLY_LIMIT`, `NUMISTA_SAFETY_RESERVE` | 2000, 100 | the app stops Numista requests at limit − reserve per calendar month (UTC) |
@@ -216,7 +217,8 @@ LangSmith). They run only when invoked, never in CI, within their own budget: `L
 requests per Europe/Berlin day) and `LIVE_LLM_RUN_LIMIT` (default 50 per run), counted in the git-ignored
 `.live-llm-budget.json`. `make llm-budget` shows usage, tokens and the reported cost; `make llm-budget-reset
 CONFIRM=yes` renews today's allowance by hand. `make test-llm-extended GROUP=<group>` runs the extended scenario
-groups (`tests/live/extended/README.md`). This budget is separate from the application's per-customer limits.
+groups (`tests/live/extended/README.md`); `make compare-prompts` compares prompt versions from its reports, offline
+([docs/prompts.md](docs/prompts.md)). This budget is separate from the application's per-customer limits.
 
 ## Privacy and data handling
 
@@ -263,6 +265,7 @@ larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproj
 | [docs/agents.md](docs/agents.md) | the five agents, what they decide, what Python enforces |
 | [docs/agent-graph.md](docs/agent-graph.md) | LangGraph graph, routing, state, database, developer log |
 | [docs/tools.md](docs/tools.md) | tools, registry, plugins, retrieval |
+| [docs/prompts.md](docs/prompts.md) | prompt versions: select, add, compare |
 | [docs/images.md](docs/images.md) | search by photo |
 | [docs/operations.md](docs/operations.md) | limits, quotas, costs, data flow and privacy, observability, tests |
 | [docs/mobile-app.md](docs/mobile-app.md) | the Android app's API contract and sign-in |

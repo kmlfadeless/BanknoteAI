@@ -57,8 +57,8 @@ Two kinds of model calls, both through OpenRouter (`app/agent/llm.py`, one model
 | tool-calling agents | search, review, ranking, goals, questions | tool calls; see the next table | see below |
 
 A structured answer cut off at the output limit gets one shorter retry (`IDENTIFY_SHORTER`, `OVERVIEW_SHORTER`),
-never more. The prompts are in `app/agent/prompts.py`; what customers read (fixed replies, labels) is in
-`app/agent/replies.py`.
+never more. The prompts are in `app/prompts/v<version>.yaml` ([prompts.md](prompts.md)); what customers read (fixed
+replies, labels) is in `app/agent/replies.py`.
 
 ## The five tool-calling agents
 
@@ -449,9 +449,9 @@ and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). S
   tools offered, steps with outcomes and refusal codes such as `no_customer_photo`, `photo_comparison_unavailable`,
   `invalid_arguments`, `not_in_list`), the ranking's photo checks (numbers only), each shop search's strategy,
   duplicate handling, market counts, quality and the goals run's `stop` reason; the results table, usage totals,
-  failures. Our own data only, through the central redaction.
+  failures; the active prompt version and the one each turn ran with. Our own data only, through the central redaction.
 - **LangSmith** (optional, `LANGSMITH_TRACING=true`): every graph node, model call and tool call, one thread per
-  chat, redacted by `app/services/redaction.py`. Not traced: the ranking agent's model and tool calls (they carry the
+  chat, with the prompt version as metadata (`prompt_version`), redacted by `app/services/redaction.py`. Not traced: the ranking agent's model and tool calls (they carry the
   results' names and years; one metadata-only `ranking_agent` run instead) and the vision calls (the photos; a
   metadata-only run instead).
 

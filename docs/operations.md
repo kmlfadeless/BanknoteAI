@@ -121,6 +121,8 @@ log.
 - Under each reply: model calls, tokens and cost. `GET /api/chat/<id>/usage` gives the chat's totals. These are
   stored without content (`chat_usage`) and removed with the chat.
 
+`PROMPT_VERSION` selects the prompts ([prompts.md](prompts.md)). An unknown version or a broken file stops the start.
+
 Check the model ids in `.env.example` against the provider before production.
 
 ## Data flow and privacy
@@ -202,7 +204,8 @@ version made on request and never stored).
 
 Runs are traced in LangSmith when `LANGSMITH_TRACING` is on: one `banknote_chat` trace per message, one thread per
 chat (the chat's random id; nothing in a trace names the account). Developers (`DEVELOPER_EMAILS`) can download a
-chat's developer log (**Load logs**).
+chat's developer log (**Load logs**). Both name the prompt version (`prompt_version`): the metadata of each trace and
+of the metadata-only vision runs, and each turn of the log ([prompts.md](prompts.md)).
 
 Where traces go: an agent environment of the EU workspace, set by `LANGSMITH_ENDPOINT`
 (`https://eu.api.smith.langchain.com`), `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT`, with the secret

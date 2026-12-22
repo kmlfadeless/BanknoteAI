@@ -230,3 +230,11 @@ its hash, also of indirect packages. The Dockerfile installs from the lock into 
 neither uv nor the development packages. The test image is the production image plus the `dev` group.
 *Why:* pinned direct packages alone let indirect ones change between two builds. The environment is outside `/app`
 because Compose and the test scripts mount the repository there.
+
+**D34. Prompts are versioned YAML files.**
+The system prompts are in `app/prompts/v<version>.yaml`; `PROMPT_VERSION` selects one, default 1.0.0. Tools, output
+schemas, briefs and the choice of a prompt stay in Python. A released file is not edited; the version is in the
+developer log, LangSmith metadata and evaluation reports ([prompts.md](prompts.md)).
+*Why:* a wording can be tried, compared on the same scenarios and taken back without a code change, and a logged
+answer can be traced to the exact text. The loader checks names and placeholders at the start, because a misspelt
+placeholder would otherwise fail in the middle of a chat.

@@ -2,8 +2,9 @@
 
 ## Map: each model role, its tools, prompt and call site
 
-Start at `app/tools/__init__.py` (`build_registry`). Model prompts are in `app/agent/prompts.py`; what the customer
-reads (fixed replies, questions, labels) is in `app/agent/replies.py`. Every model goes through OpenRouter:
+Start at `app/tools/__init__.py` (`build_registry`). Model prompts are in `app/prompts/v<version>.yaml`, used
+through `app/agent/prompts.py` ([prompts.md](prompts.md)); what the customer reads (fixed replies, questions,
+labels) is in `app/agent/replies.py`. Every model goes through OpenRouter:
 `create_chat_model` in `app/agent/llm.py` (an OpenAI-compatible `ChatOpenAI`), one per role via `ModelPool`
 (`app/services/models.py`).
 
@@ -30,7 +31,8 @@ Where things are:
 
 ```
 app/agent/   search_agent.py, review_agent.py, ranking_agent.py, goal_agent.py, qa_agent.py (+ middleware.py): the agents
-             llm.py (models), prompts.py (what models are told), replies.py (what customers read), graph.py, ...
+             llm.py (models), prompts.py (loads the prompts), replies.py (what customers read), graph.py, ...
+app/prompts/ v<version>.yaml: what models are told
 app/tools/   builtin.py: the model-callable @tools, their registration and the tool groups
              graph.py: the graph's own @tools (find_country, find_pictures)
              registry.py: permissions, budget, log; settings.py: the deployment's tools

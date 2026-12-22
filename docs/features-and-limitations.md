@@ -57,7 +57,7 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
 | Guards | English-only check, item numbers scoped to their chat, photo type and size checks, server-side validation of model output. |
 | Privacy | Redacted logs and traces; the account, name and e-mail are never sent to a model; photos are re-encoded without EXIF. |
 | Errors | The catalogue pauses on 429, 5xx and timeouts; the request counter fails closed; a failed ranking keeps the local order; actions on an older list are refused. |
-| Observability | Optional LangSmith traces, and a developer log for `DEVELOPER_EMAILS` only. |
+| Observability | Optional LangSmith traces, and a developer log for `DEVELOPER_EMAILS` only; both name the prompt version ([prompts.md](prompts.md)). |
 | Delivery and tests | Docker, GitHub Actions, a read-only non-root container; an offline test suite and static analysis in CI ([code-quality.md](code-quality.md)), and separate live model tests with a budget. |
 
 ## Limitations
