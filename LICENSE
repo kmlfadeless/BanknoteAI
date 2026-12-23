@@ -1,0 +1,48 @@
+Copyright (c) 2026 Kostiantyn Lozhkin. All rights reserved.
+
+This repository, including its source code, prompts, reference notes,
+documentation and other material written for this project, is proprietary. It is
+not open-source software, and no open-source license applies to it. That the
+repository is public does not change this.
+
+
+Permitted use
+
+The source code is made available for portfolio review and professional
+evaluation only: you may view and read it to assess the author's work.
+
+
+Use that requires prior written permission
+
+Any reuse, modification, redistribution, deployment, or commercial or
+non-commercial use of this repository or any part of it requires the prior
+written permission of the copyright holder.
+
+To request permission, contact: kostiantyn@lozhkin.dev
+
+
+What this notice does not restrict
+
+- Uses that applicable law permits without the copyright holder's consent
+  (statutory exceptions and limitations to copyright) remain permitted.
+
+- Where this repository is published on GitHub, other GitHub users keep the
+  rights that the GitHub Terms of Service grant them, such as viewing and
+  forking the repository on GitHub. Those rights do not include any other
+  reuse, modification, redistribution or deployment.
+
+- Using the website https://banknote.lozhkin.dev is not covered by this notice;
+  its Terms of Service apply.
+
+- Third-party material is not covered by this notice and remains under its own
+  license: Google's Material Icons in app/templates/_icons.html (Apache License
+  2.0, see app/templates/LICENSE-MaterialIcons.txt) and the Python packages
+  installed from the lockfile, each under the license its authors chose.
+
+No other rights are granted, whether by implication, estoppel or otherwise.
+
+
+No warranty
+
+To the extent permitted by applicable law, the material is provided "as is",
+without warranty of any kind.
