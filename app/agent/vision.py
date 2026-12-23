@@ -304,6 +304,12 @@ def _first(group: list[PhotoReading], name: str):
     return next((getattr(r, name) for r in sorted(group, key=lambda r: order[r.confidence]) if getattr(r, name)), None)
 
 
+def sure(group: list[PhotoReading], field: str) -> bool:
+    """Is the reading of this fact (evidence.DISPUTABLE) more than a guess? The most confident photo that has it says."""
+    name = {"country": "country", "denomination": "denomination", "period": "year_from"}[field]
+    return any(getattr(r, name) and r.confidence != "low" for r in group)
+
+
 def issuer(group: list[PhotoReading]) -> str | None:
     """The item's country: the reading's, or a more specific issuer the item itself shows. The reading's country is
     the model's summary; what it saw printed or shown (inscriptions, emblems: "Coat of arms of the RSFSR") is
@@ -348,6 +354,12 @@ def criteria_update(found: list[list[PhotoReading]]) -> CriteriaUpdate:
     return CriteriaUpdate(place=" or ".join(dict.fromkeys(places)) if all(places) else None)
 
 
+def name_of(group: list[PhotoReading]) -> str:
+    """The item on the photo(s) by the title read, else by its facts."""
+    value = " ".join(t for t in (_first(group, "denomination"), _first(group, "currency")) if t)
+    return _first(group, "title") or ", ".join(t for t in (value, issuer(group)) if t)
+
+
 def identification(group: list[PhotoReading]) -> Identification | None:
     """Our hypothesis for one item, straight from its photo(s): no further LLM call. None without a country."""
     country = issuer(group)
@@ -355,7 +367,7 @@ def identification(group: list[PhotoReading]) -> Identification | None:
         return None
     value, currency = _first(group, "denomination"), _first(group, "currency")
     year_from, year_to = _first(group, "year_from"), _first(group, "year_to")
-    title = _first(group, "title") or ", ".join(t for t in (" ".join(t for t in (value, currency) if t), country) if t)
+    title = name_of(group)
     side_text = {r.side: ", ".join(r.features[:3]) for r in group if r.features}
     return Identification(title=title, country=country, denomination=value, currency=currency,
                           year_from=year_from, year_to=year_to if year_to and year_from and year_to >= year_from
@@ -367,6 +379,11 @@ def identification(group: list[PhotoReading]) -> Identification | None:
 
 PHOTO_DESCRIPTION = evidence.PHOTO_DESCRIPTION
 SIDE_WORDS = {"obverse": "front", "reverse": "back", "unknown": ""}
+
+
+def is_summary(text: str) -> bool:
+    """A message of a chat that `summary` wrote."""
+    return bool(re.match(r"Photo \d(?: \(\w+\))?: ", text))
 
 
 def summary(readings: list[PhotoReading], kind: str) -> str:

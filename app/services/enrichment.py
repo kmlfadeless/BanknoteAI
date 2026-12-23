@@ -61,7 +61,7 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
         if verdict:
             checked[ref.numista_id] = verdict
     report = {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}
-    if deps.photo_check is not None and found:
+    if deps.photo_check is not None and found and not state.get("photo_left_out"):
         by_photo = _check_with_photo(deps, chat_id, shown, found, checked, state["item_kind"])
         if by_photo:
             report["photo_check"] = by_photo

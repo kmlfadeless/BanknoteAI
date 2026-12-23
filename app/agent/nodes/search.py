@@ -7,7 +7,7 @@ from __future__ import annotations
 from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
 
-from app.agent import evidence
+from app.agent import evidence, vision
 from app.agent.dependencies import Dependencies, tools_on
 from app.agent.schemas import CurrencyOverview, Identification, ResultRef, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
@@ -16,14 +16,15 @@ from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
 from app.services.enrichment import attach_pictures
 
-BUTTON_TEXTS = {"Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
+BUTTON_TEXTS = {evidence.PHOTO_RIGHT, evidence.WORDS_RIGHT, "Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
                 "Modern (still issued)", "Modern (last 25 years)"}  # the older label: chats saved before
 
 
 def _customer_words(state: SearchState) -> str:
     """The customer's own typed messages (not the button labels), oldest first: the hypotheses see corrections."""
     words = [str(m.content) for m in state["messages"] if isinstance(m, HumanMessage)
-             and str(m.content) not in BUTTON_TEXTS and not str(m.content).startswith(("Number ", "Check number "))]
+             and str(m.content) not in BUTTON_TEXTS
+             and not (state.get("photo_left_out") and vision.is_summary(str(m.content))) and not str(m.content).startswith(("Number ", "Check number "))]
     return "\n".join(words[-6:])
 
 
@@ -67,7 +68,7 @@ def search_more(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCon
     if held and not found.get("search_failed"):
         found |= restored | {"catalog_hits": search_flow.merged_hits(found.get("catalog_hits") or [], held),
                              "held_hits": None, "held_identifications": None}
-    return found | {"more_search": None}
+    return found | {"more_search": None, "photo_conflict": None}
 
 
 def review_search(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -99,7 +100,7 @@ def rerank_held(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCon
             "held_hits": None, "show_held": None,
             **({"identifications": held} if held is not None else {}), "held_identifications": None,
             "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
-            "review_next": None}
+            "review_next": None, "photo_conflict": None}
 
 
 def compare_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:

@@ -20,6 +20,7 @@ STEPS = {
     "set_period": "Noting the period",
     "identify_item": "Working out which {kind} it could be",
     "read_photos": "Reading your photos",
+    "settle_photos": "Putting your photos and your answer together",
     "search_catalog": "Searching the Numista catalog",
     "compare_results": "Comparing them with your description",
     "name_items": "Getting more details about them",

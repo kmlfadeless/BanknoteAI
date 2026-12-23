@@ -33,7 +33,7 @@ from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
 from app.agent.schemas import FoundEntry, ResultRef
 from app.agent.state import RUN_INPUTS, ChatContext
-from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, plans_left, shown
+from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, photos_in_question, plans_left, shown
 from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
@@ -299,7 +299,7 @@ class ChatService:
                 "found_count": self.found_count(chat_id), "mine": _mine(state), "not_mine": _not_mine(state),
                 "held": bool(state.get("held_hits")), "held_label": held_label(state),
                 "wants": state.get("wants") or {}, "goals": _goals(state),
-                "photo_offered": bool(state.get("photo_offered"))}
+                "photo_offered": bool(state.get("photo_offered")), "photo_question": photos_in_question(state)}
 
     def choose_kind(self, user_id: str, chat_id: str, kind: str, wants: object = None) -> dict:
         """A click on "Banknote" or "Coin", with the choices ticked above them (both off by default): "Tell me about
@@ -843,6 +843,7 @@ class ChatService:
                 "wants": result.get("wants") or {}, "goals": _goals(result),
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
+                "photo_question": photos_in_question(result),
                 "user_text": str(payload["messages"][0].content) if prepare is not None else None,
                 "user_photos": self._as_dict(chat_id, payload["messages"][0]).get("photos")
                 if prepare is not None else None,

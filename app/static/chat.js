@@ -293,6 +293,25 @@
     after.appendChild(actions);
   }
 
+  // The photo and the customer's description contradict each other: which is right? Each button sends its own words as
+  // a message; the correct details may be typed instead.
+  function addPhotoQuestion(after) {
+    if (!after) return;
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    const buttons = ["The photo is right", "My description is right"].map((answer) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button secondary small";
+      button.textContent = answer;
+      button.addEventListener("click", () => post(script.dataset.url, { text: answer }, answer, buttons));
+      return button;
+    });
+    actions.id = "photo-question";
+    actions.append(...buttons);
+    after.appendChild(actions);
+  }
+
   // What the reply cost: model calls, tokens, price (when known; "about" for an estimate), catalog requests.
   function addUsage(after, usage) {
     if (!after || !usage) return;
@@ -841,6 +860,8 @@
       wants = data.wants || wants;
       const added = data.messages.map((m) => addMessage(m, isActive(m, data.phase)));
       if (data.more_search && !data.messages.some((m) => m.picker)) addMoreSearch(added[added.length - 1]);
+      document.getElementById("photo-question")?.remove(); // answered, or asked again below
+      if (data.photo_question) addPhotoQuestion(added[added.length - 1]);
       if (data.held) addShowHeld(added[added.length - 1], data.held_label);
       applyGoals(data.goals);
       if (data.usage) addUsage(added[added.length - 1], data.usage.message);
@@ -878,6 +899,7 @@
   wants = view.wants || {};
   const lastView = view.messages.map((m) => Boolean(m.picker || m.card)).lastIndexOf(true);
   const shown = view.messages.map((m, i) => addMessage(m, i === lastView && isActive(m, view.phase)));
+  if (view.photo_question) addPhotoQuestion(shown[shown.length - 1]);
   if (view.held) addShowHeld(shown[shown.length - 1], view.held_label);
   applyGoals(view.goals);
   if (pickers.length) markMine(pickers[pickers.length - 1], view.mine || []);

@@ -17,10 +17,11 @@ Plain code, no model call; only our own hypotheses and the customer's validated 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, Identification, SearchCriteria
-from app.domain.denomination import same_unit, stated_value, unit_of
+from app.domain.denomination import amount_only, same_unit, stated_value, unit_of
 
 PHOTO_DESCRIPTION, PHOTOS_DESCRIPTION = "Read from the customer's photo.", "Read from the customer's photos."
 FACTS = ("country", "denomination", "currency", "unit", "pick", "km", "obverse", "reverse", "country_read")
@@ -150,34 +151,35 @@ def merge(held: list[dict], seen: list[Identification], replace: frozenset[str] 
     return out, {"added": sorted(added), "replaced": sorted(replaced)}
 
 
-# --- Photos and words of one message ------------------------------------------------------------------------------
-def contradicts(said: CriteriaUpdate, seen: Identification) -> bool:
-    """Do the customer's words sent with a photo name another item than the photo shows: another face value or country,
-    or a country they rule out? Not where they are unsure: then the photo settles it."""
+# --- Photos and the customer's words ------------------------------------------------------------------------------
+DISPUTABLE = ("country", "denomination", "period")  # the facts that make it another item, or another issue of it
+
+
+def disputes(said: CriteriaUpdate, seen: CriteriaUpdate) -> list[str]:
+    """Where the customer's words and what a photo shows cannot both be right: the fields, of DISPUTABLE. Never one the
+    customer is unsure of (the photo settles it), nor a country and its more exact name (`countries.more_exact`)."""
     unsure = {*said.uncertain_fields, *said.unknown_fields}
-    theirs = _places(seen.country)
-    if said.not_place and _places(said.not_place) & theirs:
-        return True
-    if "denomination" not in unsure and not compatible(said.denomination, None, seen.denomination, None):
-        return True
-    return "country" not in unsure and not compatible(None, said.place, None, seen.country) \
-        and not countries.one_place_by_two_names(_places(said.place), theirs)
+    ours, theirs = _places(said.place), _places(seen.place)
+    found = []
+    if (said.not_place and _places(said.not_place) & theirs) or (
+            "country" not in unsure and not compatible(None, said.place, None, seen.place)
+            and not countries.more_exact(theirs, ours)):
+        found.append("country")
+    if "denomination" not in unsure and not compatible(with_currency(said.denomination, said.currency), None,
+                                                       with_currency(seen.denomination, seen.currency), None):
+        found.append("denomination")
+    if "period" not in unsure and _apart(_said_years(said), _said_years(seen)):
+        found.append("period")
+    return found
 
 
-def overruled(said: CriteriaUpdate, seen: Identification) -> bool:
-    """The item may be the one described, but the words correct its country or years ("Soviet", where the photo was read
-    as Russian): what the photo shows stays, our hypothesis of what it is does not."""
-    ours, theirs = _places(said.place), _places(seen.country)
-    other_country = "country" not in said.uncertain_fields and bool(ours and theirs) and not ours & theirs \
-        and not countries.more_exact(theirs, ours)
-    return other_country or years_differ(said, seen)
+def with_currency(value: str | None, currency: str | None) -> str | None:
+    """"50" said with "hryvnia" is 50 hryvnia."""
+    return f"{value} {currency}" if value and currency and unit_of(value) is None else value
 
 
-def years_differ(said: CriteriaUpdate, seen: Identification) -> bool:
-    """The customer's years, stated as certain, and the photo's have none in common."""
-    ours, theirs = _said_years(said), _years(seen)
-    return bool(ours and theirs and "period" not in said.uncertain_fields
-                and (theirs[1] < ours[0] or theirs[0] > ours[1]))
+def _apart(ours: tuple[int, int] | None, theirs: tuple[int, int] | None) -> bool:
+    return bool(ours and theirs and (theirs[1] < ours[0] or theirs[0] > ours[1]))
 
 
 def _said_years(said: CriteriaUpdate) -> tuple[int, int] | None:
@@ -185,16 +187,57 @@ def _said_years(said: CriteriaUpdate) -> tuple[int, int] | None:
     return (low, high) if low and high else None
 
 
+def stands(said: CriteriaUpdate, seen: Identification) -> bool:
+    """Is our hypothesis of what a photo shows still the item, where the customer's country and years count? Not when they
+    name another country than it does, also one that may be the same place."""
+    ours, theirs = _places(said.place), _places(seen.country)
+    renamed = "country" not in said.uncertain_fields and bool(ours and theirs) and not ours & theirs \
+        and not countries.more_exact(theirs, ours)
+    return not renamed and ("period" in said.uncertain_fields or not _apart(_said_years(said), _years(seen)))
+
+
+def stated(said: CriteriaUpdate) -> set[str]:
+    """The disputable fields these words state as certain."""
+    given = {"country": said.place or said.not_place, "denomination": said.denomination or said.currency,
+             "period": said.year_from or said.year_to}
+    return {name for name in DISPUTABLE if given[name] and name not in said.uncertain_fields}
+
+
+def without(said: CriteriaUpdate, fields: Iterable[str]) -> CriteriaUpdate:
+    """The words without what they state about these fields."""
+    empty: dict[str, dict] = {"country": {"place": None, "not_place": None},
+                              "denomination": {"denomination": None, "currency": None},
+                              "period": {"year_from": None, "year_to": None, "era": None}}
+    return said.model_copy(update={k: v for name in fields for k, v in empty[name].items()})
+
+
+def later(said: CriteriaUpdate, more: CriteriaUpdate) -> CriteriaUpdate:
+    """The customer's words after another message: its facts replace the earlier ones, its details are added."""
+    replaced = {"country": more.place, "denomination": more.denomination, "period": more.year_from or more.year_to}
+    kept = without(said, [name for name, value in replaced.items() if value])
+    if more.currency and not more.denomination:  # "it is hryvnia": the number stays
+        kept = kept.model_copy(update={"denomination": amount_only(said.denomination)})
+    if more.not_place and _places(more.not_place) & _places(said.place):
+        kept = kept.model_copy(update={"place": None})
+    facts: dict = {k: v for k, v in more.model_dump().items() if v not in (None, "", [])}
+    for name in ("sides", "other", "preferred_fields", "unrestricted_fields", "removed_features", "excluded_features"):
+        facts[name] = [*getattr(said, name), *getattr(more, name)]
+    for name in ("uncertain_fields", "unknown_fields"):
+        facts[name] = [*(f for f in getattr(said, name) if f not in stated(more)), *getattr(more, name)]
+    return kept.model_copy(update=facts)
+
+
 def with_photo(said: CriteriaUpdate, seen: CriteriaUpdate) -> CriteriaUpdate:
-    """One set of facts from the customer's words and the photos sent with them (`contradicts` checked first). The words
-    count where both state a fact; the photo adds what the words leave out, settles what the customer is unsure of, and
-    may be more exact: the unit of a bare number, the year within their period, the former state for today's country."""
+    """One set of facts from the customer's words and the photos (`disputes` are settled first). The words count where
+    both state a fact; the photo adds what they leave out, settles what the customer is unsure of, and may be more
+    exact: the unit of a bare number, the year within their period, one of two countries, the former state for today's
+    country."""
     unsure = {*said.uncertain_fields, *said.unknown_fields}
     ours, theirs = _places(said.place), _places(seen.place)
     facts: dict = {"sides": [*said.sides, *seen.sides]}
     settled = set()
     if seen.place and (not said.place or "country" in unsure or (
-            ours and not ours & theirs and countries.more_exact(theirs, ours))):
+            theirs and (not ours or theirs < ours or (not ours & theirs and countries.more_exact(theirs, ours))))):
         facts["place"] = seen.place
         settled.add("country")
     bare = stated_value(said.denomination) is not None and unit_of(said.denomination) is None
@@ -205,12 +248,26 @@ def with_photo(said: CriteriaUpdate, seen: CriteriaUpdate) -> CriteriaUpdate:
     if seen.currency and (not said.currency or "currency" in unsure):
         facts["currency"] = seen.currency
         settled.add("currency")
-    ours, theirs = _said_years(said), _said_years(seen)
-    if theirs and (not ours or "period" in unsure or (ours[0] <= theirs[0] and theirs[1] <= ours[1])):
+    years, shown = _said_years(said), _said_years(seen)
+    if shown and (not years or "period" in unsure or (years[0] <= shown[0] and shown[1] <= years[1])):
         facts |= {"year_from": seen.year_from, "year_to": seen.year_to, "era": None}
         settled.add("period")
     return said.model_copy(update=facts | {
         name: [f for f in getattr(said, name) if f not in settled] for name in ("uncertain_fields", "unknown_fields")})
+
+
+# The short answers to "which is right, the photo or your description?" (the page's buttons send the first of each).
+PHOTO_RIGHT, WORDS_RIGHT = "The photo is right", "My description is right"
+_SOURCES = {"photo": re.compile(r"(?:(?:trust|use|go by|believe) )?(?:the )?(?:photo|picture|image)s?"
+                                r"(?: (?:is|are))?(?: (?:right|correct|true))?"),
+            "words": re.compile(r"(?:(?:trust|use|go by|believe) )?(?:my|the) (?:description|words|text)"
+                                r"(?: (?:is|are))?(?: (?:right|correct|true))?|i am right|i'm right|what i wrote(?: is right)?")}
+
+
+def chosen_source(text: str) -> str | None:
+    """"photo" or "words", when the whole message is one of these short answers. No model call."""
+    said = " ".join(text.lower().replace("’", "'").strip(" .!").split())
+    return next((source for source, pattern in _SOURCES.items() if pattern.fullmatch(said)), None)
 
 
 # --- The answer as a claim ---------------------------------------------------------------------------------------

@@ -38,6 +38,10 @@ class SearchState(TypedDict, total=False):
     photo_text: bool | None  # the customer also wrote something with the photos (input of that run only)
     photo_failures: list[str] | None  # the last photos' failed readings: timeout / provider_error / invalid_output / no_answer
     photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
+    # Open question: photo and words contradict each other. {"readings", "said" (CriteriaUpdate), "text", "mode", "correct",
+    # "fields"}: our model's reading and the customer's words, applied when they have said which is right.
+    photo_conflict: dict | None
+    photo_left_out: bool | None  # the last photos show another item than the customer describes: not used to compare
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     not_mine_number: int | None  # "This is not mine" under the only item of a list (input of that run only)
     wants: dict  # ticked at the start: {"history": bool, "buy": bool}: the customer's goals, told to the agents

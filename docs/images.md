@@ -49,20 +49,33 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 
 One message, one search. `analyze_input` reads the words first, without seeing the photos' reading (else the model
 would take it for something the customer said); `read_photos` then makes one set of facts of both
-(`evidence.with_photo`), in plain code:
+(`evidence.with_photo`), in plain code. A photo that follows a description in a later message is compared with that
+description in the same way.
 
 | Words and photo | What happens |
 |---|---|
 | Only one of them says something | it is used |
 | Both say the same, one more exactly ("1" / "1 ruble", "the 1960s" / 1961, "Russian" / Soviet Union) | the more exact one |
+| **They contradict each other** on country, face value or year (`evidence.disputes`) | the customer is asked which is right, before any search |
 | The customer is unsure ("maybe Ukrainian") | the photo settles it |
-| Another face value or country (`evidence.contradicts`) | the words count, nothing of that photo is used, and the reply names what the photo looks like. Of two photos, the one that fits is kept |
-| Other years | the customer's years count, the rest of the photo stays, and the reply says so |
+| The photo's reading is a guess (`confidence: low`) | the words count, and the reply says that the photo was left out |
+| Two photos of two items, one fits the words | that one; the reply says that the other was left out |
 | The words cannot be used (another language, off topic, not read) | the photos alone, and the reply says so |
 | No photo can be read | the words alone, and the reply says why |
 
-It costs one model call more than photos alone. A photo sent in a later message is newer than the earlier words: its
-facts replace theirs, as a later description would.
+It costs one model call more than photos alone.
+
+**The question** names every contradiction ("Face value: 20 dollars in the photo, 50 dollars in your description").
+Until it is answered nothing of the message is applied: the reading and the words wait in the state
+(`photo_conflict`), and `photo_question` is true in the API's answers. The graph node `settle_photos` takes the answer:
+
+| Answer | What counts |
+|---|---|
+| **The photo is right** (button, or typed in short), or "I don't know" | the photo, with the words that do not contradict it. No model call to read it |
+| **My description is right** (the same) | the words. A photo of another country or face value shows another item: nothing of it is used, also not to compare pictures. With another year only, the rest of the photo stays |
+| The details ("it is 20 dollars") | the details, and whatever agrees with them. What they leave open is asked again |
+| Another detail ("it is green"), or a question | kept or answered; the contradiction stays open |
+| Another photo | takes the place of the first |
 
 ### After the search
 

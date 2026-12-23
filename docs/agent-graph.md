@@ -49,6 +49,7 @@ flowchart TD
     start -->|By photo or By description, only in the Android app| setmethod[set_method] --> E1
     start -->|photos already read by the vision model| photos["read_photos: see picture 3"]
     start -->|photos with words in English| analyze
+    start -->|"the photo is right" or "my description is right"| settle["settle_photos: see picture 3"]
     start -->|period buttons when asked later| setperiod["set_period: see picture 3"]
     start -->|Confirm match| mine["mark_mine: see picture 4"]
     start -->|Not this one under the only result| notmine[not_mine] --> E1
@@ -69,6 +70,7 @@ every other reply node end the run.
 flowchart TD
     analyze["analyze_input, LLM: InputAnalysis"] --> ra{route_after_analysis}
     ra -->|sent with photos| photos["read_photos: picture 3"]
+    ra -->|the answer while photo and description contradict each other| settle["settle_photos: picture 3"]
     ra -->|not English| notenglish[reply_not_english]
     ra -->|defects mentioned| defect[defect_notice] --> ra2{"route_after_analysis again"}
     ra -->|off topic| offtopic[reply_off_topic]
@@ -109,6 +111,8 @@ flowchart TD
     rp -->|Old without years| askyears[ask_years]
     rp --> decision
     photos[read_photos] --> rph{route_after_photos}
+    settle[settle_photos] --> rph
+    rph -->|"photo and words contradict each other: asked which is right"| E
     rph -->|other side of the held item| held[rerank_held]
     rph -->|hypotheses from the photos| identify
     rph -->|nothing readable| E([END])
@@ -480,7 +484,7 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Rule | Where |
 |---|---|
 | Banknote or coin first, before any input | a new chat runs the graph once: `ask_item_kind` → buttons with pictures; the click goes to `POST /api/chat/<id>/kind` → `set_item_kind`. No LLM |
-| Photo or description | either or both, in one step after the era buttons: photos, with or without words, go to `POST /api/chat/<id>/photo` and are read by the vision model before the run; `read_photos` applies the readings and the words together ([images.md](images.md)). The Android app still asks for the way first (`POST /api/chat/<id>/method` → `set_method`) |
+| Photo or description | either or both, in one step after the era buttons: photos, with or without words, go to `POST /api/chat/<id>/photo` and are read by the vision model before the run; `read_photos` applies the readings and the words together, or asks which is right when they contradict each other (`settle_photos` takes the answer) ([images.md](images.md)). The Android app still asks for the way first (`POST /api/chat/<id>/method` → `set_method`) |
 | English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
 | Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |
@@ -765,6 +769,7 @@ Saved after every step (PostgreSQL), so it holds no Numista data. The main field
 | `criteria` | `SearchCriteria`: everything the customer described, over all messages (countries / related / regions / place text, face value, currency, years or era, approximate?, material, each side separately, other details) |
 | `objective`, `dialogue` | the search mode and each field's status, the questions asked; this turn's changes and decision |
 | `clarification_rounds`, `period_asked` | clarifying questions asked so far; the period question was asked |
+| `photo_conflict`, `photo_left_out` | the photo's reading and the customer's words while it is open which is right; whether the last photos show another item than described (then they are not compared with pictures) |
 | `identifications`, `photo_hypotheses` | our model's hypotheses; those read from the photos (used once by `identify_item`) |
 | `search_plans`, `plans_done`, `searched_keys`, `searched_pages` | the planned single-request lookups, which ran, every request made in the chat and the ids each page returned |
 | `catalog_hits`, `considered` | the last lookup's records and those ranked but not shown (ids only; data: short-term memory) |
@@ -774,7 +779,7 @@ Saved after every step (PostgreSQL), so it holds no Numista data. The main field
 | `draft` | the new list while it is ranked and reviewed; empty once published |
 | `ranking`, `goals`, `history`, `shop`, `shop_searched` | the ranking and goals agents' reports; history texts and kept shop offers |
 | `selected_item_ids` / `rejected_item_ids`, `rejected_under` | items marked "mine" / "not it" (left out of later searches, with the facts they were rejected under) |
-| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it and at the start of every run (a failed run may leave one) |
+| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`, `photo_text`) | the input of that run only, cleared by the node that handles it and at the start of every run (a failed run may leave one) |
 | `analysis`, `search_failed`, `search_error` | this turn only (`analysis` is empty when the message could not be read) |
 
 User and chat id (and the enabled tools) come as run context (`ChatContext`), not as state.

@@ -228,8 +228,9 @@ Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-
 When the review agent's question is answered, the answer becomes a **claim about the held item** and is merged into
 the held hypotheses with one precedence rule (plain code, no model call):
 - compatible facts are added; years inside the held range narrow it;
-- a reading of our model (a photo) never replaces an established fact (`merge_photos`), nor what the customer writes in
-  the same message (`with_photo`; the table in [images.md](images.md#photos-and-words-together));
+- a reading of our model (a photo) never replaces an established fact (`merge_photos`), nor what the customer
+  writes about the item: where both are sure and contradict each other, the customer is asked (`disputes`; the table in
+  [images.md](images.md#photos-and-words-together));
 - a field the customer is unsure of, or approximate years, is not applied (`text_claim` lists it as `uncertain`);
 - the customer's certain statement, an explicit correction included, replaces our model's inference (`merge_text`);
 - another face value or country (and, for typed years, years outside those the results were looked up for) is

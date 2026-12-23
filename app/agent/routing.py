@@ -18,6 +18,7 @@ from app.agent.state_view import (
     decision_of,
     drafted,
     last_customer_text,
+    photos_in_question,
     plans_left,
     typed_answer,
 )
@@ -60,6 +61,9 @@ def route_start(state: SearchState) -> str:
     if state.get("photo_readings"):  # words sent with the photos are read first: read_photos applies both
         return "analyze_input" if state.get("photo_text") and looks_english(last_customer_text(state)) \
             else "read_photos"
+    if photos_in_question(state) and (evidence.chosen_source(last_customer_text(state))
+                                      or dialogue.bare_reply(last_customer_text(state))):
+        return "settle_photos"  # "the photo is right": no model call
     if state.get("phase") == "choose_period" and state.get("period_choice"):
         return "set_period"
     if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
@@ -96,7 +100,7 @@ def route_after_analysis(state: SearchState) -> str:
             # the question as asked; details it states are kept first.
             update = analysis.criteria_update
             return "note_details" if update is not None and update.states_something() else "answer_question"
-        return "merge_criteria"
+        return "settle_photos" if photos_in_question(state) else "merge_criteria"
     update = analysis.criteria_update
     if analysis.intent in KEEPS_DETAILS and update is not None and update.states_something():
         return "note_details"  # the details first, then the message's own intent (route_after_note)
@@ -152,7 +156,9 @@ def route_on_decision(state: SearchState) -> str:
 def route_after_photos(state: SearchState) -> str:
     """Photos read: our hypotheses from them are searched at once (the photos are the full description); none
     (no country could be read, or the customer's words say it is another item): the clarification policy, as after a
-    description. Nothing usable: done."""
+    description. Nothing usable, or the customer has to say whether the photo or the description is right: done."""
+    if state.get("photo_conflict"):
+        return END
     if state.get("held_hits") and state.get("phase") != "await_photos" and evidence.continues(
             state.get("held_identifications"), state.get("photo_hypotheses")):
         return "rerank_held"  # a photo of the other side, asked by the review step: rank the kept results

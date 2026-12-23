@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Sequence
+from typing import NamedTuple
 
+from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
 
 from app.agent import countries, evidence, render, replies, vision
@@ -16,7 +19,7 @@ from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis, Sea
 from app.agent.state import ChatContext, SearchState
 from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
 from app.domain.denomination import stated_value
-from app.domain.objective import SearchMode
+from app.domain.objective import SOFT, ConstraintStatus, SearchMode
 from app.services import dialogue, selection
 from app.services.dialogue import objective_of
 
@@ -240,32 +243,130 @@ def _words_with_photos(state: SearchState) -> tuple[InputAnalysis | None, bool]:
     return (analysis if stated or analysis.search_mode else None), False
 
 
-def _span(year_from: int | None, year_to: int | None) -> str:
-    return "–".join(str(y) for y in dict.fromkeys((year_from, year_to)) if y)
+def _said_before(state: SearchState) -> CriteriaUpdate:
+    """What the customer has written about the item so far, for a photo that follows. Nothing once a photo was used: then
+    the facts known are no longer only their words, and a new photo is the newest input."""
+    if state.get("method") == "photo":
+        return CriteriaUpdate()
+    criteria, statuses = criteria_of(state), objective_of(state).statuses
+    unsure = [f for f in evidence.DISPUTABLE if statuses.get(f) in (*SOFT, ConstraintStatus.UNKNOWN)]
+    return CriteriaUpdate(place=" or ".join(map(countries.name_of, criteria.countries)) or criteria.place_text,
+                          denomination=criteria.denomination, currency=criteria.currency,
+                          year_from=criteria.year_from, year_to=criteria.year_to, uncertain_fields=unsure)
 
 
-def _photos_that_fit(found: list[list[vision.PhotoReading]], said: CriteriaUpdate) \
-        -> tuple[list[list[vision.PhotoReading]], list[str]]:
-    """The items on the photos the customer's words (said) can be about, and what to tell them where the two disagree."""
-    fitting, notes = [], []
-    for group in found:
-        seen = vision.identification(group)
-        if seen and evidence.contradicts(said, seen):
-            notes.append(replies.PHOTO_DISAGREES.format(seen=seen.title))
+class _Words(NamedTuple):
+    """The customer's words that go with the photos: over several messages while it is open which of the two is right."""
+
+    said: CriteriaUpdate = CriteriaUpdate()
+    text: str = ""
+    mode: str | None = None
+    correct: bool = False
+
+
+def _open_words(state: SearchState) -> _Words:
+    """The words of the open question (`photo_conflict`), else what was said before."""
+    if not (conflict := state.get("photo_conflict")):
+        return _Words(_said_before(state))
+    return _Words(CriteriaUpdate(**conflict["said"]), conflict["text"], conflict["mode"], conflict["correct"])
+
+
+def _with_answer(words: _Words, analysis: InputAnalysis, text: str) -> _Words:
+    update = analysis.criteria_update or CriteriaUpdate()
+    if "country" not in update.uncertain_fields and dialogue.hedges_place(text, update.place):
+        update = update.model_copy(update={"uncertain_fields": [*update.uncertain_fields, "country"]})
+    return _Words(evidence.later(words.said, update), "\n".join(t for t in (words.text, text) if t),
+                  analysis.search_mode or words.mode, words.correct or analysis.intent == "correct")
+
+
+def _sort_photos(found: list[list[vision.PhotoReading]], said: CriteriaUpdate, settled: set[str]) \
+        -> tuple[list[list[vision.PhotoReading]], list[tuple[CriteriaUpdate, list[str]]], list[str]]:
+    """The items on the photos beside the customer's words: those that fit; those only the customer can decide about, with
+    the disputed fields; and what to say about the rest. settled: fields the customer has decided. Their words count
+    there, and against a photo that could only be guessed at."""
+    fitting, open_, notes = [], [], []
+    seen = [(group, vision.criteria_update([group])) for group in found]
+    wrong = [evidence.disputes(said, one) for _, one in seen]
+    one_fits = any(not fields for fields in wrong)  # two items, and the words say which
+    for (group, one), fields in zip(seen, wrong):
+        if not fields:
+            fitting.append(group)
             continue
-        if seen and evidence.years_differ(said, seen):
-            notes.append(replies.PHOTO_YEARS_DISAGREE.format(seen=_span(seen.year_from, seen.year_to),
-                                                             said=_span(said.year_from, said.year_to)))
-        fitting.append(group)
-    return fitting, notes
+        other_item = {"country", "denomination"} & set(fields)
+        unsettled = [f for f in fields if f not in settled and vision.sure(group, f)]
+        if unsettled and not one_fits and not other_item & settled:
+            open_.append((one, unsettled))
+        elif other_item or one_fits:
+            notes.append(replies.PHOTO_LEFT_OUT.format(seen=vision.name_of(group)))
+        else:
+            notes.append(replies.PHOTO_YEARS_LEFT_OUT.format(seen=_span(one)))
+            fitting.append(group)
+    return fitting, open_, notes
+
+
+def _ask_which_is_right(state: SearchState, found: list[list[vision.PhotoReading]], words: _Words,
+                        open_: list[tuple[CriteriaUpdate, list[str]]], notes: list[str]) -> dict:
+    """The photo and the words contradict each other and neither is a guess: no search until the customer has decided
+    (`settle_photos`). Both are kept; nothing of them is applied yet."""
+    fields = [f for f in evidence.DISPUTABLE if any(f in disputed for _, disputed in open_)]
+    question = replies.photo_conflict([(f, *_both_sides(f, words.said, [one for one, disputed in open_ if f in disputed]))
+                                       for f in fields])
+    objective = dialogue.ask_record(objective_of(state), dialogue.Decision("ask", fields, "photo_conflict"))
+    return {**say("\n\n".join([*notes, question])), "phase": "describe", "photo_offered": False,
+            "objective": objective.model_dump(mode="json"), "photo_hypotheses": None, "agent_question": None,
+            "photo_conflict": {"readings": [r.model_dump() for group in found for r in group], "fields": fields,
+                               "said": words.said.model_dump(), "text": words.text, "mode": words.mode,
+                               "correct": words.correct}}
+
+
+def _span(facts: CriteriaUpdate) -> str:
+    return "–".join(str(y) for y in dict.fromkeys((facts.year_from, facts.year_to)) if y)
+
+
+def _both_sides(field: str, said: CriteriaUpdate, seen: list[CriteriaUpdate]) -> tuple[str, str]:
+    """(what the photos show, what the customer wrote) about a disputed field."""
+    def value(facts: CriteriaUpdate) -> str:
+        return {"country": facts.place or f"not {facts.not_place}", "period": _span(facts),
+                "denomination": evidence.with_currency(facts.denomination, facts.currency) or ""}[field]
+    return " / ".join(dict.fromkeys(map(value, seen))), value(said)
+
+
+def _use_photos(deps: Dependencies, state: SearchState, found: list[list[vision.PhotoReading]], words: _Words,
+                notes: Sequence[str] = (), settled: Collection[str] = ()) -> dict:
+    """The photos' readings and the customer's words as one description: the facts are applied like a message, and each
+    item on the photos is a hypothesis for the search (no further model call). Asks when the two contradict."""
+    fitting, open_, left_out = _sort_photos(found, words.said, set(settled))
+    if open_:
+        return _ask_which_is_right(state, found, words, open_, [*notes, *left_out])
+    seen = vision.criteria_update(fitting) if fitting else CriteriaUpdate()
+    update = evidence.with_photo(words.said, seen)
+    analysis = InputAnalysis(intent="correct" if words.correct else "describe", criteria_update=update,
+                             search_mode=words.mode)
+    # Read with the customer's own words; without any, with the photos' reading (the message before words left out).
+    text = words.text or next(str(m.content) for m in reversed(state["messages"]) if vision.is_summary(str(m.content)))
+    result, _ = apply_message(deps, {**state, "messages": [HumanMessage(text)], "phase": "describe",
+                                     "analysis": analysis.model_dump()}, scan_text=bool(words.text))
+    kind = state["item_kind"]
+    hypotheses = [i.model_dump() for i in map(vision.identification, fitting) if i and evidence.stands(words.said, i)]
+    if hypotheses:  # the customer's certain facts count in our hypotheses too
+        hypotheses, _ = evidence.merge_text(hypotheses, words.said, SearchCriteria(**result["criteria"]), kind)
+    if "identifications" in result:  # the photo's facts changed the criteria: stale hypotheses go, except the
+        # earlier ones this photo continues (another side of the same item: identify_item keeps the more
+        # specific one, completed). Another face value, country or period: dropped as before.
+        result["identifications"] = [i.model_dump() for i in evidence.still_held(
+            [Identification.model_validate(i) for i in state.get("identifications") or []],
+            [Identification.model_validate(h) for h in hypotheses])]
+    notes = list(dict.fromkeys([*notes, *left_out]))
+    return {**(say("\n\n".join(notes)) if notes else {}), **result, "analysis": analysis.model_dump(),
+            "phase": "describe", "photo_offered": False, "photo_hypotheses": hypotheses, "photo_conflict": None,
+            "search_failed": False, "agent_question": None, "search_decision": None,
+            "photo_left_out": bool(found) and not fitting, **({"method": "photo"} if fitting else {})}
 
 
 def read_photos(deps: Dependencies, state: SearchState) -> dict:
-    """The photos' readings (app/agent/vision.py; read by the service before this run) as a description: the
-    facts they show are applied like the customer's words, and each item on them is a hypothesis for the
-    search (no further LLM call). Words sent with them (read by analyze_input) are applied in the same step: they count
-    where both state a fact (`evidence.with_photo`), and a photo of another item than they describe is left out, which is
-    said. Nothing usable at all: say why and wait for other photos or words."""
+    """The photos' readings (app/agent/vision.py; read by the service before this run), together with the words sent with
+    them (read by analyze_input) or written before (`_use_photos`). Nothing usable at all: say why and wait for other
+    photos or words."""
     kind = state["item_kind"]
     readings = [vision.PhotoReading.model_validate(r) for r in state.get("photo_readings") or []]
     found = vision.groups(readings, kind)
@@ -276,32 +377,38 @@ def read_photos(deps: Dependencies, state: SearchState) -> dict:
     reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
     if not found and typed is None:
         return {**say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), **done, "phase": "await_photos"}
-    said = (typed.criteria_update if typed else None) or CriteriaUpdate()
-    fitting, notes = _photos_that_fit(found, said)
-    if left_out:
-        notes.insert(0, replies.TEXT_LEFT_OUT)
+    words, settled = _open_words(state), set()
+    if typed:
+        if state.get("photo_conflict"):  # words with a better photo, while it is open which is right: an answer
+            settled = evidence.stated(typed.criteria_update or CriteriaUpdate())
+        words = _with_answer(words, typed, last_customer_text(state))
+    notes = [replies.TEXT_LEFT_OUT] if left_out else []
     if not found:
         notes.append(replies.PHOTOS_LEFT_OUT.format(reasons=reasons))
-    update = vision.criteria_update(fitting) if fitting else CriteriaUpdate()
-    if typed:
-        update = evidence.with_photo(said, update)
-    intent = "correct" if typed and typed.intent == "correct" else "describe"
-    analysis = InputAnalysis(intent=intent, criteria_update=update, search_mode=typed.search_mode if typed else None)
-    # Words that were left out are not scanned for facts either: the message before them is the photos' reading.
-    messages = state["messages"][:-1] if left_out else state["messages"]
-    result, _ = apply_message(deps, {**state, "messages": messages, "analysis": analysis.model_dump(),
-                                     "phase": "describe"}, scan_text=typed is not None)
-    hypotheses = [i.model_dump() for i in (vision.identification(g) for g in fitting)
-                  if i and not evidence.overruled(said, i)]
-    if typed and hypotheses:  # the customer's certain facts count in our hypotheses too
-        hypotheses, _ = evidence.merge_text(hypotheses, said, SearchCriteria(**result["criteria"]), kind)
-    if "identifications" in result:  # the photo's facts changed the criteria: stale hypotheses go, except the
-        # earlier ones this photo continues (another side of the same item: identify_item keeps the more
-        # specific one, completed). Another face value, country or period: dropped as before.
-        result["identifications"] = [i.model_dump() for i in evidence.still_held(
-            [Identification.model_validate(i) for i in state.get("identifications") or []],
-            [Identification.model_validate(h) for h in hypotheses])]
-    return {**(say("\n\n".join(dict.fromkeys(notes))) if notes else {}), **result, **done,
-            "analysis": analysis.model_dump(), "phase": "describe", "photo_offered": False,
-            "photo_hypotheses": hypotheses, "search_failed": False, "agent_question": None, "search_decision": None,
-            **({"method": "photo"} if fitting else {})}
+        found = _photos_in_question(state)
+    return {**_use_photos(deps, state, found, words, notes, settled), **done}
+
+
+def _photos_in_question(state: SearchState) -> list[list[vision.PhotoReading]]:
+    readings = (state.get("photo_conflict") or {}).get("readings") or []
+    return vision.groups([vision.PhotoReading.model_validate(r) for r in readings], state["item_kind"])
+
+
+def settle_photos(deps: Dependencies, state: SearchState) -> dict:
+    """The answer to "which is right, the photo or your description?": one of the two (no model call), the details
+    themselves, or "I don't know", and then the photo counts. A detail that answers nothing is kept and the question
+    asked again."""
+    words, text = _open_words(state), last_customer_text(state)
+    fields: set[str] = set(state["photo_conflict"]["fields"])
+    source = evidence.chosen_source(text)
+    if source == "photo" or dialogue.bare_reply(text):
+        words, settled = words._replace(said=evidence.without(words.said, fields)), fields
+    elif source == "words":
+        settled = fields
+    else:
+        analysis = analysis_of(state)
+        update = analysis.criteria_update or CriteriaUpdate()
+        words, settled = _with_answer(words, analysis, text), evidence.stated(update)
+        if update.answers_last_question:
+            words = words._replace(said=evidence.without(words.said, fields - settled))
+    return _use_photos(deps, state, _photos_in_question(state), words, settled=settled)

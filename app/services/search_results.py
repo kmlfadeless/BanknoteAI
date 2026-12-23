@@ -196,7 +196,7 @@ def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: froz
     items = {number: item for number, item in records.items() if item is not None}
     if len(items) < 2:
         return {"ranking": {"skipped": "fewer than two catalog results"}}
-    photos = deps.customer_photos(chat_id) if deps.customer_photos is not None else []
+    photos = deps.customer_photos(chat_id) if deps.customer_photos is not None and not state.get("photo_left_out") else []
     comparison = photo_comparison(deps, photos)
     job = _rank_job(deps, state, chat_id, enabled, shown, items, photos, comparison)
     context = ToolContext(user_id=user_id, chat_id=chat_id, phase=state.get("phase") or "describe", enabled=enabled,

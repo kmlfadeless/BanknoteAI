@@ -189,7 +189,7 @@ def test_a_search_is_one_call_with_the_customers_tools(deps, monkeypatch, node, 
     update = node(deps, state(more_search=True, review={"action": "ask"}), run)
     [(args, kwargs)] = calls
     assert args[2:] == ("user-1", "chat-1", frozenset({"search_catalog"})) and kwargs["more"] is more
-    assert update == ({"more_search": None} if more else {
+    assert update == ({"more_search": None, "photo_conflict": None} if more else {
         "follow_up_done": False, "held_hits": None, "held_identifications": None, "review": None, "review_next": None})
 
 

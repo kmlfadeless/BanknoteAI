@@ -19,6 +19,11 @@ def catalog_listed(state: dict) -> bool:
     return state.get("phase") in AFTER_RESULTS and any(not ResultRef(**r).ai_only for r in state.get("results", []))
 
 
+def photos_in_question(state: dict) -> bool:
+    """Is it open whether the photo or the customer's description is right?"""
+    return bool(state.get("photo_conflict")) and state.get("phase") in BEFORE_RESULTS
+
+
 def plans_left(state: dict) -> bool:
     """Is there a planned lookup not tried yet ("One more search")?"""
     done = set(state.get("plans_done") or [])

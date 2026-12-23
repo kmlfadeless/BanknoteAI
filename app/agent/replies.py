@@ -29,11 +29,17 @@ PHOTOS_LEFT_OUT = "I could not use the photos ({reasons}), so I go by your descr
 TEXT_LEFT_OUT = (
     "I could not use your text as a description, so I go by the photos only. You can add details at any time, in English."
 )
-PHOTO_DISAGREES = (
-    "The photo looks like **{seen}**, which does not match your description, so I go by your words. If the photo is "
-    "right, please correct the details."
-)
-PHOTO_YEARS_DISAGREE = "The photo looks like {seen}, but you wrote {said}: I go by your years."
+PHOTO_LEFT_OUT = "I go by your description, not by the photo that looks like **{seen}**."
+PHOTO_YEARS_LEFT_OUT = "The photo looks like {seen}. I go by your years."
+_DISPUTED = {"country": "Country", "denomination": "Face value", "period": "Year"}
+
+
+def photo_conflict(disputed: list[tuple[str, str, str]]) -> str:
+    """Which is right? disputed: (field, what the photo shows, what the customer wrote)."""
+    lines = [f"**{_DISPUTED[field]}:** {shown} in the photo, {wrote} in your description" for field, shown, wrote in disputed]
+    return "\n".join(["The photo and your description do not agree:", *lines,
+                      "Which is right, the photo or your description? You can also write the correct details."])
+
 
 ASK_DESCRIPTION = (
     "Please describe the {kind} in your own words. Anything you know helps: the country, face value, year, colors, "

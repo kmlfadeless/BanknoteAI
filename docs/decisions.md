@@ -322,7 +322,9 @@ required and nullable where optional, `additionalProperties: false`, no `maxItem
 
 **D46. No choice between photo and description: one step takes both.**
 After the era the assistant asks for photos, a description, or both. Sent together they make one search. Where they
-disagree the customer's words count, and the reply says so ([images.md](images.md#photos-and-words-together)).
-*Why:* the choice cost a click and kept out what the other way could add. The words win because the photo's reading is our
-model's inference, the same rule as for answers after a search. The disagreement is said because either may be wrong.
+contradict each other on country, face value or year and neither is a guess, the customer is asked which is right before
+anything is searched ([images.md](images.md#photos-and-words-together)).
+*Why:* the choice cost a click and kept out what the other way could add. A contradiction cannot be settled by a rule:
+the photo's reading is our model's inference, and the customer may confuse a value or a year. A search with the wrong one
+costs a catalogue request and shows the wrong items; the question costs one click and no model call.
 The Android app keeps its two buttons until it is changed: `/method` and `photo_offered` stay in the API.
