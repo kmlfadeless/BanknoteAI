@@ -35,7 +35,7 @@ dependencies = [
 # Installed only by `docker build --build-arg WITH_E5=1`; CPU wheels of torch (no GPU on the server).
 e5 = [
     "torch",
-    "sentence-transformers>=3,<6",
+    "sentence-transformers>=6,<7",
 ]
 
 [dependency-groups]
