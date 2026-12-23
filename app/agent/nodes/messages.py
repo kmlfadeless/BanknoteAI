@@ -5,17 +5,19 @@ from __future__ import annotations
 
 import re
 
+from langgraph.runtime import Runtime
+
 from app.agent import countries, evidence, render, replies, vision
 from app.agent.dependencies import Dependencies
 from app.agent.llm import criteria_facts
 from app.agent.periods import valid_years
 from app.agent.render import say
 from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis, SearchCriteria
-from app.agent.state import SearchState
+from app.agent.state import ChatContext, SearchState
 from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
 from app.domain.denomination import stated_value
 from app.domain.objective import SearchMode
-from app.services import dialogue
+from app.services import dialogue, selection
 from app.services.dialogue import objective_of
 
 # A turn's changes (dialogue.TurnResult) after which hypotheses made from the earlier facts are stale.
@@ -193,12 +195,16 @@ def merge_criteria(deps: Dependencies, state: SearchState) -> dict:
     return result
 
 
-def note_details(deps: Dependencies, state: SearchState) -> dict:
+def note_details(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """A message after a list that selects, asks, compares or asks for more AND states details ("number 2 is
     close, but mine is 50"): the details are kept (they are never lost to the routing), then the message's own
-    intent is handled. Only "more results" with a material change searches again with them."""
+    intent is handled. A new search follows only "more results" with a material change, and an item picked by details
+    that none on the list has ("the 5000 yen one")."""
     result, turn = apply_message(deps, state, scan_text=False)
-    research = analysis_of(state).intent == "request_more_results" and turn.material
+    analysis = analysis_of(state)
+    research = analysis.intent == "request_more_results" and turn.material
+    if analysis.intent == "select" and turn.material and not set(analysis.selected_numbers) & set(on_screen(state)):
+        research = selection.on_the_list(deps, {**state, **result}, runtime.context.chat_id) == []
     result["dialogue"] |= {"kept_for": analysis_of(state).intent, "search_again": research}
     if research:
         result |= {"selected_item_ids": [], "pending_question": None}

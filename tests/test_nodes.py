@@ -131,7 +131,7 @@ def test_new_facts_drop_the_hypotheses_made_from_the_old_ones(deps):
 
 @pytest.mark.parametrize("intent, again", [("request_more_results", True), ("question", False)])
 def test_details_beside_another_intent_are_kept(deps, intent, again):
-    update = messages.note_details(deps, state("results", **read(intent, criteria_update={"denomination": "50"})))
+    update = messages.note_details(deps, state("results", **read(intent, criteria_update={"denomination": "50"})), RUN)
     assert update["criteria"]["denomination"] == "50"
     assert (update["dialogue"]["kept_for"], update["dialogue"]["search_again"]) == (intent, again)
 

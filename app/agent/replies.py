@@ -103,6 +103,9 @@ MINE_SAVED_GOALS = "Confirmed: {names}. Your **Found** list now keeps just that.
 
 WHICH_IS_YOURS = "Which one is yours? Press **Confirm match** under it, or tell me its number ({numbers})."
 
+WHICH_OF_THESE = ("{count} items on the list fit **{what}**: numbers {numbers}. Which one do you mean? Tell me its number, or "
+                  "a detail that sets it apart, such as the year.")
+
 EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
            "AI's estimate. Open **More details** to see an item's catalog details again.)")
 
