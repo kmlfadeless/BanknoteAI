@@ -56,12 +56,16 @@ description in the same way.
 |---|---|
 | Only one of them says something | it is used |
 | Both say the same, one more exactly ("1" / "1 ruble", "the 1960s" / 1961, "Russian" / Soviet Union) | the more exact one |
-| **They contradict each other** on country, face value or year (`evidence.disputes`) | the customer is asked which is right, before any search |
-| The customer is unsure ("maybe Ukrainian") | the photo settles it |
+| **They contradict each other** on country, face value, currency or year (`evidence.disputes`) | the customer is asked which is right, before any search |
+| The customer is unsure ("maybe Ukrainian") | the photo settles it. The amount and the currency are two facts: "maybe 50, but hryvnia for sure" is still asked about when the photo shows dollars |
 | The photo's reading is a guess (`confidence: low`) | the words count, and the reply says that the photo was left out |
 | Two photos of two items, one fits the words | that one; the reply says that the other was left out |
 | The words cannot be used (another language, off topic, not read) | the photos alone, and the reply says so |
 | No photo can be read | the words alone, and the reply says why |
+
+Currencies are compared by our own table (`denomination.currencies_in`: names, spellings and some ISO codes). A name it
+does not know is no contradiction, nor is a currency next to a part of it (ruble and kopeks) when only one side states an
+amount.
 
 It costs one model call more than photos alone.
 
@@ -73,7 +77,7 @@ Until it is answered nothing of the message is applied: the reading and the word
 |---|---|
 | **The photo is right** (button, or typed in short), or "I don't know" | the photo, with the words that do not contradict it. No model call to read it |
 | **My description is right** (the same) | the words. A photo of another country or face value shows another item: nothing of it is used, also not to compare pictures. With another year only, the rest of the photo stays |
-| The details ("it is 20 dollars") | the details, and whatever agrees with them. What they leave open is asked again |
+| The details ("it is 20 dollars") | the details, and whatever agrees with them. What they leave open is asked again, and only that: a field the customer has decided stays decided (`settled` in `photo_conflict`) |
 | Another detail ("it is green"), or a question | kept or answered; the contradiction stays open |
 | Another photo | takes the place of the first |
 

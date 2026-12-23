@@ -228,6 +228,30 @@ def canonical_unit(word: str | None) -> str | None:
     return _CANONICAL.get(fold(word)) if word else None
 
 
+# Common currencies that are not in UNITS, only to see that two texts name different ones (`currencies_in`).
+_OTHER_NAMES = ("zloty zlotys zlotych zlote", "forint forints", "peso pesos", "peseta pesetas", "dinar dinars dinara",
+                "dirham dirhams", "won", "baht", "rand", "tenge", "lari", "dram", "manat", "taka", "dong", "ringgit", "rupiah",
+                "shekel shekels", "naira", "cedi cedis", "birr", "escudo escudos", "guilder guilders gulden", "drachma drachmas",
+                "lev leva", "leu lei")
+_CURRENCIES = {**{name: names.split()[0] for names in _OTHER_NAMES for name in names.split()},
+               **_CANONICAL}
+_CODES = {code.upper(): unit for unit, codes in ISO_CODES.items() for code in codes}
+_PARTS = {"kopek", "shah", "cent", "pfennig", "paisa", "penny", "shilling", "groschen", "centime", "ore", "jiao", "fen"}
+
+
+def currencies_in(text: str | None) -> set[str]:
+    """The currencies a text names, spelled one way: "US Dollar" or "USD" -> {"dollar"}, "50 złotych" -> {"zloty"}. A name we do not
+    know is left out: missing evidence, never a contradiction."""
+    found = (_CURRENCIES.get(fold(word)) or _CODES.get(word) for word in re.findall(r"[^\W\d_]+", text or ""))
+    return {name for name in found if name}
+
+
+def other_currency(a: set[str], b: set[str], units: bool) -> bool:
+    """Do two sets of names (`currencies_in`) mean different money? units: both are the units of a face value (50 kopeks are
+    not 50 rubles). Else one may be the currency and the other a part of it: unknown, no difference."""
+    return bool(a and b and not a & b and (units or not (a | b) & _PARTS))
+
+
 def _close(a: str, b: str) -> bool:
     """Minor spelling or plural variation of an unknown unit ("kapeek" / "kapeyek", "lats" / "lati")."""
     a, b = fold(a).rstrip("s"), fold(b).rstrip("s")

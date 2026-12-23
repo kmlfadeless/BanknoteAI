@@ -21,7 +21,15 @@ from collections.abc import Iterable
 
 from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, Identification, SearchCriteria
-from app.domain.denomination import amount_only, same_unit, stated_value, unit_of
+from app.domain.denomination import (
+    amount_only,
+    currencies_in,
+    other_currency,
+    same_unit,
+    stated_value,
+    unit_of,
+    written_unit,
+)
 from app.domain.years import span
 
 PHOTO_DESCRIPTION, PHOTOS_DESCRIPTION = "Read from the customer's photo.", "Read from the customer's photos."
@@ -151,22 +159,53 @@ def merge(held: list[dict], seen: list[Identification], replace: frozenset[str] 
 
 
 # --- Photos and the customer's words ------------------------------------------------------------------------------
-DISPUTABLE = ("country", "denomination", "period")  # the facts that make it another item, or another issue of it
+DISPUTABLE = ("country", "denomination", "currency", "period")  # what makes it another item, or another issue of it
+OTHER_ITEM = frozenset({"country", "denomination", "currency"})  # "denomination" is the amount here, without its unit
+
+
+def _unsure(said: CriteriaUpdate) -> set[str]:
+    return {*said.uncertain_fields, *said.unknown_fields}
+
+
+def _unit(facts: CriteriaUpdate) -> tuple[str | None, bool]:
+    """(the currency these words are certain of, is it the unit of a certain amount): "20 dollars", or "hryvnia" alone. The
+    amount and its currency are two facts, each may be unsure: "maybe 50, but hryvnia for sure". A unit that is only in an
+    unsure face value ("maybe 50 hryvnia") is as unsure as that."""
+    unsure = _unsure(facts)
+    if "currency" in unsure:
+        return None, False
+    if facts.denomination and "denomination" not in unsure:
+        value = with_currency(facts.denomination, facts.currency)
+        if unit_of(value):
+            return value, True
+    return facts.currency, False
+
+
+def _other_money(said: CriteriaUpdate, seen: CriteriaUpdate) -> bool:
+    (ours, our_unit), (theirs, their_unit) = _unit(said), _unit(seen)
+    if our_unit and their_unit:
+        return other_currency(currencies_in(ours), currencies_in(theirs), units=True)
+    if not ours or not theirs:
+        return False
+    return other_currency(currencies_in(ours) | currencies_in(said.currency),
+                          currencies_in(theirs) | currencies_in(seen.currency), units=False)
 
 
 def disputes(said: CriteriaUpdate, seen: CriteriaUpdate) -> list[str]:
     """Where the customer's words and what a photo shows cannot both be right: the fields, of DISPUTABLE. Never one the
     customer is unsure of (the photo settles it), nor a country and its more exact name (`countries.more_exact`)."""
-    unsure = {*said.uncertain_fields, *said.unknown_fields}
+    unsure = _unsure(said)
     ours, theirs = _places(said.place), _places(seen.place)
     found = []
     if (said.not_place and _places(said.not_place) & theirs) or (
             "country" not in unsure and not compatible(None, said.place, None, seen.place)
             and not countries.more_exact(theirs, ours)):
         found.append("country")
-    if "denomination" not in unsure and not compatible(with_currency(said.denomination, said.currency), None,
-                                                       with_currency(seen.denomination, seen.currency), None):
+    amounts = [stated_value(with_currency(f.denomination, f.currency)) for f in (said, seen)]
+    if "denomination" not in unsure and None not in amounts and amounts[0] != amounts[1]:
         found.append("denomination")
+    if _other_money(said, seen):
+        found.append("currency")
     if "period" not in unsure and _apart(_said_years(said), _said_years(seen)):
         found.append("period")
     return found
@@ -175,6 +214,10 @@ def disputes(said: CriteriaUpdate, seen: CriteriaUpdate) -> list[str]:
 def with_currency(value: str | None, currency: str | None) -> str | None:
     """"50" said with "hryvnia" is 50 hryvnia."""
     return f"{value} {currency}" if value and currency and unit_of(value) is None else value
+
+
+def currency_name(facts: CriteriaUpdate) -> str | None:
+    return facts.currency or (written_unit(facts.denomination) if unit_of(facts.denomination) else None)
 
 
 def _apart(ours: tuple[int, int] | None, theirs: tuple[int, int] | None) -> bool:
@@ -196,25 +239,31 @@ def stands(said: CriteriaUpdate, seen: Identification) -> bool:
 
 def stated(said: CriteriaUpdate) -> set[str]:
     """The disputable fields these words state as certain."""
-    given = {"country": said.place or said.not_place, "denomination": said.denomination or said.currency,
+    given = {"country": said.place or said.not_place, "denomination": said.denomination, "currency": _unit(said)[0],
              "period": said.year_from or said.year_to}
     return {name for name in DISPUTABLE if given[name] and name not in said.uncertain_fields}
 
 
 def without(said: CriteriaUpdate, fields: Iterable[str]) -> CriteriaUpdate:
-    """The words without what they state about these fields."""
-    empty: dict[str, dict] = {"country": {"place": None, "not_place": None},
-                              "denomination": {"denomination": None, "currency": None},
+    """The words without what they state about these fields. Of "50 hryvnia" the amount or the currency can go alone."""
+    empty: dict[str, dict] = {"country": {"place": None, "not_place": None}, "currency": {"currency": None},
+                              "denomination": {"denomination": None},
                               "period": {"year_from": None, "year_to": None, "era": None}}
-    return said.model_copy(update={k: v for name in fields for k, v in empty[name].items()})
+    gone = set(fields)
+    update = {k: v for name in gone for k, v in empty[name].items()}
+    if "currency" in gone and "denomination" not in gone:
+        update["denomination"] = amount_only(said.denomination)
+    if "denomination" in gone and "currency" not in gone and "denomination" not in _unsure(said):
+        update["currency"] = currency_name(said)
+    return said.model_copy(update=update)
 
 
 def later(said: CriteriaUpdate, more: CriteriaUpdate) -> CriteriaUpdate:
-    """The customer's words after another message: its facts replace the earlier ones, its details are added."""
-    replaced = {"country": more.place, "denomination": more.denomination, "period": more.year_from or more.year_to}
+    """The customer's words after another message: its facts replace the earlier ones, its details are added. "It is
+    hryvnia" keeps the number, "it is 20" the currency."""
+    replaced = {"country": more.place, "denomination": more.denomination, "currency": currency_name(more),
+                "period": more.year_from or more.year_to}
     kept = without(said, [name for name, value in replaced.items() if value])
-    if more.currency and not more.denomination:  # "it is hryvnia": the number stays
-        kept = kept.model_copy(update={"denomination": amount_only(said.denomination)})
     if more.not_place and _places(more.not_place) & _places(said.place):
         kept = kept.model_copy(update={"place": None})
     facts: dict = {k: v for k, v in more.model_dump().items() if v not in (None, "", [])}
@@ -225,27 +274,40 @@ def later(said: CriteriaUpdate, more: CriteriaUpdate) -> CriteriaUpdate:
     return kept.model_copy(update=facts)
 
 
+def _money_with_photo(said: CriteriaUpdate, seen: CriteriaUpdate) -> tuple[dict, set[str]]:
+    """The face value and currency of both, and the fields the photo settles (`with_photo`)."""
+    unsure = _unsure(said)
+    facts: dict = {}
+    settled = set()
+    shown = currency_name(seen)
+    if shown and "currency" in unsure:  # the amount, when it is certain, without the unit that is not
+        facts |= {"denomination": amount_only(said.denomination), "currency": shown}
+        settled.add("currency")
+    elif seen.currency and not said.currency:
+        facts["currency"] = seen.currency
+        settled.add("currency")
+    bare = unit_of(said.denomination) is None and not said.currency
+    same = stated_value(said.denomination) is not None and stated_value(said.denomination) == stated_value(seen.denomination)
+    if seen.denomination and (not said.denomination or "denomination" in unsure
+                              or (same and (bare or "currency" in settled & unsure))):
+        facts["denomination"] = seen.denomination
+        settled.add("denomination")
+    return facts, settled
+
+
 def with_photo(said: CriteriaUpdate, seen: CriteriaUpdate) -> CriteriaUpdate:
     """One set of facts from the customer's words and the photos (`disputes` are settled first). The words count where
     both state a fact; the photo adds what they leave out, settles what the customer is unsure of, and may be more
     exact: the unit of a bare number, the year within their period, one of two countries, the former state for today's
     country."""
-    unsure = {*said.uncertain_fields, *said.unknown_fields}
+    unsure = _unsure(said)
     ours, theirs = _places(said.place), _places(seen.place)
-    facts: dict = {"sides": [*said.sides, *seen.sides]}
-    settled = set()
+    money, settled = _money_with_photo(said, seen)
+    facts: dict = {"sides": [*said.sides, *seen.sides], **money}
     if seen.place and (not said.place or "country" in unsure or (
             theirs and (not ours or theirs < ours or (not ours & theirs and countries.more_exact(theirs, ours))))):
         facts["place"] = seen.place
         settled.add("country")
-    bare = stated_value(said.denomination) is not None and unit_of(said.denomination) is None
-    if seen.denomination and (not said.denomination or "denomination" in unsure or (
-            bare and not said.currency and stated_value(said.denomination) == stated_value(seen.denomination))):
-        facts["denomination"] = seen.denomination
-        settled.add("denomination")
-    if seen.currency and (not said.currency or "currency" in unsure):
-        facts["currency"] = seen.currency
-        settled.add("currency")
     years, shown = _said_years(said), _said_years(seen)
     if shown and (not years or "period" in unsure or (years[0] <= shown[0] and shown[1] <= years[1])):
         facts |= {"year_from": seen.year_from, "year_to": seen.year_to, "era": None}

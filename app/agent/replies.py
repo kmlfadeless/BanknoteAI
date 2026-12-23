@@ -33,7 +33,7 @@ TEXT_LEFT_OUT = (
 )
 PHOTO_LEFT_OUT = "I go by your description, not by the photo that looks like **{seen}**."
 PHOTO_YEARS_LEFT_OUT = "The photo looks like {seen}. I go by your years."
-_DISPUTED = {"country": "Country", "denomination": "Face value", "period": "Year"}
+_DISPUTED = {"country": "Country", "denomination": "Face value", "currency": "Currency", "period": "Year"}
 
 
 def photo_conflict(disputed: list[tuple[str, str, str]]) -> str:

@@ -78,7 +78,9 @@ def answer(chat, text, **analysis):
 
 @pytest.mark.parametrize("said, line", [
     (FIFTY_SAID, "**Face value:** 20 dollars in the photo, 50 dollars in your description"),
-    ({"denomination": "20", "currency": "hryvnia"}, "**Face value:** 20 dollars in the photo, 20 hryvnia in your"),
+    ({"denomination": "20", "currency": "hryvnia"}, "**Currency:** Demo Dollar in the photo, hryvnia in your description"),
+    ({"currency": "hryvnia"}, "**Currency:** Demo Dollar in the photo, hryvnia in your description"),
+    ({"denomination": "50", "currency": "hryvnia"}, "**Face value:** 20 dollars in the photo, 50 hryvnia in your description"),
     ({"year_from": 1995, "year_to": 1995}, "**Year:** 2003 in the photo, 1995 in your description"),
     ({"place": "Germany"}, "**Country:** Soviet Union in the photo, Germany in your description"),
     ({"not_place": "Soviet Union"}, "**Country:** Soviet Union in the photo, not Soviet Union in your description")])
@@ -154,6 +156,96 @@ def test_an_answer_to_one_of_two_contradictions_leaves_the_other_open(asked):
     answer(asked, evidence.PHOTO_RIGHT)
     criteria = asked.state()["criteria"]
     assert (criteria["denomination"], criteria["year_from"]) == ("20 dollars", 2003)
+
+
+def money(chat):
+    criteria = chat.state()["criteria"]
+    return criteria["denomination"], criteria["currency"]
+
+
+def test_a_currency_the_photo_does_not_show_can_be_settled_either_way(asked):
+    contradiction(asked, currency="hryvnia")
+    answer(asked, evidence.PHOTO_RIGHT)
+    assert money(asked) == ("20 dollars", "Demo Dollar") and asked.state()["method"] == "photo"
+
+
+def test_the_customers_currency_leaves_the_whole_photo_out(asked):
+    contradiction(asked, currency="hryvnia")
+    reply = answer(asked, evidence.WORDS_RIGHT)
+    assert texts(reply)[0] == replies.PHOTO_LEFT_OUT.format(seen=FRONT.title) and money(asked) == (None, "hryvnia")
+
+
+def test_a_currency_said_before_the_photo_is_compared_and_replaced(asked):
+    asked.say("it is hryvnia from Ukraine", intent="describe", criteria_update={"place": "Ukraine", "currency": "hryvnia"})
+    asked.service.image_analyzer = FakeAnalyzer(red=FRONT.model_copy(update={"currency": None}))
+    asked.service._graph.update_state({"configurable": {"thread_id": asked.id}}, {"phase": "describe"})
+    reply = send(asked, "here it is", intent="describe", criteria_update={"other": ["green"]})
+    assert reply["photo_question"] and "**Currency:** dollars in the photo, hryvnia in your" in texts(reply)[0]
+    answer(asked, evidence.PHOTO_RIGHT)
+    assert money(asked)[0] == "20 dollars" and "hryvnia" not in str(asked.state()["criteria"])
+
+
+@pytest.mark.parametrize("said, question", [
+    ({"denomination": "50", "currency": "hryvnia", "uncertain_fields": ["denomination"]}, "Currency"),
+    ({"denomination": "50 hryvnia", "uncertain_fields": ["currency"]}, "Face value"),
+    ({"denomination": "20 hryvnia", "uncertain_fields": ["currency"]}, None),
+    ({"denomination": "50", "currency": "dollars", "uncertain_fields": ["denomination"]}, None)])
+def test_an_unsure_amount_or_currency_does_not_make_the_other_unsure(asked, said, question):
+    reply = contradiction(asked, **said)
+    assert reply["photo_question"] is bool(question)
+    if question:
+        assert question in texts(reply)[0] and texts(reply)[0].count(" in the photo") == 1
+        answer(asked, evidence.PHOTO_RIGHT)
+    amount, currency = money(asked)
+    assert amount == "20 dollars" and "hryvnia" not in currency
+
+
+def test_an_unsure_currency_from_an_earlier_message_gives_way_to_the_photo(asked):
+    asked.say("maybe hryvnia", intent="describe", criteria_update={"currency": "hryvnia", "uncertain_fields": ["currency"]})
+    asked.service._graph.update_state({"configurable": {"thread_id": asked.id}}, {"phase": "describe"})
+    reply = send(asked, "it is green", intent="describe", criteria_update={"other": ["green"]})
+    assert not reply["photo_question"] and money(asked) == ("20 dollars", "Demo Dollar")
+
+
+# --- Several contradictions, settled one after another ----------------------------------------------------------------
+BOTH = {"denomination": "50 dollars", "year_from": 1995, "year_to": 1995}
+
+
+def test_a_year_the_customer_confirmed_is_not_asked_about_again(asked):
+    contradiction(asked, **BOTH)
+    reply = answer(asked, "1995 is right", intent="correct", criteria_update={"year_from": 1995, "year_to": 1995})
+    assert reply["photo_question"] and "Face value" in texts(reply)[0] and "Year" not in texts(reply)[0]
+    reply = answer(asked, evidence.PHOTO_RIGHT)
+    criteria = asked.state()["criteria"]
+    assert not reply["photo_question"] and texts(reply)[0] == replies.PHOTO_YEARS_LEFT_OUT.format(seen="2003")
+    assert (criteria["denomination"], criteria["year_from"], criteria["year_to"]) == ("20 dollars", 1995, 1995)
+
+
+def test_what_is_settled_stays_settled_over_more_messages_and_a_new_photo(asked):
+    contradiction(asked, **BOTH)
+    answer(asked, "1995 is right", intent="correct", criteria_update={"year_from": 1995, "year_to": 1995})
+    reply = answer(asked, "it is green", intent="refine", criteria_update={"other": ["green"]})
+    assert "Face value" in texts(reply)[0] and "Year" not in texts(reply)[0]
+    reply = send(asked, "", ("red",))  # the photo once more: still only the open question
+    assert reply["photo_question"] and "Year" not in texts(reply)[0]
+    reply = answer(asked, "20 dollars", intent="correct", criteria_update={"denomination": "20 dollars"})
+    assert not reply["photo_question"] and asked.state()["criteria"]["year_from"] == 1995
+
+
+def test_the_customer_may_still_change_what_they_settled(asked):
+    contradiction(asked, **BOTH)
+    answer(asked, "1995 is right", intent="correct", criteria_update={"year_from": 1995, "year_to": 1995})
+    answer(asked, "no, 1996", intent="correct", criteria_update={"year_from": 1996, "year_to": 1996})
+    answer(asked, evidence.PHOTO_RIGHT)
+    assert asked.state()["criteria"]["year_from"] == 1996
+
+
+def test_the_amount_settled_first_leaves_the_currency_open(asked):
+    contradiction(asked, denomination="50 hryvnia")
+    reply = answer(asked, "20 is right", intent="correct", criteria_update={"denomination": "20"})
+    assert reply["photo_question"] and "**Currency:** Demo Dollar in the photo, hryvnia" in texts(reply)[0]
+    answer(asked, evidence.PHOTO_RIGHT)
+    assert money(asked) == ("20 dollars", "Demo Dollar")
 
 
 def test_a_detail_that_answers_nothing_is_kept_and_the_question_stays(asked):
@@ -290,7 +382,18 @@ def shown(place="Russia", denomination="1 ruble", year_from=1961):
     ({"place": "Ukraine", "uncertain_fields": ["country"]}, "Russia", []),
     ({"not_place": "Russia"}, "Russia", ["country"]),
     ({"denomination": "5 rubles"}, "Russia", ["denomination"]),
-    ({"denomination": "1", "currency": "hryvnia"}, "Russia", ["denomination"]),
+    ({"denomination": "1", "currency": "hryvnia"}, "Russia", ["currency"]), ({"currency": "hryvnia"}, "Russia", ["currency"]),
+    ({"denomination": "5 hryvnia"}, "Russia", ["denomination", "currency"]), ({"currency": "złotych"}, "Russia", ["currency"]),
+    # Amount and currency are two facts: each may be unsure without the other.
+    ({"denomination": "5", "currency": "hryvnia", "uncertain_fields": ["denomination"]}, "Russia", ["currency"]),
+    ({"denomination": "5 hryvnia", "uncertain_fields": ["currency"]}, "Russia", ["denomination"]),
+    ({"denomination": "1 hryvnia", "uncertain_fields": ["currency"]}, "Russia", []),
+    ({"denomination": "5 hryvnia", "uncertain_fields": ["denomination"]}, "Russia", []),  # nothing says the unit is sure
+    ({"currency": "hryvnia", "uncertain_fields": ["currency"]}, "Russia", []),
+    ({"currency": "hryvnia", "unknown_fields": ["currency"]}, "Russia", []),
+    # The same money, a part of it, or a name we do not know: no contradiction.
+    ({"currency": "RUB"}, "Russia", []), ({"currency": "Soviet roubles"}, "Russia", []), ({"currency": "kopeks"}, "Russia", []),
+    ({"currency": "old money"}, "Russia", []),
     ({"denomination": "5 rubles", "uncertain_fields": ["denomination"]}, "Russia", []),
     ({"denomination": "1"}, "Russia", []), ({"place": "Europe"}, "Russia", []), ({}, "Russia", []),
     ({"year_from": 1950, "year_to": 1959}, "Russia", ["period"]), ({"year_from": 1960, "year_to": 1969}, "Russia", []),
@@ -303,6 +406,11 @@ def test_what_words_and_photo_dispute(said, country, fields):
 @pytest.mark.parametrize("said, more, expected", [
     ({"denomination": "50 rubles", "place": "Russia"}, {"denomination": "20"}, {"denomination": "20", "place": "Russia"}),
     ({"denomination": "50 rubles"}, {"currency": "hryvnia"}, {"denomination": "50", "currency": "hryvnia"}),
+    ({"denomination": "50 rubles"}, {"denomination": "20"}, {"denomination": "20", "currency": "rubles"}),
+    ({"denomination": "50", "currency": "rubles"}, {"denomination": "20 hryvnia"}, {"denomination": "20 hryvnia",
+                                                                                    "currency": None}),
+    ({"denomination": "50", "currency": "rubles", "uncertain_fields": ["denomination", "currency"]}, {"currency": "hryvnia"},
+     {"denomination": "50", "currency": "hryvnia", "uncertain_fields": ["denomination"]}),
     ({"place": "Russia"}, {"not_place": "Russia"}, {"place": None, "not_place": "Russia"}),
     ({"other": ["old"]}, {"other": ["green"]}, {"other": ["old", "green"]}),
     ({"year_from": 1950, "uncertain_fields": ["period"]}, {"year_from": 1961}, {"year_from": 1961,
@@ -326,6 +434,14 @@ def test_short_answers_are_understood_without_a_model(text, source):
     ({"place": "Ukraine or Russia"}, {"place": "Russia"}, {"place": "Russia"}),
     ({"place": "Europe"}, {"place": "Russia"}, {"place": "Russia"}),
     ({"denomination": "1"}, {"denomination": "1 ruble"}, {"denomination": "1 ruble"}),
+    ({"denomination": "1 hryvnia", "uncertain_fields": ["currency"]}, {"denomination": "1 ruble"},
+     {"denomination": "1 ruble", "currency": "ruble", "uncertain_fields": []}),
+    ({"denomination": "1", "currency": "hryvnia", "uncertain_fields": ["currency"]}, {"currency": "ruble"},
+     {"denomination": "1", "currency": "ruble", "uncertain_fields": []}),
+    ({"denomination": "5", "currency": "ruble", "uncertain_fields": ["denomination"]}, {"denomination": "1 ruble"},
+     {"denomination": "1 ruble", "currency": "ruble", "uncertain_fields": []}),
+    ({"currency": "hryvnia", "uncertain_fields": ["currency"]}, {"denomination": "1"},
+     {"denomination": "1", "currency": "hryvnia", "uncertain_fields": ["currency"]}),
     ({"year_from": 1960, "year_to": 1969}, {"year_from": 1961}, {"year_from": 1961}),
     ({"year_from": 1950, "year_to": 1950}, {"year_from": 1961}, {"year_from": 1950, "year_to": 1950}),
     ({"era": "old"}, {"year_from": 1961}, {"year_from": 1961, "era": None}),

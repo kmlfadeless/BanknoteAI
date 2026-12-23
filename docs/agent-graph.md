@@ -769,7 +769,7 @@ Saved after every step (PostgreSQL), so it holds no Numista data. The main field
 | `criteria` | `SearchCriteria`: everything the customer described, over all messages (countries / related / regions / place text, face value, currency, years or era, approximate?, material, each side separately, other details) |
 | `objective`, `dialogue` | the search mode and each field's status, the questions asked; this turn's changes and decision |
 | `clarification_rounds`, `period_asked` | clarifying questions asked so far; the period question was asked |
-| `photo_conflict`, `photo_left_out` | the photo's reading and the customer's words while it is open which is right; whether the last photos show another item than described (then they are not compared with pictures) |
+| `photo_conflict`, `photo_left_out` | the photo's reading and the customer's words while it is open which is right, with the fields already decided; whether the last photos show another item than described (then they are not compared with pictures) |
 | `identifications`, `photo_hypotheses` | our model's hypotheses; those read from the photos (used once by `identify_item`) |
 | `search_plans`, `plans_done`, `searched_keys`, `searched_pages` | the planned single-request lookups, which ran, every request made in the chat and the ids each page returned |
 | `catalog_hits`, `considered` | the last lookup's records and those ranked but not shown (ids only; data: short-term memory) |

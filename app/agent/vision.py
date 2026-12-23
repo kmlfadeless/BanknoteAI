@@ -32,6 +32,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
+from app.domain.denomination import unit_of
 from app.domain.images import MAX_BYTES, MAX_HEAVY_PIXELS, MAX_IMAGES, MAX_PIXELS, decode, reduced_jpeg, shrink
 from app.services.redaction import metadata_run
 
@@ -306,8 +307,10 @@ def _first(group: list[PhotoReading], name: str):
 
 def sure(group: list[PhotoReading], field: str) -> bool:
     """Is the reading of this fact (evidence.DISPUTABLE) more than a guess? The most confident photo that has it says."""
-    name = {"country": "country", "denomination": "denomination", "period": "year_from"}[field]
-    return any(getattr(r, name) and r.confidence != "low" for r in group)
+    def shows(r: PhotoReading) -> object:
+        return {"country": r.country, "denomination": r.denomination, "currency": r.currency or unit_of(r.denomination),
+                "period": r.year_from}[field]
+    return any(shows(r) and r.confidence != "low" for r in group)
 
 
 def issuer(group: list[PhotoReading]) -> str | None:
