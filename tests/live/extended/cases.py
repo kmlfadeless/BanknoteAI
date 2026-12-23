@@ -24,6 +24,7 @@ from app.tools import build_registry
 from tests.conftest import FakePictures, LIVE_LLM
 from tests.live import budget
 from tests.live.test_live_llm import MODEL
+from tests.live.turns import open_chat
 
 from .catalog import catalog
 from .checks import assess, geographic_question, observe, verdict, warnings
@@ -77,8 +78,7 @@ def run(case, model, fixture, turns, log, progress):
     progress["stage"] = "setup"
     if case["level"] == "workflow":
         service = workflow(model, fixture)
-        chat_id = service.new_chat("extended")
-        service.choose_kind("extended", chat_id, case["kind"])
+        chat_id = open_chat(service, "extended", case["kind"])
     messages = list(case["messages"])
     for index, message in enumerate(messages):
         log.turn, log.step = index + 1, case["level"]

@@ -18,9 +18,10 @@ import re
 
 from app.agent.countries import find_places, name_of
 from app.domain.denomination import face_value
+from tests.live.turns import LOOKUPS, lookups_allowed, review_searched_again
 from .catalog import CURRENCY, DESIGN, ISSUER, RECORD, TAGS
 
-RUBRIC = 5
+RUBRIC = 6
 SOFT = ("fixture", "review", "replay", "incomplete")
 HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
 FOLLOW_UP = {"F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10"}
@@ -167,7 +168,7 @@ def observe(state, reply, calls):
             "confidence": [r.get("confidence") for r in shown], "rejected": state.get("rejected_item_ids", []),
             "pages": [], "cached": [r["id"] for r in state.get("catalog_hits", []) if "id" in r]
             if (state.get("search_decision") or {}).get("code") == "reused_equivalent_search" else [],
-            "signals": signals, "catalog": calls}
+            "review_searched_again": review_searched_again(state), "signals": signals, "catalog": calls}
 
 
 def geographic_question(sid, turn):
@@ -285,7 +286,8 @@ def assess(case, turns):
             UNRECORDED.clear()
 
         calls = t["catalog"]
-        check(sum(calls.get(k, 0) for k in ("search", "browse", "number")) <= 1 and calls.get("details", 0) <= 1
+        lookups = sum(calls.get(k, 0) for k in LOOKUPS)
+        check(lookups_allowed(lookups, lookups == 2 and t["review_searched_again"]) and calls.get("details", 0) <= 1
               and not calls.get("figures"), "unnecessary catalog calls", "retrieval")
         check(len(set(t["shown"])) == len(t["shown"]), "duplicate results")
         check(not t.get("fabricated", []),
@@ -416,7 +418,9 @@ def single(case, t, check, warn):  # noqa: C901
         check(has("turk|türk", f.get("bought_in")), "purchase place lost", "state")
         check(t["statuses"].get("country") != "required", "tentative region treated as mandatory", "state")
     if sid == "D08":
-        check(asked and not hs and not shown and not t["catalog"], "blue alone requires clarification")
+        # A question, or the documented reply that a colour alone is not enough to search (it names what would help).
+        check((asked or t["decision"] == "insufficient") and not hs and not shown and not t["catalog"],
+              "blue alone requires clarification")
 
     suggestions(case, t, check)
     if e.get("relevant"):

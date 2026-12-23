@@ -19,14 +19,15 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.agent.chat_store import InMemoryChatStore
 from app.agent.compare import LocalComparator
 from app.agent.graph import Dependencies, build_graph
-from app.agent.llm import LlmBrain, create_chat_model
+from app.agent.llm import LlmBrain
 from app.agent.memory import ShortTermMemory
 from app.agent.results import InMemoryResultsStore
 from app.agent.service import ChatService
 from app.tools.graph import make_graph_tools
 from tests import manual_cases as m
 from tests.conftest import FakePictures, FakeQAAgent
-from tests.live.test_live_llm import BUDGET, MODEL
+from tests.live.test_live_llm import live_model
+from tests.live.turns import open_chat
 
 pytestmark = pytest.mark.llm
 
@@ -36,17 +37,17 @@ def manual():
     key = os.environ.get("OPENROUTER_API_KEY", "")
     if not key:
         pytest.skip("no OpenRouter key")
-    model = create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
-                              max_retries=0, callbacks=[BUDGET])
+    return manual_chats(live_model(key))
 
+
+def manual_chats(model):
     def chat(catalog, kind):
         store, memory = InMemoryResultsStore(), ShortTermMemory(ttl_seconds=3600)
         deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store,
                             qa_agent=FakeQAAgent(), catalog=catalog, memory=memory, comparator=LocalComparator())
         service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
                               catalog)
-        chat_id = service.new_chat("user-1")
-        service.choose_kind("user-1", chat_id, kind)  # a button: no model call
+        chat_id = open_chat(service, "user-1", kind)
 
         class Manual:
             def say(self, text):
@@ -73,7 +74,7 @@ def test_live_zero_euro_note_with_the_gate(manual):
     chat = manual(catalog, "banknote")
     chat.say(m.ZERO_EURO_GATE)
     assert countries(chat)[:1] == ["zero_euro"] and "eu" not in countries(chat)
-    assert all("issuer" not in q for q in session.types_queries())  # the souvenir notes, by their face value
+    assert session.types_queries() and all(q.get("object_type") == m.ZERO_EUROS for q in session.types_queries())
     assert chat.shown(), "never an empty answer"
 
 
@@ -82,7 +83,7 @@ def test_live_zero_euro_notes_about_ukraine(manual):
     chat = manual(catalog, "banknote")
     chat.say(m.ZERO_EURO_UKRAINE)
     assert countries(chat)[:1] == ["zero_euro"] and "ua" in countries(chat) and "eu" not in countries(chat)
-    assert all("issuer" not in q for q in session.types_queries())  # never Ukraine's own page
+    assert session.types_queries() and all(q.get("object_type") == m.ZERO_EUROS for q in session.types_queries())
     assert chat.shown() and "numista-4001" not in chat.shown()  # no hryvnia note
 
 

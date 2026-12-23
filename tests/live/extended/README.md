@@ -107,6 +107,9 @@ rubrics are not comparable.
 - "Displayed" means the items of this turn's picker. A displayed card that contradicts the request fails, unless the
   application itself labelled it "contradicted": then it is a ranking failure if a relevant record was available, and a
   fixture gap otherwise.
+- At most one catalog request per message. A second one passes only when the review step decided on it in this turn
+  (`review_searched_again`, `tests/live/turns.py`); a third never does. Reports before rubric 6 did not record that
+  decision: replaying a turn with two requests is `replay`.
 - Nothing useful displayed is a fixture gap when the fetched pages had too little, otherwise a retrieval failure.
 
 **AI suggestions** (our model's unverified hypotheses, shown as cards beside catalog records)
@@ -127,6 +130,8 @@ rubrics are not comparable.
 - A genuine scope question is an intermediate turn; retrieval and diversity are scored after its answer.
 - At most five examples, without a claim of completeness or popularity. Diversity is judged against the available
   evidence, so a page with one category is a fixture gap.
+- D08 ("blue" alone): a question, or the documented reply that this is not enough to search (decision `insufficient`);
+  either way without a hypothesis, a card or a catalog request.
 - F03: a card that shows a bird does not fit the request. F08 needs cards of both karbovanets and hryvnia.
 
 **Dialogues (G)**

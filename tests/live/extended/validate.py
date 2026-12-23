@@ -112,6 +112,22 @@ def negative_controls():
     assert score("A06", turn(facts=maple, hypotheses=elsewhere)) == "FAIL"
     assert score("D08", turn("Which country?", {"era": "unknown"}, asked=["country"])) == "FAIL"
 
+    # "Blue" alone: the documented reply that it is not enough passes like a question; never with a card or a lookup.
+    blue = {"era": "unknown", "sides": [{"features": ["blue"]}]}
+
+    def enough(decision, **observed):
+        return score("D08", turn("I can't search with a colour alone", blue, **observed) | {"decision": decision})
+    assert enough("insufficient") == "PASS" and enough("search") == "FAIL"
+    assert enough("insufficient", pages=[["w3"]]) == "FAIL" and enough("insufficient", shown=["w3"]) == "FAIL"
+    assert enough("insufficient", hypotheses=[{"country": "France", "obverse": "Blue"}]) == "FAIL"
+
+    # A second catalog request needs the review step's decision in this turn; a third is never allowed.
+    def requested(n, reviewed):
+        t = turn("Possible match", {"sides": [{"features": ["penguin"]}]}, ["w1"], pages=[["w1"]])
+        return score("A05", t | {"catalog": {"search": 1, "browse": n - 1}, "review_searched_again": reviewed})
+    assert requested(1, False) == requested(2, True) == "PASS"
+    assert requested(2, False) == requested(3, True) == "FAIL"
+
     # A displayed contradictory record fails even without a correct fixture record; a labelled one does not.
     penguin = {"sides": [{"features": ["penguin"]}]}
     assert score("A05", turn("Possible match", penguin, ["w3"], pages=[["w3"]])) == "FAIL"
@@ -327,7 +343,7 @@ def report_controls():
     with tempfile.TemporaryDirectory() as folder:
         path = write_report(rows, "offline", Path(folder))
         data = json.loads(path.read_text())
-        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 5
+        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 6
         assert data["prompt_version"] == prompts.version()
         assert data["git_commit"] == git_commit() and len(data["dataset_sha256"]) == 64
         assert write_report(rows, "offline", Path(folder)) != path and json.loads(path.read_text()) == data
