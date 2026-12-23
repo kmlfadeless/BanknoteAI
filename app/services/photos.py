@@ -13,7 +13,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from app.domain.images import reduced_jpeg
+from app.domain.images import decode, reduced_jpeg
 
 PREFERENCE = "store_photos"  # models.Preferences key: "1" saves, anything else does not
 THUMB_SIDE = 320  # the "My photos" grid shows this small version, made from the saved photo when asked
@@ -34,8 +34,7 @@ def thumbnail(jpeg: bytes, side: int = THUMB_SIDE) -> bytes:
 
     from PIL import Image
 
-    with Image.open(io.BytesIO(jpeg)) as image:
-        return reduced_jpeg(image, side, quality=80)
+    return decode(lambda: reduced_jpeg(Image.open(io.BytesIO(jpeg)), side, quality=80))
 
 
 def new_id() -> str:

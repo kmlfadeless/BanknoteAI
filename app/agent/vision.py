@@ -32,7 +32,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
-from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS, reduced_jpeg
+from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS, MAX_HEAVY_PIXELS, decode, reduced_jpeg, shrink
 
 log = logging.getLogger(__name__)
 
@@ -46,27 +46,37 @@ class PhotoRejected(ValueError):
 
 def prepare(data: bytes) -> str:
     """The photo as a base64 JPEG for the vision call: checked (JPEG, PNG or WebP by content, at most 8 MB and 24
-    megapixels), turned upright, shrunk and re-encoded, which drops EXIF, comments and any other metadata."""
-    from PIL import Image, ImageOps, UnidentifiedImageError
+    megapixels, WebP and CMYK 12), turned upright, shrunk and re-encoded, which drops EXIF, comments and any other metadata."""
+    from PIL import UnidentifiedImageError
 
     if not data:
         raise PhotoRejected("An empty file was sent.")
     if len(data) > MAX_BYTES:
         raise PhotoRejected("Each photo may be at most 8 MB.")
     try:
-        with Image.open(io.BytesIO(data), formats=FORMATS) as image:
-            if image.format not in FORMATS:  # MPO: a JPEG with several frames, opened by the JPEG decoder
-                raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
-            if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
-                raise PhotoRejected("A photo may have at most 24 megapixels.")
-            jpeg = reduced_jpeg(ImageOps.exif_transpose(image), MAX_SIDE, quality=85)
+        jpeg = decode(lambda: _upright(data))
     except PhotoRejected:
         raise
     except UnidentifiedImageError:  # not a picture, or a format we do not take
         raise PhotoRejected("This file could not be read as a photo. Please send JPEG, PNG or WebP photos.") from None
-    except (OSError, ValueError, Image.DecompressionBombError):
+    except Exception as error:  # damaged pixels or metadata: the decoders raise many kinds of errors
+        log.info("photo not readable: %s", type(error).__name__)
         raise PhotoRejected("This file could not be read as a photo.") from None
     return base64.b64encode(jpeg).decode("ascii")
+
+
+def _upright(data: bytes) -> bytes:
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(data), formats=FORMATS) as image:
+        if image.format not in FORMATS:  # MPO: a JPEG with several frames, opened by the JPEG decoder
+            raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
+        if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
+            raise PhotoRejected("A photo may have at most 24 megapixels.")
+        if (image.format == "WEBP" or image.mode == "CMYK") and image.width * image.height > MAX_HEAVY_PIXELS:
+            raise PhotoRejected("A WebP or CMYK photo may have at most 12 megapixels. Please send an ordinary JPEG.")
+        shrink(image, MAX_SIDE)  # before it is turned: turning copies every pixel
+        return reduced_jpeg(ImageOps.exif_transpose(image), MAX_SIDE, quality=85)
 
 
 def _cut(limit: int, length: int = 120):

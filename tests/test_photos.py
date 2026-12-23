@@ -4,6 +4,8 @@ image bytes made here, a fake vision analyzer and a fake vision model. No networ
 import base64
 import io
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +16,7 @@ from app.agent.service import ChatStateError
 from app.agent.vision import PhotoReading
 from app.domain.images import MAX_BYTES
 from app.services.photos import thumbnail
+from tests.conftest import Download
 from tests.test_chats import client  # noqa: F401 (a fixture)
 
 
@@ -86,8 +89,7 @@ def segments(jpeg: bytes) -> set[int]:
 @pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
 def test_no_metadata_of_any_kind_is_left_in_a_re_encoded_picture(fmt):
     data = with_metadata(fmt)
-    session = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(
-        content=data, headers={"Content-Type": "image/x"}, raise_for_status=lambda: None))
+    session = SimpleNamespace(get=lambda url, timeout, stream: Download(data))
     check = picture_check.PhotoCheck.__new__(picture_check.PhotoCheck)
     check._session, check._timeout = session, 1
     for jpeg in (base64.b64decode(vision.prepare(data)), thumbnail(data),  # also of a photo saved before the fix
@@ -110,6 +112,30 @@ def test_a_huge_picture_is_refused_before_its_pixels_are_decoded():
         vision.prepare(out.getvalue())
 
 
+@pytest.mark.parametrize("fmt, mode, message", [
+    ("WEBP", "RGB", "WebP or CMYK"), ("JPEG", "CMYK", "WebP or CMYK"), ("JPEG", "RGB", None), ("PNG", "L", None)])
+def test_the_kinds_that_take_the_most_memory_have_a_lower_limit(fmt, mode, message):
+    out = io.BytesIO()
+    Image.new(mode, (4001, 3000)).save(out, fmt)
+    if message is None:
+        assert decoded(vision.prepare(out.getvalue())).size == (1280, 960)
+        return
+    with pytest.raises(vision.PhotoRejected, match=message):
+        vision.prepare(out.getvalue())
+
+
+@pytest.mark.parametrize("size", [(5900, 4060), (4060, 5900), (4000, 1800), (1290, 400), (600, 400)])
+def test_a_jpeg_is_never_decoded_at_its_full_size_when_a_smaller_scale_will_do(size):
+    from app.domain.images import shrink
+
+    with Image.open(io.BytesIO(photo(size=size))) as image:
+        asked, load = [], image.load
+        image.load = lambda: asked.append(image.size) or load()
+        shrink(image, 1280)
+        assert max(image.size) == min(1280, max(size))
+    assert not asked or max(asked[0]) < 4 * 1280
+
+
 def test_an_upload_reaches_only_the_accepted_decoders(monkeypatch):
     asked = []
     real = Image.open
@@ -118,6 +144,45 @@ def test_an_upload_reaches_only_the_accepted_decoders(monkeypatch):
         with pytest.raises(vision.PhotoRejected, match="JPEG, PNG or WebP"):
             vision.prepare(photo(fmt=fmt))
     assert asked == [("JPEG", "PNG", "WEBP")] * 4  # Pillow never tries its other parsers on a customer's file
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_a_photo_taken_sideways_is_turned_upright_after_it_was_shrunk(fmt):
+    image = Image.new("RGB", (3000, 2000), "red")
+    image.paste("blue", (0, 0, 3000, 1000))  # the camera's top half
+    info, out = Image.Exif(), io.BytesIO()
+    info[0x112] = 6  # turn a quarter to the right to see it upright
+    image.save(out, fmt, exif=info)
+    upright = decoded(vision.prepare(out.getvalue())).convert("RGB")
+    assert upright.size == (853, 1280)
+    left, right = upright.getpixel((100, 640)), upright.getpixel((750, 640))
+    assert left[0] > 200 > left[2] and right[2] > 200 > right[0]
+
+
+@pytest.mark.parametrize("error", [TypeError, SyntaxError, KeyError, ZeroDivisionError, OSError])
+def test_a_photo_with_damaged_metadata_is_refused_and_never_an_error(monkeypatch, error):
+    from PIL import ImageOps
+
+    def broken(image):
+        raise error("odd tag")
+    monkeypatch.setattr(ImageOps, "exif_transpose", broken)
+    with pytest.raises(vision.PhotoRejected, match="could not be read"):
+        vision.prepare(photo())
+
+
+def test_photos_are_decoded_one_at_a_time_across_customers(monkeypatch):
+    now, most, real = [0], [0], vision.reduced_jpeg
+
+    def slow(*args, **kwargs):
+        now[0] += 1
+        most[0] = max(most[0], now[0])
+        time.sleep(0.02)
+        now[0] -= 1
+        return real(*args, **kwargs)
+    monkeypatch.setattr(vision, "reduced_jpeg", slow)
+    with ThreadPoolExecutor(6) as pool:
+        assert len(list(pool.map(vision.prepare, [photo(size=(200, 100))] * 12))) == 12
+    assert most == [1]
 
 
 # --- The vision call ------------------------------------------------------------------------------------------------
@@ -254,6 +319,31 @@ def test_the_upload_step_refuses_what_it_cannot_take(chat):
     for photos, message in (([], "one or two"), ([photo()] * 3, "one or two"), ([b"<html>"], "could not be read")):
         with pytest.raises(ChatStateError, match=message):
             chat.service.submit_photos("user-1", chat.id, photos)
+
+
+def test_a_photo_is_decoded_only_for_an_action_that_may_run(chat, monkeypatch):
+    decoded_photos, prepare = [], vision.prepare
+    monkeypatch.setattr(vision, "prepare", lambda data: decoded_photos.append(1) or prepare(data))
+    chat.start(era="unknown")
+    chat.service.image_analyzer = FakeAnalyzer(red=FRONT)
+    with pytest.raises(ChatStateError, match="By photo"):  # not the upload step
+        chat.service.submit_photos("user-1", chat.id, [photo()])
+    with pytest.raises(ChatStateError, match="does not exist"):  # another customer's chat
+        chat.service.submit_photos("user-2", chat.id, [photo()])
+    chat.service._running["user-1"] = 99  # too many actions at once
+    with pytest.raises(ChatStateError):
+        chat.service.submit_photos("user-1", chat.id, [photo()])
+    chat.service._running.clear()
+    assert not decoded_photos
+
+
+def test_a_refused_photo_costs_nothing_and_the_step_goes_on(chat):
+    upload_step(chat, red=FRONT)
+    before = chat.service.usage_of(chat.id)
+    with pytest.raises(ChatStateError, match="could not be read"):
+        chat.service.submit_photos("user-1", chat.id, [photo("red"), b"<html>"])
+    assert chat.service.usage_of(chat.id) == before and chat.state()["phase"] == "await_photos"
+    assert chat.service.submit_photos("user-1", chat.id, [photo("red")])["phase"] == "results"
 
 
 def test_photos_are_refused_out_of_turn_and_when_switched_off(chat):

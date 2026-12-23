@@ -25,11 +25,14 @@ import requests
 from PIL import Image, ImageChops, ImageOps
 
 from app.agent.schemas import Picture
-from app.domain.images import reduced_jpeg
+from app.domain.images import decode, reduced_jpeg
 
 log = logging.getLogger(__name__)
 
 MAX_BYTES = 4_000_000
+MAX_PIXELS = 12_000_000  # a small file can hold a huge picture
+CHUNK = 64 * 1024
+FORMATS = ("JPEG", "PNG", "WEBP", "GIF")
 REFUSED_PAUSE = 600  # seconds without picture checks after the picture host refused us
 # Alike: (shape bits <= 11 and colour <= 0.09) or (shape bits <= 20 and colour <= 0.05). Calibrated on real pictures
 # (karbovanets 1991-1996): 34 Commons pictures vs Numista's of the same item and 68 vs another value of
@@ -42,6 +45,30 @@ TIERS = ((11, 0.09), (20, 0.05))
 USER_AGENT = "Mozilla/5.0"
 
 
+def _opened(data: bytes) -> Image.Image:
+    """A downloaded picture, its size checked before the pixels are decoded."""
+    image = Image.open(io.BytesIO(data), formats=FORMATS)
+    if image.width * image.height > MAX_PIXELS:
+        raise ValueError("too many pixels")
+    return image
+
+
+def _picture_body(response: requests.Response, deadline: float) -> bytes | None:
+    """The body of a streamed answer, read only while it is a picture of at most MAX_BYTES that arrives in time
+    (deadline: time.monotonic(); the request's own timeout is per read, not for the whole picture)."""
+    if not response.headers.get("Content-Type", "").startswith("image/"):
+        return None
+    declared = response.headers.get("Content-Length", "")
+    if declared.isdecimal() and int(declared) > MAX_BYTES:
+        return None
+    body = bytearray()
+    for chunk in response.iter_content(CHUNK):
+        body += chunk
+        if len(body) > MAX_BYTES or time.monotonic() > deadline:
+            return None
+    return bytes(body)
+
+
 @dataclass(frozen=True)
 class Signature:
     bits: int
@@ -50,11 +77,11 @@ class Signature:
 
 def signature(data: bytes) -> list[Signature]:
     """The picture's signature, and those of the picture turned a quarter both ways if it is upright."""
-    image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
-    image = _trim(image)
-    turns = [image] + ([image.rotate(90, expand=True), image.rotate(-90, expand=True)]
-                       if image.height > image.width else [])
-    return [_sign(i) for i in turns]
+    def sign() -> list[Signature]:
+        image = _trim(ImageOps.exif_transpose(_opened(data)).convert("RGB"))
+        turns = (0, 90, -90) if image.height > image.width else (0,)
+        return [_sign(image.rotate(turn, expand=True) if turn else image) for turn in turns]
+    return decode(sign)
 
 
 def _trim(image: Image.Image) -> Image.Image:
@@ -149,7 +176,7 @@ def design(data: bytes, reference: bool = False) -> Design | None:
     except ImportError:
         return None
     try:
-        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L")
+        image = decode(lambda: ImageOps.exif_transpose(_opened(data)).convert("L"))
         size = image.size
         if reference:
             scale = MATCH_SIDE / max(size)
@@ -254,12 +281,12 @@ class PhotoCheck:
         import base64
 
         try:
-            response = self._session.get(url, timeout=self._timeout)
-            response.raise_for_status()
-            if len(response.content) > MAX_BYTES or not response.headers.get("Content-Type", "").startswith("image/"):
+            with self._session.get(url, timeout=self._timeout, stream=True) as response:
+                response.raise_for_status()
+                data = _picture_body(response, time.monotonic() + self._timeout)
+            if data is None:
                 return None
-            with Image.open(io.BytesIO(response.content)) as image:
-                jpeg = reduced_jpeg(image, REFERENCE_SIDE, quality=80)
+            jpeg = decode(lambda: reduced_jpeg(_opened(data), REFERENCE_SIDE, quality=80))
             return base64.b64encode(jpeg).decode("ascii")
         except Exception as error:
             log.info("photo check download: %s", type(error).__name__)
@@ -335,18 +362,15 @@ class PictureCheck:
 
     def _download(self, url: str) -> bytes | None:
         try:
-            response = self._session.get(url, timeout=self._timeout)
-            refused = response.status_code in (403, 429) or response.headers.get("cf-mitigated")
-            if refused and "numista" in url:
-                # A challenge or a limit: respected, never worked around. Checks pause for a while.
-                self._refused_until = self._clock() + REFUSED_PAUSE
-                return None
-            if refused:
-                return None
-            response.raise_for_status()
-            if len(response.content) > MAX_BYTES or not response.headers.get("Content-Type", "").startswith("image/"):
-                return None
-            return response.content
+            with self._session.get(url, timeout=self._timeout, stream=True) as response:
+                refused = response.status_code in (403, 429) or response.headers.get("cf-mitigated")
+                if refused and "numista" in url:
+                    # A challenge or a limit: respected, never worked around. Checks pause for a while.
+                    self._refused_until = self._clock() + REFUSED_PAUSE
+                if refused:
+                    return None
+                response.raise_for_status()
+                return _picture_body(response, time.monotonic() + self._timeout)
         except Exception as error:  # not downloadable: not compared
             log.info("picture download: %s", type(error).__name__)
             return None

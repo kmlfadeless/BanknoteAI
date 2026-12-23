@@ -18,6 +18,7 @@ from app.agent.schemas import CatalogIds, Identification, ItemDetails, ResultRef
 from app.agent.search_agent import SearchJob, _brief
 from app.services.evaluation import stated_identification
 from app.tools.registry import ToolRefused
+from tests.conftest import Download
 from tests.test_ranking_agent import CRITERIA, design_score, note, note_picture
 NO_YEARS = CRITERIA.model_copy(update={"year_from": None, "year_to": None})  # the customer gave no years
 
@@ -182,16 +183,8 @@ class PictureHost:
     def __init__(self, pictures: dict[str, bytes]):
         self.pictures, self.headers = pictures, {}
 
-    def get(self, url, timeout=None):
-        host = self
-
-        class Response:
-            status_code, headers, content = 200, {"Content-Type": "image/jpeg"}, host.pictures[url]
-
-            def raise_for_status(self):
-                pass
-
-        return Response()
+    def get(self, url, timeout=None, stream=False):
+        return Download(self.pictures[url], "image/jpeg")
 
 
 def test_the_comparison_reports_only_numbers_and_needs_a_large_enough_reference_for_a_verdict():

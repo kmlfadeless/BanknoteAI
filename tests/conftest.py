@@ -137,6 +137,29 @@ class FakeQAAgent:
         return {"messages": [*payload["messages"], AIMessage("qa answer")]}
 
 
+class Download:
+    """An answer of a picture host, streamed like `requests` does; read: how many bytes were taken from it."""
+
+    def __init__(self, content=b"", kind="image/png", status=200, chunks=None, **headers):
+        self.headers, self.status_code = {"Content-Type": kind, **headers}, status
+        self._chunks, self.read, self.closed = chunks if chunks is not None else [content], 0, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.closed = True
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+    def iter_content(self, size):
+        for chunk in self._chunks:
+            self.read += len(chunk)
+            yield chunk
+
+
 class Clock:
     def __init__(self):
         self.now = 0.0

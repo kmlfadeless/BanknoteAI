@@ -102,6 +102,20 @@ These are set and enforced by the providers, not by the app; the app only reacts
 
 There is no automatic fallback between the shop providers: the goals agent reads the outcome and decides.
 
+## Memory
+
+Production runs one worker with 8 threads in 512 MB. The largest single use is decoding a picture, so:
+
+- every photo and downloaded picture is decoded in one thread, one at a time (`app/domain/images.py` `decode`), and a
+  JPEG at the smallest scale that is large enough (`shrink`);
+- a photo has at most 24 megapixels, WebP and CMYK 12 (their decoders hold several copies); a downloaded picture at most
+  12 megapixels and 4 MB, counted while it arrives (`app/agent/picture_check.py`);
+- photos are decoded only for an action that may run: the limit of parallel actions, the step and the daily allowance
+  come first.
+
+Measured in a container with 512 MB and one CPU, eight simultaneous uploads of two photos of the largest size allowed:
+214 MB in use at the peak for JPEG, 242 MB for PNG, about 350 MB for progressive JPEG and WebP.
+
 ## Numista data (terms)
 
 Catalogue records are kept only in short-term memory (`app/agent/memory.py`): one hour without activity in the chat,

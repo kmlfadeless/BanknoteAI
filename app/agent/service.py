@@ -321,13 +321,15 @@ class ChatService:
             raise ChatStateError("Identification by photo is not available.")
         if not 1 <= len(photos) <= MAX_IMAGES:
             raise ChatStateError("Please send one or two photos.")
-        try:
-            prepared = [vision.prepare(p) for p in photos]
-        except vision.PhotoRejected as error:
-            raise ChatStateError(str(error)) from None
-        del photos
 
         def read(state: dict, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
+            # Decoded only here: after the limit of parallel actions, inside the chat's lock, for a chat that waits for
+            # photos and a customer with allowance left. A photo we do not take ends the action; nothing is charged.
+            try:
+                prepared = [vision.prepare(p) for p in photos]
+            except vision.PhotoRejected as error:
+                raise ChatStateError(str(error)) from None
+            photos.clear()  # only the shrunk copies are needed during the calls
             kind = state.get("item_kind") or "banknote"
             saved = []
             if self.stores_photos(user_id):  # as sent to the model: shrunk, without EXIF or location

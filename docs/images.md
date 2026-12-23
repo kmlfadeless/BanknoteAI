@@ -16,8 +16,11 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 3. **Send** (the composer's Send button, labelled "Send photo" or "Send 2 photos"; there is no separate Search
    button; `POST /api/chat/<id>/photo`, multipart field `photos`, one or two files):
    `ChatService.submit_photos`:
-   - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels; turned upright, shrunk to at
-     most 1280 px and re-encoded as JPEG (EXIF with location, comments and all other metadata removed).
+   - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels (WebP and CMYK 12); shrunk to at
+     most 1280 px, turned upright and re-encoded as JPEG (EXIF with location, comments and all other metadata removed).
+     It runs inside the chat's action, after the limit of parallel actions, the check of the step and the daily
+     allowance; a refused photo ends the action and costs nothing. Photos of all customers are decoded one at a time
+     (`app/domain/images.py` `decode`; why: [operations.md](operations.md), "Memory").
    - One structured call per photo (`VisionAnalyzer.read`, in parallel, within the turn's `photo_reads` budget of
      2, counted in the usage as role "vision"). A failed call is an unread photo, not a failed chat.
    - The customer's turn is saved as what was read ("Photo 1 (front): 20 dollars, Demo Republic, 2003. …").
