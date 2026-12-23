@@ -59,15 +59,12 @@ jobs:
             git --redact --verbose --no-banner --config .gitleaks.toml .
 
   image:
-    name: Build (and push) the image
+    name: Build and test the image
     needs: secrets-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
     outputs:
-      digest: ${{ steps.push.outputs.digest }}
+      id: ${{ steps.save.outputs.id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,7 +79,8 @@ jobs:
             --label "org.opencontainers.image.description=BanknoteAI" \
             -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:main" .
 
-      # The `test` stage is the image above plus the locked development packages; it is never pushed.
+      # The `test` stage is the image above plus the locked development packages, the tests and the scripts; it is never
+      # pushed.
       - name: Build the test image
         run: docker build --target test -t banknoteai-test .
 
@@ -119,23 +117,66 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name check --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
-            -e FLASK_DEBUG=0 -e FLASK_SECRET_KEY=ci-only "${IMAGE}:${GITHUB_SHA}"
-          for attempt in $(seq 1 30); do
+            -e FLASK_DEBUG=0 -e FLASK_SECRET_KEY="$(openssl rand -hex 32)" "${IMAGE}:${GITHUB_SHA}"
+          for _ in $(seq 1 30); do
             status="$(docker inspect --format '{{.State.Health.Status}}' check)"
             [ "${status}" = "healthy" ] && { echo "healthy"; docker rm -f check > /dev/null; exit 0; }
             sleep 2
           done
           docker logs check; echo "::error::the container did not become healthy"; exit 1
 
-      - name: Push
-        id: push
+      # The tested image itself goes to the publishing job, which may write packages and runs none of the code above.
+      - name: Save the image
+        id: save
         if: >-
           github.repository == 'kmlfadeless/BanknoteAI' &&
           github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          docker save "${IMAGE}:${GITHUB_SHA}" | gzip -1 > image.tar.gz
+          echo "id=$(docker image inspect --format '{{.Id}}' "${IMAGE}:${GITHUB_SHA}")" >> "${GITHUB_OUTPUT}"
+
+      - name: Hand the image over
+        if: >-
+          github.repository == 'kmlfadeless/BanknoteAI' &&
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job that may write packages: no checkout, no build, no code of the repository.
+  publish:
+    name: Publish the image
+    needs: image
+    if: >-
+      github.repository == 'kmlfadeless/BanknoteAI' &&
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+
+      - name: Push
+        id: push
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TESTED_ID: ${{ needs.image.outputs.id }}
+        run: |
+          set -euo pipefail
+          docker load --input image.tar.gz
+          id="$(docker image inspect --format '{{.Id}}' "${IMAGE}:${GITHUB_SHA}")"
+          [ -n "${TESTED_ID}" ] && [ "${id}" = "${TESTED_ID}" ] || { echo "::error::not the tested image"; exit 1; }
+          docker tag "${IMAGE}:${GITHUB_SHA}" "${IMAGE}:main"
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker push "${IMAGE}:${GITHUB_SHA}"
           docker push "${IMAGE}:main"
@@ -147,7 +188,7 @@ jobs:
 
   deploy:
     name: Deploy to the VPS
-    needs: image
+    needs: publish
     if: >-
       github.repository == 'kmlfadeless/BanknoteAI' &&
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -163,7 +204,7 @@ jobs:
       packages: read # the job token lets the server pull the image once; it expires with this job
     env:
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-      DIGEST: ${{ needs.image.outputs.digest }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
     steps:
       # Secrets are passed via env (never interpolated into the script), written with mode 0600 and never printed.
       - name: Configure SSH (deploy key + pinned host key)
@@ -223,7 +264,7 @@ jobs:
       - name: Smoke test
         run: |
           set -euo pipefail
-          for attempt in 1 2 3 4 5 6; do
+          for _ in 1 2 3 4 5 6; do
             code="$(curl -sS -o /dev/null --max-time 20 --resolve "banknote.lozhkin.dev:443:${DEPLOY_HOST}" \
               -w '%{http_code}' https://banknote.lozhkin.dev/health || true)"
             echo "https://banknote.lozhkin.dev/health -> HTTP ${code}"
