@@ -185,10 +185,11 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
   photo showed), narrowed to their face value, covers the same hypotheses (`lookup.stronger_page`, `not_now` in the
   options, refused in `SearchJob`). Catalogue numbers are not printed on an item; the model's number is a recollection.
 - **Never pay twice**: an equivalent request already made in the chat (same plan, same title words; for a text search
-  also the same criteria) is not sent again (`searched_keys`); its page is ranked again from short-term memory
-  while there (`searched_pages`, up to 6 non-empty pages), and an empty page is remembered for the whole chat.
+  also the same criteria) is not sent again (`searched_keys`) while its page, or its empty answer, is in short-term
+  memory (`searched_pages`, up to 6 non-empty pages): the page is ranked again instead. Once it has expired (an hour
+  without activity), asking again is a new request, with the turn's budget and the daily and monthly limits as usual.
   This includes a catalogue number the agent looks up on its own (`search_by_catalog_number`): asked for again, its
-  records come from short-term memory without a request; when they have expired, or there were none, the tool refuses.
+  records come from short-term memory without a request, and the tool refuses while an empty answer is remembered.
   The same holds for `title_words` (`search_catalog`, `search_again`): the same words and criteria are one request.
   A number lookup sends no years, so the same number and country is one request whatever the years.
 - **After a model failure** (`no_decision`, `provider_error`, `budget_exhausted`, `round_limit`) a
@@ -356,8 +357,11 @@ not commands: the agent decides whether and how to act.
   unknown (labelled *location not confirmed*); pages not available to the country are left out and counted.
 - **Deduplication and combining**: one page per shop after the checks (`_one_per_site`), and the offers of several
   useful searches of one run are combined per result (`offers.combine`: one per shop, best first by
-  `offers.offer_rank` = market, exact issue, page checked, price stated; at most 6). A weaker later answer changes
-  nothing; a new run starts its own list. Prices only when the page states exactly one price (not shipping).
+  `offers.offer_rank` = market, exact issue, page checked, price stated; at most 6). A later search that
+  failed or found nothing changes nothing, in the same run or a later one (the message says why older offers are shown);
+  useful offers of a new run replace the older ones. Prices only when the page states exactly one price (not shipping),
+  whole: an amount that can be read in two ways is not shown. Face values are compared as numbers (`100.000 Mark` is
+  100000 Mark; "100 Dollars" is not 100 Trillion).
 - **Reuse**: a search already made in the chat (same provider, query and country: `offers.query_key`) is never sent
   again. For the same result its kept offers are the answer; for another result with the same search facts
   (`ShopFacts.fingerprint`, e.g. two catalog entries of one hypothesis) all the earlier search's pages are checked
@@ -370,7 +374,8 @@ not commands: the agent decides whether and how to act.
   is for logs only, so a concurrent search of another chat is never charged here. The customer's daily shop
   allowance is **reserved atomically before the request** (`ModelAllowance.reserve`: a lock in memory, one
   conditional upsert in PostgreSQL) and released when nothing was sent, so two searches at once cannot both take
-  the last one. At most 3 provider requests per goals run.
+  the last one. At most 3 provider requests per goals run; tools the model calls together run one at a time
+  (`goal_agent._in_turn`), so the limit and "never the same search twice" hold for them too.
 - **Customer-facing limit messages** (fixed English texts in `replies.py`): the customer's daily limit with the hours
   until midnight UTC (`SHOP_DAILY_LIMIT`; after it no provider is tried again in the run and a Where to buy run ends
   in code with `limit_reached`), one provider's own quota (`SHOP_PROVIDER_QUOTA`), a temporary failure

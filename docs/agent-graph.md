@@ -412,7 +412,8 @@ kapeek are not 50 rubles. A hypothesis carries its unit (`Identification.unit`) 
 number. A small table of common units and their spellings decides when both units are in it (a model alias never
 overrides it: kopek vs ruble, cent vs dollar, pfennig vs mark, paisa vs rupee are incompatible). Units outside the
 table match only by close spelling ("kapeek" / "kapeyek"); a missing or unknown unit is missing evidence, never a
-contradiction. The comparator (linking) and the ranking use the same rule (`compare_denominations` / `same_unit`), so
+contradiction. Number words count as their language does ("10 Milliarden Mark" is 1e10, "5 crore" 5e7). "1 Billion Mark"
+can be 1e9 or 1e12: unknown, except in a record of a German-speaking issuer. The comparator (linking) and the ranking use the same rule (`compare_denominations` / `same_unit`), so
 a record the comparator rejects is never ranked as a match of that hypothesis.
 
 **More details re-evaluates the record** (`search_results.recheck`). Opening an item's details fetches its full record
@@ -464,6 +465,16 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | A question about an item | intent `question` → `answer_question` with the items named (number, name, year) or all of them; Found is unchanged. If unclear, the agent asks which number |
 | Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
 | No misprints / printing defects | `WELCOME` text, and `defect_notice` whenever a message mentions them |
+
+### A list is a draft until it is shown
+
+A search writes its results to `draft`; `results` is always the list on the customer's screen. The draft replaces it when
+it is published. When the review step asks a question first, or the run fails, the old list and its buttons stay valid.
+
+Every action takes the chat's lock (`ChatService`) and checks inside it that the chat still belongs to the customer, that
+the list revision the button names is the published one, and that the item, plan or held result is still there. So an
+action of another browser tab, or a chat deleted meanwhile, is noticed however long the wait was: the customer reads that
+the list has changed, and nothing is saved.
 
 ### Numbers always mean the same item
 
@@ -523,7 +534,8 @@ read by the finder too when the analyzer names no place.
   filter, and the results are filtered by region locally.
 - **Order:** the analyzer's `place` is resolved first; only when the reading names no place, no purchase place and
   no exclusion are the customer's own words scanned. A misspelt country ("Ukrane") is corrected by a close match of
-  one word (`countries.fuzzy_country`, similarity 0.85 or more, one country only). A place the finder does not know
+  one word (`countries.fuzzy_country`, similarity 0.85 or more, one country only), only where a place is said: the
+  analyzer's `place`, a one-word message, or a word after "from". A place the finder does not know
   (a fantasy name) is kept as the customer said it (`place_text`).
 
 Numista's issuer list (about 12 000 issuers, including cities and notgeld) is matched to these entries by local
@@ -723,6 +735,7 @@ Saved after every step (PostgreSQL), so it holds no Numista data. The main field
 | `search_decision`, `agent_question`, `review`, `review_next`, `follow_up_done` | the search and review agents' decisions (who decided, outcome, code) |
 | `held_hits`, `held_identifications`, `clarification` | results kept while the review agent's question is open, and what the answer added or replaced |
 | `results`, `result_revision`, `published_revision` | `ResultRef` per result, in the order shown; the list revision card actions must name |
+| `draft` | the new list while it is ranked and reviewed; empty once published |
 | `ranking`, `goals`, `history`, `shop`, `shop_searched` | the ranking and goals agents' reports; history texts and kept shop offers |
 | `selected_item_ids` / `rejected_item_ids`, `rejected_under` | items marked "mine" / "not it" (left out of later searches, with the facts they were rejected under) |
 | button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it and at the start of every run (a failed run may leave one) |

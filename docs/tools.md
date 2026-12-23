@@ -220,7 +220,7 @@ link, nothing else of the record). The tools return our own labels and numbers, 
 pictures:
 
 - `compare_with_photo`: the customer's photo (in memory, at most 1 hour) against each result's catalog picture
-  (downloaded into memory and dropped), by feature matching (OpenCV ORB keypoints, one consistent perspective by
+  (downloaded into memory, at most 4 MB and 12 megapixels, and dropped), by feature matching (OpenCV ORB keypoints, one consistent perspective by
   RANSAC, `app/agent/picture_check.py`): a verdict per result. The catalog picture is scaled to 800 px on its longer
   side first, small ones enlarged. "Same design" from 60 points, "another design" under 15, both only on catalog
   pictures at least 179 px long before scaling (`MIN_REFERENCE_SIDE`); everything else is "inconclusive", no
@@ -242,8 +242,8 @@ to your photo" and "looks like your photo" need the same-design verdict, "looks 
 verdict; when identifying one item, "free picture found" is no reason: a picture for the card says nothing about
 which result is the customer's). The card shows the reasons ("AI ranking: closest to your photo, years fit").
 At most 4 rounds; model calls, tool calls, picture searches and downloads count against the turn's budget; a
-failure keeps the earlier order. The model calls run with LangSmith tracing off (the results' names and years are in
-them); the developer log gets the tools used, their outcomes, the order and, per photo comparison
+failure keeps the earlier order. Nothing in the step is traced to LangSmith (the results' names and years are in it),
+only its counts, outcomes and the type of an error; the developer log gets the tools used, their outcomes, the order and, per photo comparison
 (`ranking.photo_checks`), the verdict, the best matched points, each catalog picture's width, height, keypoints and
 matched points, and the photo's keypoints: numbers only, no picture and no catalog content.
 
@@ -283,7 +283,7 @@ measurements; repeat them before changing a threshold or the scaling.
 - `issuers.json`: notes on ambiguous issuers and historical changes, each with sources;
 - `themes.json`: 28 themes (animals, vehicles, buildings, landscapes, portrait, polymer) with the same, related and
   distinct terms. Expansion is conservative: "steam locomotive" is not every train, "trains" is not "electric
-  trains". `app/knowledge/themes.py` expands a customer's word, typo-tolerant ("squarrel");
+  trains". `app/knowledge/themes.py` expands a customer's word, typo-tolerant ("squarrel"; a real word such as "house" is never read as "horse");
 - `motifs.json`: a small seed of 9 sourced motif notes (which issue shows which theme), each with its Wikipedia source
   and only the facts stated there (Belarus 1992 squirrel, Indian rupee animals, Kenya 2019 series, Swiss 50
   francs 1978 eagle owl). No Numista data, nothing invented; a theme without a verified note (for example cows on

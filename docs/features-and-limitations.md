@@ -31,7 +31,7 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
 | Feature | How it works |
 |---|---|
 | Website and Android app | Flask templates with plain JavaScript; the Android app is a separate repository on the same `/api/` routes ([mobile-app.md](mobile-app.md)). |
-| Sign-in | Google sign-in on the website and in the app. |
+| Sign-in | Google sign-in on the website and in the app. Removing the account signs out every browser and phone. |
 | Personal data | Chats, **Found**, and **My photos** (only with **Save my photos** on; off by default). Clearing all data and removing the account each need a confirmation. |
 | Settings | AI model (two by default: Gemini Flash and Claude Haiku), saved photos, timezone, country for shop offers. |
 | Help | A guide page at `/help`, and buttons for the next step in the chat. |
@@ -56,7 +56,7 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
 | Limits | Budgets per action, a monthly catalogue allowance, and daily limits per customer for catalogue requests, AI calls and shop searches ([operations.md](operations.md)). |
 | Guards | English-only check, item numbers scoped to their chat, photo type and size checks, server-side validation of model output. |
 | Privacy | Redacted logs and traces; the account, name and e-mail are never sent to a model; photos are re-encoded without EXIF. |
-| Errors | The catalogue pauses on 429, 5xx and timeouts; the request counter fails closed; a failed ranking keeps the local order; actions on an older list are refused. |
+| Errors | The catalogue pauses on 429, 5xx and timeouts; the request counter fails closed; a failed ranking keeps the local order; a failed shop search keeps the offers found before; actions on an older list, also from another browser tab, are refused. |
 | Observability | Optional LangSmith traces, and a developer log for `DEVELOPER_EMAILS` only; both name the prompt version, as do the usage records ([prompts.md](prompts.md)). |
 | Model failures and hostile text | A failed model call gives a fixed reply or question and keeps the chat; text from customers, photos and pages is sent as data, apart from the instructions, and the server checks every tool call. No defence against prompt injection is complete: a wrong answer remains possible. |
 | Delivery and tests | Docker, GitHub Actions, a read-only non-root container; an offline test suite and static analysis in CI ([code-quality.md](code-quality.md)), and separate live model tests with a budget. |
