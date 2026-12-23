@@ -23,20 +23,17 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent import countries, lookup, prompts
 from app.agent.catalog import Catalog, CatalogError, catalog_number
 from app.agent.compare import Comparator
 from app.agent.schemas import Identification, ItemKind, SearchCriteria
-from app.services import budget
+from app.agent.tool_loop import ToolLoop
 from app.tools.builtin import SEARCH_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
-log = logging.getLogger(__name__)
 CATALOG_TOOLS = ("search_catalog", "search_by_catalog_number")
 FAILURES = ("no_decision", "provider_error", "budget_exhausted", "round_limit")
 
@@ -67,7 +64,9 @@ class SearchJob:
     error: CatalogError | None = None
     objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
     decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
-    already_searched: set = field(default_factory=set)  # request keys paid for earlier in this chat
+    already_searched: set = field(default_factory=set)  # request keys of this chat whose page short-term memory has
+    earlier_hits: Callable[[lookup.Plan], list[dict]] | None = None  # its hits still in short-term memory
+    reused: list[dict] = field(default_factory=list)  # the hits of an earlier request, instead of a new one
     # The countries the customer named or their photo showed (with related issuers): what a page must stay within
     # to be preferred over a catalogue number our model inferred (lookup.stronger_page).
     observed_countries: set = field(default_factory=set)
@@ -75,7 +74,7 @@ class SearchJob:
 
     @property
     def searched(self) -> bool:
-        return bool(self.done) or self.error is not None
+        return bool(self.done or self.reused) or self.error is not None
 
     @property
     def settled(self) -> bool:
@@ -87,7 +86,8 @@ class SearchJob:
         for index, plan in enumerate(self.plans):
             years = plan.year_from or plan.year_to
             what = {lookup.BY_COUNTRY: "one page of the country's items"
-                    + (f" with face value {plan.value}" if plan.value else "") + (" in these years" if years else ""),
+                    + (f" with face value {plan.value}" if plan.value else "")
+                    + (f" with \"{plan.words}\" in the title" if plan.words else "") + (" in these years" if years else ""),
                     lookup.BY_NUMBER: f"catalogue number {plan.number}" + (
                         " (the customer's)" if plan.source == "customer"
                         else " (our model's guess: catalogue numbers are not printed on the item; unverified)"),
@@ -116,11 +116,25 @@ class SearchJob:
         self._open("search_catalog")
         if option >= len(self.plans):
             raise ToolRefused("search_catalog", f"no option {option}; options are 0-{len(self.plans) - 1}")
-        self._refuse_guess("search_catalog", self.plans[option])
+        plan = self.plans[option]
+        self._refuse_guess("search_catalog", plan)
         if title_words:
-            self.plans[option] = with_words(self.plans[option], title_words, self.candidates, self.criteria,
-                                            "search_catalog")
+            plan = with_words(plan, title_words, self.candidates, self.criteria, "search_catalog")
+        if earlier := self._earlier("search_catalog", plan):
+            return earlier
+        self.plans[option] = plan
         return self._execute(option)
+
+    def _earlier(self, tool: str, plan: lookup.Plan) -> dict | None:
+        """An equivalent request is not paid again while short-term memory has its page: the page, or a refusal when
+        nothing of it is left to show. None: a new request. plan: as it would be sent, title words included."""
+        if lookup.request_key(plan, self.criteria) not in self.already_searched:
+            return None
+        self.reused = self.earlier_hits(plan) if self.earlier_hits else []
+        if not self.reused:
+            raise ToolRefused(tool, "this was already looked up in this chat")
+        return {"outcome": "found", "items_found": len(self.reused),
+                "note": "looked up earlier in this chat: the same records again, without a new request"}
 
     def _stronger(self, plan: lookup.Plan) -> int | None:
         """A plan to run instead of this inferred catalogue number (only for the turn's automatic request)."""
@@ -156,8 +170,8 @@ class SearchJob:
         for index, known in enumerate(self.plans):
             if known.key() == plan.key():
                 return self._execute(index)
-        if tuple(str(v) for v in plan.key()) in self.already_searched:
-            raise ToolRefused("search_by_catalog_number", "this number was already looked up in this chat")
+        if earlier := self._earlier("search_by_catalog_number", plan):
+            return earlier
         self.plans.append(plan)
         return self._execute(len(self.plans) - 1)
 
@@ -210,8 +224,8 @@ KNOWLEDGE_TOOLS = ("search_issuer_knowledge", "resolve_currency", "search_theme_
 
 
 def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max_rounds: int = 4) -> AgentRun:
-    """The loop: model -> tool calls -> observations -> model ..., until a catalog lookup ran, the model decided to
-    ask or to stop, or a limit was reached. Failures are reported as outcomes, never turned into a search here."""
+    """The shared loop (tool_loop.py) until a catalog lookup ran, the model decided to ask or to stop, or a limit was
+    reached. Failures are reported as outcomes, never turned into a search here."""
     context.services["search"] = job
     tools = registry.offered(context, SEARCH_AGENT_TOOLS)
     names = [t.name for t in tools]
@@ -219,55 +233,20 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
     if not any(n in names for n in CATALOG_TOOLS):
         agent_run.outcome = "catalog_off"
         return agent_run
-    bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.SEARCH_AGENT), HumanMessage(_brief(job))]
-    turn = budget.current()
-    for _ in range(max_rounds):
-        if turn is not None:
-            try:
-                turn.charge("model_calls")
-            except budget.BudgetExhausted:
-                agent_run.outcome = "budget_exhausted"
-                return agent_run
-        try:
-            reply: AIMessage = bound.invoke(messages)
-        except Exception as error:  # the provider failed: an outcome, not a decision
-            log.warning("search model failed: %s", type(error).__name__)
-            agent_run.outcome = "provider_error"
-            return agent_run
-        agent_run.model_calls += 1
-        messages.append(reply)
-        if not reply.tool_calls:
-            agent_run.outcome = "no_decision"  # text only: neither a search nor a decision
-            return agent_run
-        for call in reply.tool_calls:
-            try:
-                if call["name"] not in names:  # only the tools of this step
-                    raise ToolRefused(call["name"], "not a tool of the search step")
-                if job.settled:  # nothing after a lookup or a decision runs in this turn (recorded as refused)
-                    raise ToolRefused(call["name"], "this turn already has a catalog lookup or a decision")
-                observation = registry.call(call["name"], call.get("args") or {}, context)
-                status = "ok"
-            except ToolRefused as error:
-                observation, status = {"refused": error.reason}, "refused"
-            except Exception as error:  # a tool failure is an observation, not a crash
-                log.warning("search tool %s failed: %s", known_tool(call["name"], registry.names()),
-                            type(error).__name__)
-                observation, status = {"error": type(error).__name__}, "error"
-            agent_run.steps.append({"tool": known_tool(call["name"], registry.names()), "args": _safe_args(call.get("args")),
-                                    "outcome": status})
-            if call["name"] in KNOWLEDGE_TOOLS and status == "ok":
-                agent_run.retrieval.append(call["name"])
-            messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                        tool_call_id=call["id"], name=call["name"],
-                                        status="success" if status == "ok" else "error"))
-        if job.searched:
-            agent_run.outcome = "searched"
-            return agent_run
-        if job.decision is not None:
-            agent_run.outcome = "clarify" if job.decision["action"] == "clarify" else "finished"
-            return agent_run
-    agent_run.outcome = "round_limit"
+    loop = ToolLoop("search", model, tools, registry, context, prompts.SEARCH_AGENT, _brief(job), max_rounds)
+    while calls := loop.next_calls():
+        for call in calls:
+            # Nothing after a lookup or a decision runs in this turn (recorded as refused).
+            result = loop.run_tool(call, refused="this turn already has a catalog lookup or a decision"
+                                   if job.settled else None)
+            agent_run.steps.append({"tool": result.name, "args": _safe_args(result.args), "outcome": result.status})
+            if result.name in KNOWLEDGE_TOOLS and result.status == "ok":
+                agent_run.retrieval.append(result.name)
+        if job.settled:
+            loop.outcome = "searched" if job.searched else \
+                "clarify" if job.decision["action"] == "clarify" else "finished"
+            break
+    agent_run.outcome, agent_run.model_calls = loop.outcome, loop.model_calls
     return agent_run
 
 

@@ -14,8 +14,8 @@ def retriever():
 
 def test_the_reference_data_is_valid_and_complete():
     country_data, knowledge = validate.validate()
-    assert len(country_data.countries) == 284  # 282 + Zanzibar and the Free City of Danzig as their own issuers
-    assert sum(len(c.aliases) for c in country_data.countries) == 991  # + Zanzibar and Danzig, + 4 zero euro note names
+    assert len(country_data.countries) == 285  # 282 + Zanzibar, the Free City of Danzig and Spitsbergen as their own issuers
+    assert sum(len(c.aliases) for c in country_data.countries) == 998  # + Zanzibar and Danzig, + 4 zero euro note names
     assert all(record.sources for record in knowledge.records)
 
 

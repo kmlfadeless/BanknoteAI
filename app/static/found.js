@@ -17,8 +17,8 @@
 
   // After an item goes: "3 banknotes" -> "2 banknotes" -> "banknote"; "Remove all" only for several items.
   function refresh(entry) {
-    const count = entry.querySelectorAll("[data-numista]").length;
-    if (count === 0) {
+    const count = Number(entry.dataset.total);
+    if (count < 1 || !entry.querySelector("[data-numista]")) {
       entry.remove();
     } else {
       const kind = entry.dataset.kind;
@@ -34,8 +34,10 @@
     try {
       await remove(entry.dataset.chat, item);
       if (paged) return window.location.reload();
-      if (item) item.remove();
-      else entry.querySelectorAll("[data-numista]").forEach((i) => i.remove());
+      if (item) {
+        item.remove();
+        entry.dataset.total = Number(entry.dataset.total) - 1;
+      } else entry.querySelectorAll("[data-numista]").forEach((i) => i.remove());
       refresh(entry);
     } catch (error) {
       button.disabled = false;
@@ -47,7 +49,7 @@
     button.addEventListener("click", () => {
       const entry = button.closest("[data-chat]");
       const item = button.closest("[data-numista]");
-      const several = entry.querySelectorAll("[data-numista]").length > 1;
+      const several = Number(entry.dataset.total) > 1; // of the whole entry: the rest may be on another page
       // The last item of an entry is the whole entry: removed as such (a deleted chat's stub goes with it).
       run(button, entry, several ? item : null, "Remove this item from Found?");
     }),

@@ -10,7 +10,7 @@ to find a banknote or coin.</p>
 <ol class="found" data-page="{{ page }}" data-pages="{{ pages }}">
 {% for entry in entries %}
     {% set count = entry.total_items or (entry.items | length) %}
-    <li data-chat="{{ entry.chat_id }}" data-kind="{{ entry.kind }}">
+    <li data-chat="{{ entry.chat_id }}" data-kind="{{ entry.kind }}" data-total="{{ count }}">
         <div class="found-head">
             <span class="tag">{% if count > 1 %}{{ count }} {{ entry.kind }}s{% else %}{{ entry.kind }}{% endif %}</span>
             {% if entry.chat_deleted %}<span>{{ entry.title }} <span class="source">(chat deleted)</span></span>

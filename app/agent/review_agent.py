@@ -27,17 +27,12 @@ reasoning.
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass, field
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
 from app.agent import countries, lookup, prompts
-from app.services import budget
+from app.agent.tool_loop import ToolLoop
 from app.tools.builtin import REVIEW_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
-
-log = logging.getLogger(__name__)
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
 REVIEWED_OUTCOMES = ("empty", "unconfirmed", "ai_only", "weak", "ambiguous")
 QUESTION_FIELDS = ("other_side", "years", "value", "country", "colours", "inscription", "catalogue_number")
@@ -130,59 +125,28 @@ class ReviewRun:
 
 
 def run(model, registry: ToolRegistry, context: ToolContext, job: ReviewJob) -> ReviewRun:
-    """The loop: model -> tool call -> observation, until a decision or a limit. A failure is an outcome: the
+    """The shared loop (tool_loop.py) until a decision or a limit. A failure is an outcome: the
     caller shows the results as they are."""
     context.services["review"] = job
     tools = registry.offered(context, REVIEW_AGENT_TOOLS)
     if not job.search_allowed():
         tools = [t for t in tools if t.name != "search_again"]
-    names = [t.name for t in tools]
     review = ReviewRun()
-    bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.REVIEW_AGENT), HumanMessage(job.brief())]
-    turn = budget.current()
-    for _ in range(MAX_ROUNDS):
-        if turn is not None:
-            try:
-                turn.charge("model_calls")
-            except budget.BudgetExhausted:
-                review.outcome = "budget_exhausted"
-                return review
-        try:
-            reply: AIMessage = bound.invoke(messages)
-        except Exception as error:  # the provider failed: the results are shown as they are
-            log.warning("review model failed: %s", type(error).__name__)
-            review.outcome = "provider_error"
-            return review
-        review.model_calls += 1
-        messages.append(reply)
-        if not reply.tool_calls:
-            review.outcome = "no_decision"
-            return review
-        for call in reply.tool_calls:
-            try:
-                if call["name"] not in names:
-                    raise ToolRefused(call["name"], "not a tool of the review step")
-                observation = registry.call(call["name"], call.get("args") or {}, context)
-                status = "ok"
-            except ToolRefused as error:
-                observation, status = {"refused": error.reason}, "refused"
-            except Exception as error:
-                log.warning("review tool %s failed: %s", known_tool(call["name"], registry.names()),
-                            type(error).__name__)
-                observation, status = {"error": type(error).__name__}, "error"
-            review.steps.append({"tool": known_tool(call["name"], registry.names()), "outcome": status,
-                                 **({"option": call.get("args", {}).get("option")}
-                                    if call["name"] == "search_again" else {}),
-                                 **({"field": str(call.get("args", {}).get("field"))[:20]}
-                                    if call["name"] == "ask_before_showing" else {})})
-            messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                        tool_call_id=call["id"], name=call["name"],
-                                        status="success" if status == "ok" else "error"))
+    loop = ToolLoop("review", model, tools, registry, context, prompts.REVIEW_AGENT, job.brief(), MAX_ROUNDS)
+    while calls := loop.next_calls():
+        for call in calls:
+            result = loop.run_tool(call, refused="a decision was already made in this step"
+                                   if job.decision is not None else None)
+            step = {"tool": result.name, "outcome": result.status}
+            if result.name == "search_again":
+                step["option"] = result.args.get("option")
+            elif result.name == "ask_before_showing":
+                step["field"] = str(result.args.get("field"))[:20]
+            review.steps.append(step)
         if job.decision is not None:
-            review.outcome = job.decision["action"]
-            return review
-    review.outcome = "round_limit"
+            loop.outcome = job.decision["action"]
+            break
+    review.outcome, review.model_calls = loop.outcome, loop.model_calls
     return review
 
 

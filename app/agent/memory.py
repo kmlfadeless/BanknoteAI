@@ -65,7 +65,7 @@ class ShortTermMemory:
         """The catalog answered successfully that it has no such record: not asked again while the chat is active."""
         with self._lock:
             self._expire()
-            seen, stored = self._chats.get(chat_id, (0.0, {}))
+            _, stored = self._chats.get(chat_id, (0.0, {}))
             self._chats[chat_id] = (self._clock(), stored)
             self._absent.setdefault(chat_id, set()).add(item_id)
 

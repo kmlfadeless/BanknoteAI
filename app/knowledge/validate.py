@@ -16,7 +16,6 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 DATA = Path(__file__).parent / "data"
-STATUSES = ("current", "historical", "unrecognized", "fantasy")
 
 
 class Region(BaseModel):
@@ -27,7 +26,7 @@ class Region(BaseModel):
 class CountryEntry(BaseModel):
     code: str = Field(pattern=r"^[a-z0-9_]+$")
     name: str
-    status: Literal["current", "historical", "unrecognized", "fantasy"]
+    status: Literal["current", "historical", "unrecognized", "fantasy", "territory"]
     regions: list[str]
     periods: list[tuple[int | None, int | None]]
     aliases: list[str] = Field(min_length=1)

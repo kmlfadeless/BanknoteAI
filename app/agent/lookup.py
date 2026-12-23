@@ -21,6 +21,8 @@ independent evidence (app/services/evaluation.py).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -31,7 +33,7 @@ from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
 from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
-from app.domain.denomination import face_value
+from app.domain.denomination import stated_value
 
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
@@ -62,20 +64,39 @@ class Plan:
     members: list[int] = field(default_factory=list)  # hypothesis indexes it covers
     value: str | None = None  # the face value its hypotheses share ("10"): the country's page is narrowed to it
     fallback: bool = False  # the photo reader's own country (`Identification.country_read`): "One more search" only
-    words: str = ""  # a text search's title words, chosen by an agent from our own evidence (title_words)
+    # Title words: a text search's, chosen by an agent from our own evidence (title_words), or the landmark of a zero
+    # euro note (`_landmark`): there are thousands of them, all of one face value, so nothing else narrows the page.
+    words: str = ""
 
     def key(self) -> tuple:
-        return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", self.year_from,
-                self.year_to, self.number, self.value, self.words.casefold())
+        """What the request asks for. A number lookup sends no years (`execute`), so they do not make it another one."""
+        years = (None, None) if self.method == BY_NUMBER else (self.year_from, self.year_to)
+        return (self.method, tuple(self.codes), self.country.lower() if not self.codes else "", *years,
+                self.number, self.value, self.words.casefold())
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: SearchCriteria,
-                  resolve: Resolve, trace: list[dict]) -> list[Plan]:
-    """All sensible single-request lookups, best first, without duplicates. No request is sent."""
-    plans: list[Plan] = []
+def request_key(plan: Plan, criteria: SearchCriteria) -> tuple:
+    """What makes two requests equivalent (never paid twice in a chat). A text search sends the customer's words, so
+    they are part of its key. Taken from the plan as it is sent: with the title words an agent chose."""
+    key = tuple(str(v) for v in plan.key())
+    if plan.method == BY_DESCRIPTION:
+        words = criteria.model_dump(exclude={"observations"}, mode="json")
+        key += (hashlib.sha256(json.dumps(words, sort_keys=True).encode()).hexdigest()[:16],)
+    return key
+
+
+def from_customer(plan: Plan, criteria: SearchCriteria) -> bool:
+    """Is this a lookup of the catalogue number the customer gives now (not of one our model inferred)?"""
+    return plan.method == BY_NUMBER and plan.source == "customer" \
+        and plan.number == catalog_number(criteria.catalog_number)
+
+
+def _open_candidates(candidates: list[Identification], criteria: SearchCriteria, resolve: Resolve,
+                     trace: list[dict]) -> list[tuple[int, list[str]]]:
+    """(hypothesis index, the issuers to look it up under) of the hypotheses worth a lookup."""
     open_candidates: list[tuple[int, list[str]]] = []
     for index, candidate in enumerate(candidates[:MAX_CANDIDATES]):
         if not fits_period(candidate, criteria):
@@ -83,7 +104,12 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
             continue
         codes = resolve(candidate.country, candidate.year_from, candidate.year_to) or criteria.countries
         codes = [c for c in codes if c not in criteria.excluded_countries]
-        if codes and criteria.countries and not set(codes) & set(criteria.countries) \
+        if countries.ZERO_EURO in codes or is_zero_euro_claim(candidate):
+            # A souvenir note, whatever country our model names for it: with the country it is about, if known.
+            about = [c for c in codes if c != countries.ZERO_EURO] or [
+                c for c in criteria.countries if c != countries.ZERO_EURO]
+            codes = [countries.ZERO_EURO, *about]
+        elif codes and criteria.countries and not set(codes) & set(criteria.countries) \
                 and _related(codes, criteria.countries):
             # The customer named an issuer (e.g. a historical state) and our model named its predecessor or
             # successor: the customer's issuer is looked up first, the model's with it; never only the model's.
@@ -93,6 +119,14 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
             trace.append({"skipped": candidate.title, "reason": "a country the customer ruled out"})
             continue
         open_candidates.append((index, codes))
+    return open_candidates
+
+
+def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: SearchCriteria,
+                  resolve: Resolve, trace: list[dict]) -> list[Plan]:
+    """All sensible single-request lookups, best first, without duplicates. No request is sent."""
+    plans: list[Plan] = []
+    open_candidates = _open_candidates(candidates, criteria, resolve, trace)
 
     # 1. The customer's own catalogue number, with a country.
     number = catalog_number(criteria.catalog_number)
@@ -111,7 +145,9 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
         year_from, year_to = _years(criteria, [candidates[i] for i in indexes])
         plans.append(Plan(BY_COUNTRY, "hypothesis", codes=list(members[0][1]), country=candidates[indexes[0]].country,
                           year_from=year_from, year_to=year_to, members=indexes,
-                          value=_named_value(criteria, [candidates[i] for i in indexes])))
+                          value=_named_value(criteria, [candidates[i] for i in indexes]),
+                          words=_landmark(criteria, [candidates[i] for i in indexes])
+                          if members[0][1][:1] == [countries.ZERO_EURO] else ""))
 
     # 2b. The photo reader's own country, where the item showed a more specific issuer: the next page, never the
     # turn's automatic one (`stronger_page`). Only that country, not every related one.
@@ -140,7 +176,9 @@ def plan_searches(kind: ItemKind, candidates: list[Identification], criteria: Se
 
     unique: dict[tuple, Plan] = {}
     for plan in plans:
-        unique.setdefault(plan.key(), plan)
+        first = unique.setdefault(plan.key(), plan)
+        if plan.method == BY_NUMBER:  # one request for all hypotheses with this number, whatever their years
+            first.members = list(dict.fromkeys([*first.members, *plan.members]))
     return list(unique.values())
 
 
@@ -196,16 +234,40 @@ def execute(plan: Plan, catalog: Catalog, comparator: Comparator, kind: ItemKind
         return [Hit(item, BY_DESCRIPTION, None) for item in catalog.search(kind, criteria, limit, trace, **extra)]
     if plan.method == BY_NUMBER:
         found = catalog.find_by_number(kind, plan.codes, plan.country, plan.number or "", trace)
-        return _linked(found, BY_NUMBER, indexes, members, comparator, criteria)
-    page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace, value=plan.value)
-    return _linked(page, BY_COUNTRY, indexes, members, comparator, criteria)
+        return _linked(found, BY_NUMBER, indexes, members, comparator)
+    page = catalog.browse(kind, plan.codes, plan.country, plan.year_from, plan.year_to, trace, value=plan.value,
+                          **({"words": plan.words} if plan.words else {}))
+    return _linked(page, BY_COUNTRY, indexes, members, comparator)
+
+
+def is_zero_euro_claim(candidate: Identification) -> bool:
+    """Does our model mean a zero euro souvenir note? By its face value: the country it names may be the one the note
+    is about."""
+    return stated_value(candidate.denomination) == 0 and "euro" in " ".join(
+        v or "" for v in (candidate.denomination, candidate.currency, candidate.title)).lower()
+
+
+_SOUVENIR_WORDS = {"zero", "euro", "euros", "souvenir", "note", "banknote", "schein", "billet", "eur", "the", "of"}
+LANDMARK_WORDS = 4
+
+
+def _landmark(criteria: SearchCriteria, candidates: list[Identification]) -> str:
+    """What a zero euro note is about, for the catalog's title search: the first thing the customer said is on it, else
+    the name our only hypothesis gives it. "" when neither names one in a few words."""
+    said = [text for side in criteria.sides for text in (*side.features, *side.inscriptions)]
+    titles = {c.title for c in candidates}
+    for text in said or (titles if len(titles) == 1 else ()):
+        tokens = [t for t in _TOKEN.findall(text) if not t.isdigit() and t.casefold() not in _SOUVENIR_WORDS]
+        if 0 < len(tokens) <= LANDMARK_WORDS:
+            return " ".join(tokens)
+    return ""
 
 
 def _named_value(criteria: SearchCriteria, candidates: list[Identification]) -> str | None:
     """The face value to narrow a country's page to: only one the customer (or the photo) named and all these
     hypotheses share. A thematic search ("any note with elephants") names none, so it keeps the whole page."""
     value = shared_face_value(candidates)
-    return value if value is not None and face_value(criteria.denomination) == float(value) else None
+    return value if value is not None and stated_value(criteria.denomination) == float(value) else None
 
 
 def shared_face_value(candidates: list[Identification]) -> str | None:
@@ -216,20 +278,18 @@ def shared_face_value(candidates: list[Identification]) -> str | None:
     found = set()
     for candidate in candidates:
         text = candidate.denomination or ""
-        value = face_value(text)
+        value = stated_value(text)
         if value is None or value < 1 or value != int(value):
             return None
         written = str(int(value))
         if not re.match(rf"\s*{written}\s*(?:$|[^\W\d_])", text):  # "10" or "10 hryven": the number, then the unit
-            return None
-        if re.search(r"\d\s*(?:million|millionen|milliarde|billion|thousand|tausend|lakh|crore)", text.lower()):
             return None
         found.add(written)
     return found.pop() if len(found) == 1 else None
 
 
 def _linked(items: list[ItemDetails], found_by: str, indexes: list[int], members: list[Identification],
-            comparator: Comparator, criteria: SearchCriteria) -> list[Hit]:
+            comparator: Comparator) -> list[Hit]:
     """Every item of the page, each linked to the plan's hypothesis it agrees with (local comparison) or to none.
     Nothing is dropped here: a record that does not fit a (possibly wrong) hypothesis is still a candidate; the
     ranking and the presentation policy decide what is shown (app/services/presentation.py)."""
@@ -251,6 +311,8 @@ def _related(codes: list[str], others: list[str]) -> bool:
 
 
 def _group(candidate: Identification, codes: list[str]) -> tuple:
+    if codes[:1] == [countries.ZERO_EURO]:
+        return tuple(codes[:2])  # the souvenir notes of one country are one page, those of another are not
     return tuple(codes[:1]) or (candidate.country.lower(),)
 
 

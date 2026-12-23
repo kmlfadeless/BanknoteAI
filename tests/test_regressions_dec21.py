@@ -224,7 +224,7 @@ def test_a_history_only_run_ends_without_a_round_just_to_say_it_is_done():
 
 
 # --- Beside a result of the photo's design, results of another design are not offered as matches --------------
-def test_results_of_another_design_go_to_the_others_and_are_not_saved_beside_a_same_design_result(issues):  # noqa: F811
+def test_results_of_another_design_go_to_the_others_and_are_not_saved_beside_a_same_design_result(issues):
     from app.agent import picture_check
     from app.agent.schemas import CatalogIds
     from tests.test_photo_clarification import BACK, FRONT, InOrder, Model

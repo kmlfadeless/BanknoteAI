@@ -24,9 +24,10 @@ from app.tools import build_registry
 from tests.conftest import FakePictures, LIVE_LLM
 from tests.live import budget
 from tests.live.test_live_llm import MODEL
+from tests.live.turns import open_chat
 
 from .catalog import catalog
-from .checks import assess, geographic_question, observe, verdict, warnings
+from .checks import assess, neutral_reply, observe, verdict, warnings
 from .diagnostics import CallLog, Warnings, absorbed, describe
 from .report import usage, usage_delta
 
@@ -37,13 +38,22 @@ def workflow(model, fixture):
     # Same in-memory production wiring as tests/live/test_live_llm.py. No external catalog or image client.
     registry = build_registry(None)
     store, memory = InMemoryResultsStore(), ShortTermMemory(ttl_seconds=3600)
-    deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store,
+    deps = Dependencies(brain=Strict(model), tools=make_graph_tools(FakePictures()), store=store,
                         qa_agent=build_qa_agent(model, registry), catalog=fixture, memory=memory,
                         comparator=LocalComparator(), registry=registry, search_model=model, lazy_pictures=True)
     graph = build_graph(deps, checkpointer=InMemorySaver())
     service = ChatService(graph, store, memory, InMemoryChatStore(), fixture)
     service.deps = deps
     return service
+
+
+class Strict(LlmBrain):
+    """The app goes on without an analysis it could not get; here that failure is the result, by its own type."""
+
+    def _failed(self, role, error):
+        super()._failed(role, error)
+        if role == "analysis":
+            raise error
 
 
 def semantic_turn(brain, case, log):
@@ -61,15 +71,14 @@ def semantic_turn(brain, case, log):
         candidates = brain.identify(kind, criteria, description=words)
     return {"analysis": analysis.model_dump(), "criteria": criteria.model_dump(),
             "description_sent": words if case["level"] == "identify" and not budget.EXHAUSTED else "",
-            "identifications": [h.model_dump() for h in candidates]}, {}
+            "identifications": [h.model_dump() for h in candidates or []]}, {}
 
 
 def run(case, model, fixture, turns, log, progress):
     progress["stage"] = "setup"
     if case["level"] == "workflow":
         service = workflow(model, fixture)
-        chat_id = service.new_chat("extended")
-        service.choose_kind("extended", chat_id, case["kind"])
+        chat_id = open_chat(service, "extended", case["kind"])
     messages = list(case["messages"])
     for index, message in enumerate(messages):
         log.turn, log.step = index + 1, case["level"]
@@ -80,16 +89,16 @@ def run(case, model, fixture, turns, log, progress):
             reply = service.send("extended", chat_id, message)
             state = service._graph.get_state({"configurable": {"thread_id": chat_id}}).values
         else:
-            state, reply = semantic_turn(LlmBrain(model), case, log)
+            state, reply = semantic_turn(Strict(model), case, log)
         calls = dict(Counter(fixture.calls) - before)
         turn = observe(state, reply, calls)
         turn["pages"] = fixture.pages[first_page:]
         turns.append(turn)
         if budget.EXHAUSTED:
             break
-        if index == 0 and geographic_question(case["id"], turn):
-            messages.append("Any country is fine.")
-        elif index >= len(case["messages"]):
+        if index == 0 and (reply := neutral_reply(case["id"], turn)):
+            messages.insert(1, reply)
+        elif index == 1 and len(messages) > len(case["messages"]):
             turn["follow_up"] = message
 
 

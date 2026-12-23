@@ -18,6 +18,7 @@ from app.services import redaction
 from app.services.app_tokens import InMemoryAppTokens
 from app.services.quota import InMemoryModelAllowance, InMemoryQuota, QuotaPolicy, QuotaRefused, counter_key
 from config import Config
+from tests.conftest import sign_in
 
 GOOGLE_ID = "109876543210987654321"
 
@@ -180,8 +181,7 @@ def test_a_failed_chat_request_is_logged_by_route_not_by_chat_id(chat, caplog, m
     app = create_app(WebConfig)
     app.extensions["chat_service"] = chat.service
     client = app.test_client()
-    with client.session_transaction() as session:
-        session["user"] = {"id": "user-1", "email": "one@example.org", "name": "One"}
+    sign_in(client, {"id": "user-1", "email": "one@example.org", "name": "One"})
 
     def broken(*args, **kwargs):
         raise RuntimeError("provider failed")

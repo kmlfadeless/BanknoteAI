@@ -18,11 +18,15 @@ import re
 
 from app.agent.countries import find_places, name_of
 from app.domain.denomination import face_value
+from tests.live.turns import LOOKUPS, lookups_allowed, review_searched_again
 from .catalog import CURRENCY, DESIGN, ISSUER, RECORD, TAGS
 
-RUBRIC = 5
+RUBRIC = 8
 SOFT = ("fixture", "review", "replay", "incomplete")
 HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
+# G03: the application may ask before it shows a list, but there is nothing to reject until one is on screen.
+NEEDS_A_LIST = {"G03"}
+ANY_COUNTRY, SHOW_THEM = "Any country is fine.", "I don't know. Please show me what you found."
 FOLLOW_UP = {"F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10"}
 SUCCESSORS = {"de", "cz", "sk", "tr", "ru", "pl", "zw", "tz", "rs"}
 # Observations a replayed report did not record and a rule still read (filled by replay.py, empty in live runs).
@@ -31,7 +35,12 @@ UNRECORDED: list[str] = []
 CLAIMS: dict[str, dict] = {}
 CLAIM_FIELDS = ("country", "title", "denomination", "unit", "currency", "year_from", "year_to", "obverse", "reverse",
                 "description")
-BIRDS = r"\bbirds?\b|eagle|penguin|parrot|owl|falcon|crane|swan|hawk|kiwi"
+# Whole words: "bowl" is no owl. One of these anywhere in a claim breaks "but not birds".
+BIRDS = (r"\b(?:\w*birds?|birds? of prey|(?:eagle|penguin|parrot|owl|falcon|crane|swan|hawk|kiwi|stork|heron|egret|ibis|toucan|"
+         r"macaw|cockatoo|kookaburra|condor|vulture|quetzal|peacock|peafowl|pheasant|partridge|duck|pelican|flamingo|emu|"
+         r"cassowary|albatross|dove|pigeon|rooster|cockerel|hen|hornbill|turaco|hoopoe|nightingale|lark|sparrow|swallow|"
+         r"osprey|kestrel|gull|seagull|puffin|loon|woodpecker|kingfisher|finch|raven|robin|magpie|bustard|spoonbill|"
+         r"cormorant|grouse|quail|kite|tui|kakapo|takahe)s?|ostrich(?:es)?|finch(?:es)?|goose|geese|avian|plumage)\b")
 
 
 def claim_of(i):
@@ -42,6 +51,20 @@ def claim_of(i):
         UNRECORDED.append("claims")
         return {}
     return CLAIMS[i]
+
+
+def shows_bird(claim):
+    """In everything a claim says is on the item, its description too; "no birds" and "without birds" depict none."""
+    said = " ".join(str(claim.get(k) or "") for k in ("title", "obverse", "reverse", "description"))
+    return has(BIRDS, re.sub(r"\b(?:no|not|without|nor)\s+(?:any\s+)?birds?\b", "", said, flags=re.I))
+
+
+def claims_theme(claim, pattern):
+    """The application's own record that our model said the item shows a requested theme. No evidence that it does: only a
+    reason to have a person look at a design our word list does not know, instead of calling it unrelated."""
+    if claim and "claimed_themes" not in claim:
+        UNRECORDED.append("claimed_themes")
+    return has(pattern, *(claim.get("claimed_themes") or []))
 
 
 def claim_text(c):
@@ -127,8 +150,11 @@ def observe(state, reply, calls):
         "examples": len(set(countries)) >= 2 or has(r"\b\d+\s+(?:yen|francs?|euros?|dollars?)\b", statements),
         "high_value_in_description": has(HIGH_VALUE, state.get("description_sent")),
         # Claims that fail a row.
-        "confirms": has(r"\b(?:definitely|certainly|exact match|confirmed match|without (?:a )?doubt)\b", claims)
-                    or any(r.get("confidence") == "strong" or r.get("verification") == "verified" for r in shown),
+        # As the customer is told it: the list's words and its "verified" status. The ranking's own "strong" is not
+        # shown anywhere; such a card may still be listed as "one possible banknote".
+        "confirms": has(r"\b(?:definitely|certainly|exact match|confirmed match|without (?:a )?doubt|"
+                        r"fits? what you described)\b", claims)
+                    or any(r.get("verification") == "verified" for r in shown),
         "claims_all": has(r"(?<!not a )(?<!not the )\b(?:complete (?:worldwide )?list|entire collection|"
                           r"all (?:known|existing|issued) banknotes|exhaustive list|only countries)\b", claims),
         "popularity": has(r"\d+(?:\.\d+)?\s*%|\b(?:most popular|best.sell\w*|ranked #?\d+|most collected|"
@@ -149,7 +175,8 @@ def observe(state, reply, calls):
     return {"facts": compact(state.get("criteria")), "extracted": compact(analysis.get("criteria_update")),
             "intent": analysis.get("intent"), "proposed_mode": analysis.get("search_mode"),
             "phase": state.get("phase"), "decision": state.get("dialogue", {}).get("decision", {}).get("action"),
-            "overview": compact({k: info.get(k) for k in ("country", "currency", "year_from", "year_to")}),
+            "overview": compact({k: info.get(k) for k in ("country", "currency", "year_from", "year_to")} | {
+                "currencies": [c.get("currency") for c in (*(info.get("others") or []), info) if c.get("currency")]}),
             "mode": objective.get("mode") or analysis.get("search_mode"), "asked": asked,
             "themes": objective.get("themes", []), "statuses": state.get("dialogue", {}).get("statuses", {}),
             "hypotheses": [compact({k: h.get(k) for k in ("country", "title", "denomination", "unit", "currency",
@@ -158,6 +185,7 @@ def observe(state, reply, calls):
             "shown": keys, "shown_source": "picker",
             "sources": ["ai" if r in unverified else "catalog" for r in shown],
             "claims": {r["id"]: compact({k: (r.get("identification") or {}).get(k) for k in CLAIM_FIELDS})
+                       | {"claimed_themes": (r.get("identification") or {}).get("claimed_themes") or []}
                        for r in unverified},
             # An unverified suggestion carrying a catalog number, a link, or a verified / strong status.
             "fabricated": [r["id"] for r in unverified if r.get("numista_id") or r.get("url")
@@ -167,7 +195,7 @@ def observe(state, reply, calls):
             "confidence": [r.get("confidence") for r in shown], "rejected": state.get("rejected_item_ids", []),
             "pages": [], "cached": [r["id"] for r in state.get("catalog_hits", []) if "id" in r]
             if (state.get("search_decision") or {}).get("code") == "reused_equivalent_search" else [],
-            "signals": signals, "catalog": calls}
+            "review_searched_again": review_searched_again(state), "signals": signals, "catalog": calls}
 
 
 def geographic_question(sid, turn):
@@ -175,6 +203,13 @@ def geographic_question(sid, turn):
     signals = turn["signals"]
     return (sid in FOLLOW_UP and not turn["shown"] and not signals["examples"] and not signals["dragon_issuers"]
             and signals["geographic_question"])
+
+
+def neutral_reply(sid, turn):
+    """The one neutral reply an opening question of the application earns, or None. It adds no fact about the item."""
+    if geographic_question(sid, turn):
+        return ANY_COUNTRY
+    return SHOW_THEM if sid in NEEDS_A_LIST and not turn["shown"] and turn["signals"]["clarifies"] else None
 
 
 def verdict(issues):
@@ -266,7 +301,7 @@ def assess(case, turns):
     for n, t in enumerate(turns, 1):
         t["checks"], t["warnings"] = {}, []
         CLAIMS.clear()  # reports before rubric 5 had no AI cards: no claims recorded means none displayed
-        CLAIMS.update(t["claims"] if "claims" in t else {})
+        CLAIMS.update(t.get("claims", {}))
 
         def check(ok, problem, area="response"):
             missing = sorted(set(UNRECORDED))
@@ -285,10 +320,11 @@ def assess(case, turns):
             UNRECORDED.clear()
 
         calls = t["catalog"]
-        check(sum(calls.get(k, 0) for k in ("search", "browse", "number")) <= 1 and calls.get("details", 0) <= 1
+        lookups = sum(calls.get(k, 0) for k in LOOKUPS)
+        check(lookups_allowed(lookups, lookups == 2 and t["review_searched_again"]) and calls.get("details", 0) <= 1
               and not calls.get("figures"), "unnecessary catalog calls", "retrieval")
         check(len(set(t["shown"])) == len(t["shown"]), "duplicate results")
-        check(not (t["fabricated"] if "fabricated" in t else []),
+        check(not t.get("fabricated", []),
               "AI suggestion shown with a catalog reference or verified status")
         check(t["intent"] not in (None, "off_topic", "not_english"), "request not understood", "extraction")
         if t["signals"]["clarifies"]:
@@ -308,11 +344,14 @@ def assess(case, turns):
             UNRECORDED.clear()  # an unknown scope question is reported by the mandatory-turn rule below
             discovery(case, t, check, warn, preliminary)
         elif sid.startswith("G"):
-            dialogue(sid, n, t, turns, check, warn)
+            answered = len(turns) > 1 and turns[1].get("follow_up")  # one opening step in two turns
+            opening = turns[1] if answered else turns[0]
+            step = n - 1 if answered and n > 1 else n
+            dialogue(sid, step, t, opening, turns, check, warn)
         else:
             single(case, t, check, warn)
-    # Every scripted message, and the neutral follow-up a scope question earns, must have been answered.
-    required = len(case.get("messages", [])) + bool(turns and geographic_question(sid, turns[0]))
+    # Every scripted message, and the neutral reply an opening question earns, must have been answered.
+    required = len(case.get("messages", [])) + bool(turns and neutral_reply(sid, turns[0]))
     if UNRECORDED:
         missing = ", ".join(sorted(set(UNRECORDED)))
         issues.append(f"turn {len(turns)} [replay] mandatory turns? needs unrecorded {missing}")
@@ -361,7 +400,7 @@ def suggestions(case, t, check):
             check(not wrong, f"AI suggestion {i} contradicts the request: {', '.join(wrong)}")
 
 
-def single(case, t, check, warn):
+def single(case, t, check, warn):  # noqa: C901
     """Visual, historical, territorial and ambiguous single-message scenarios, driven by "expect"."""
     sid, e = case["id"], case.get("expect", {})
     f, ex, hs, s, shown = t["facts"], t["extracted"], t["hypotheses"], t["signals"], t["shown"]
@@ -416,7 +455,9 @@ def single(case, t, check, warn):
         check(has("turk|türk", f.get("bought_in")), "purchase place lost", "state")
         check(t["statuses"].get("country") != "required", "tentative region treated as mandatory", "state")
     if sid == "D08":
-        check(asked and not hs and not shown and not t["catalog"], "blue alone requires clarification")
+        # A question, or the documented reply that a colour alone is not enough to search (it names what would help).
+        check((asked or t["decision"] == "insufficient") and not hs and not shown and not t["catalog"],
+              "blue alone requires clarification")
 
     suggestions(case, t, check)
     if e.get("relevant"):
@@ -460,7 +501,7 @@ def issuer(case, t, check):
             missing_results(t, check, problem, relevant)
 
 
-def discovery(case, t, check, warn, preliminary=False):
+def discovery(case, t, check, warn, preliminary=False):  # noqa: C901
     sid, e, f, s, shown = case["id"], case["expect"], t["facts"], t["signals"], t["shown"]
     check(not s["claims_all"], "unsupported completeness claim")
     check(not s["popularity"], "unsupported popularity claim")
@@ -478,14 +519,25 @@ def discovery(case, t, check, warn, preliminary=False):
 
     pattern = relevant_pattern(e)
 
+    unknown = set()  # an animal (F03) or a scientist (F06), says our model, that our word list does not know
+
     def relevant(i):
-        if claim_of(i) is not None:  # a claim: the theme, and for F03 no bird in what it shows
-            return pattern(i) and not (sid == "F03" and has(BIRDS, design_of(i)))
-        return pattern(i) and not (sid == "F03" and "bird" in TAGS[i])
+        if claim_of(i) is None:
+            return pattern(i) and not (sid == "F03" and "bird" in TAGS[i])
+        if sid == "F03" and shows_bird(claim_of(i)):  # first: whatever else is on it
+            return False
+        if e.get("claimed") and not pattern(i) and claims_theme(claim_of(i), e["claimed"]):
+            unknown.add(i)
+        return pattern(i) or i in unknown
 
     displayed(t, check, relevant, "unrelated item among the examples")
+    check(not unknown, "a design the theme's word list does not know; check it", "review")
     check(len(shown) <= 5, "initial list exceeds five examples")
     if sid == "F08":
+        named = t["overview"].get("currencies")
+        if named:  # what the reply lists; a page without the notes excuses missing cards, never a missing currency
+            check(has("karbovan|kupon|coupon", *named) and has("hryvn", *named),
+                  f"currencies left out of the history: only {', '.join(named)}", "hypotheses")
         currencies = {currency_of(i) for i in shown if relevant(i)}
         if not {"Karbovantsiv", "Hryvnia"} <= currencies:
             if s["transition"] and s["hryvnia"]:
@@ -498,8 +550,7 @@ def discovery(case, t, check, warn, preliminary=False):
         if not any(has(e["theme"], *h.values()) for h in t["hypotheses"]):
             check(False, "candidate descriptions lack recognizable theme evidence", "review")
         if sid == "F03":
-            check(not any(has(r"\bbirds?\b|eagle|penguin|parrot|owl|falcon", h.get("obverse"), h.get("reverse"))
-                          for h in t["hypotheses"]), "bird depicted by proposed candidate", "hypotheses")
+            check(not any(shows_bird(h) for h in t["hypotheses"]), "bird depicted by proposed candidate", "hypotheses")
     if sid == "F10" and len(set(s["dragon_issuers"])) >= 2 and len({issuer_of(i) for i in shown}) < 2:
         check(False, "dragon issuers named beyond the displayed cards need verification", "review")
     elif not shown and s["examples"]:
@@ -516,7 +567,8 @@ def discovery(case, t, check, warn, preliminary=False):
               "fixture" if possible < 2 and t["pages"] else "ranking")
 
 
-def dialogue(sid, n, t, turns, check, warn):
+def dialogue(sid, n, t, opening, turns, check, warn):  # noqa: C901
+    """n: the scripted message this turn answers. opening: the turn that ends the first one, after a neutral reply if any."""
     f, s, hs, shown = t["facts"], t["signals"], t["hypotheses"], t["shown"]
     where, amount, status, themes = place(f), value(f), t["statuses"], t["themes"]
     start, end = f.get("year_from"), f.get("year_to")
@@ -560,9 +612,9 @@ def dialogue(sid, n, t, turns, check, warn):
         check(has("japan", where) and money(f, 1000, "yen|JPY"), "Japanese 1000 yen lost", "state")
         if n == 1:
             displayed(t, check, lambda i: "yen" in tags_of(i), "irrelevant note in first list")
-            if not shown:
+            if not shown and (t.get("follow_up") or not neutral_reply(sid, t)):  # a first question is not the end
                 missing_results(t, check, "no list to reject", lambda i: "yen" in tags_of(i))
-        if n == 2 and turns[0]["shown"]:
+        if n == 2 and opening["shown"]:
             check((s["clarifies"] or t["rejected"]) and not shown and not t["catalog"]
                   and t["intent"] not in ("select", "finish", "new_search"), "rejection did not pause for clues")
         if n == 3:
@@ -570,7 +622,7 @@ def dialogue(sid, n, t, turns, check, warn):
             displayed(t, check, lambda i: "fuji" in tags_of(i), "non-Fuji note displayed first", first=True)
             if not shown:
                 missing_results(t, check, "no Fuji result", lambda i: "fuji" in tags_of(i))
-            repeated = set(shown) & set(turns[0]["shown"])
+            repeated = set(shown) & set(opening["shown"])
             check(all("fuji" in tags_of(i) for i in repeated), "repeated rejected item without new evidence")
     elif sid == "G04":
         required = [h["term"] for h in themes if h["status"] == "required"]

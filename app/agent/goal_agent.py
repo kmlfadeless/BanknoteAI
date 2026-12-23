@@ -34,26 +34,28 @@ start of the chat are shown on the result cards.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
 from app.agent import prompts, replies
+from app.agent.tool_loop import ToolLoop, ToolResult
 from app.services import budget, offers
 from app.services.quota import QuotaRefused
 from app.tools.builtin import GOAL_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 5
 MAX_SHOP_REQUESTS = 3  # provider requests per run (each may add one semantic check of its results)
 MAX_HISTORY_CALLS = 2
+PROVIDERS = {"search_tavily_offers": "tavily", "search_openrouter_offers": "openrouter"}  # by tool
 LANGUAGE_NAMES = {"de": "German", "cs": "Czech", "da": "Danish", "es": "Spanish", "fi": "Finnish", "fr": "French",
                   "hu": "Hungarian", "it": "Italian", "nl": "Dutch", "no": "Norwegian", "pl": "Polish",
                   "pt": "Portuguese", "ro": "Romanian", "sv": "Swedish", "sk": "Slovak", "uk": "Ukrainian",
@@ -62,6 +64,44 @@ LANGUAGE_NAMES = {"de": "German", "cs": "Czech", "da": "Danish", "es": "Spanish"
 STOP_REASONS = ("goal_met", "no_suitable_offers", "results_not_told_apart", "not_sure_enough", "provider_problem",
                 "limit_reached", "nothing_to_do")
 SHOWN = ("relevant_offers_found", "partial_matches_only", "no_relevant_offers")  # the provider answered
+DAILY_LIMIT_REACHED = {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
+
+
+def _in_turn(lock: str):
+    """A GoalJob method that runs one call at a time: a model may ask for several tools in one reply, and their threads
+    would otherwise all read a limit, or the searches made, before any of them counts."""
+    def decorate(method):
+        @functools.wraps(method)
+        def locked(self, *args, **kwargs):
+            with getattr(self, lock):
+                return method(self, *args, **kwargs)
+        return locked
+    return decorate
+
+
+def _shop_query(tool: str, facts: offers.ShopFacts, country: offers.Country, strategy: dict) -> tuple[str, dict]:
+    """(the query, the strategy used). The model picks among the result's own search options; anything else is
+    refused, never searched."""
+    language = strategy.get("language") if strategy.get("language") in offers.LANGUAGES else "local"
+    spelling = str(strategy.get("currency_spelling") or "")
+    if spelling and spelling.casefold() not in {s.casefold() for s in facts.spellings(country)}:
+        raise ToolRefused(tool, "currency_spelling must be one of the search_options", "invalid_arguments")
+    year = str(strategy.get("year_strategy") or "auto")
+    if strategy.get("include_year") is False:
+        year = "none"
+    if year == "auto":
+        year = facts.default_year()
+    if year not in facts.year_options():
+        raise ToolRefused(tool, f"year_strategy must be one of {facts.year_options()} for this result "
+                                "(a year range is never searched as one year of it)", "invalid_arguments")
+    with_reference = bool(strategy.get("include_catalogue_reference", True)) and facts.reference() is not None
+    feature = facts.feature_words(str(strategy.get("feature") or ""))
+    if strategy.get("feature") and not feature:
+        raise ToolRefused(tool, "feature must be a few words of one of search_options.identifying_features",
+                          "invalid_arguments")
+    return facts.query(country, language, spelling, year, with_reference, feature), {
+        "language": language, "currency_spelling": spelling or "usual", "year_strategy": year,
+        "catalogue_reference": with_reference, "feature": bool(feature)}
 
 
 @dataclass
@@ -108,6 +148,9 @@ class GoalJob:
     # Requests of this run that left no offers to show, and why (daily_limit_reached, insufficient_identification):
     # the customer reads our message for each, never a generic one.
     blocked: dict = field(default_factory=dict)  # ref id -> outcome code
+    kept_after: dict = field(default_factory=dict)  # ref id -> the outcome of a search that left the older offers
+    shop_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    history_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     limit_reached: bool = False  # the customer's daily shop limit: no provider is asked again in this run
 
     @property
@@ -146,7 +189,7 @@ class GoalJob:
                 "catalogue_reference_verified": item.facts.reference() is not None,
                 "our_years": item.facts.years or None,
                 "year_strategies": item.facts.year_options(),
-                "identifying_features": item.facts.features(),
+                "identifying_features": item.facts.query_features(),
                 "same_search_facts_as": self.shares_facts_with(item)}
 
     def shares_facts_with(self, item: GoalItem) -> list[int]:
@@ -171,6 +214,7 @@ class GoalJob:
             raise ToolRefused("goals", f"result {number} is not in the list")
         return item
 
+    @_in_turn("history_lock")
     def write_intros(self, numbers: list[int]) -> dict:
         wanted = [self._item(n) for n in dict.fromkeys(numbers)]
         skipped = [{"number": i.number, "reason": "no identification of our own"} for i in wanted if i.facts is None]
@@ -193,6 +237,7 @@ class GoalJob:
                 written.append(item.number)
         return {"outcome": "written" if written else "no_text", "written": written, "skipped": skipped}
 
+    @_in_turn("history_lock")
     def write_detail(self, number: int) -> dict:
         item = self._item(number)
         if item.facts is None:
@@ -221,97 +266,46 @@ class GoalJob:
             log.warning("history writer failed: %s", type(error).__name__)
             return None
 
+    @_in_turn("shop_lock")
     def search_shops(self, provider: str, number: int, strategy: dict) -> dict:
+        """One shop search for one result: the observation for the model. The same search is never sent twice in a
+        chat; the pages of an earlier one are checked again for this result instead."""
         item = self._item(number)
         country = offers.COUNTRIES[self.country]
         tool = f"search_{provider}_offers"
-        language_ = strategy.get("language") if strategy.get("language") in offers.LANGUAGES else "local"
-        spelling = str(strategy.get("currency_spelling") or "")
         base = {"provider": provider, "number": number, "country": country.name}
         if item.facts is None or not item.facts.usable:
             self.blocked[item.ref_id] = "insufficient_identification"
             return base | {"outcome": "insufficient_identification"}
         if self.limit_reached:  # the same limit for both providers: nothing is asked again
-            return base | {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
-        facts = item.facts
-        if spelling and spelling.casefold() not in {s.casefold() for s in facts.spellings(country)}:
-            raise ToolRefused(tool, "currency_spelling must be one of the search_options", "invalid_arguments")
-        year = str(strategy.get("year_strategy") or "auto")
-        if strategy.get("include_year") is False:
-            year = "none"
-        if year == "auto":
-            year = facts.default_year()
-        if year not in facts.year_options():
-            raise ToolRefused(tool, f"year_strategy must be one of {facts.year_options()} for this result "
-                                    "(a year range is never searched as one year of it)", "invalid_arguments")
-        with_reference = bool(strategy.get("include_catalogue_reference", True)) and facts.reference() is not None
-        feature = facts.feature_words(str(strategy.get("feature") or ""))
-        if strategy.get("feature") and not feature:
-            raise ToolRefused(tool, "feature must be a few words of one of search_options.identifying_features",
-                              "invalid_arguments")
-        query = facts.query(country, language_, spelling, year, with_reference, feature)
-        used = {"language": language_, "currency_spelling": spelling or "usual", "year_strategy": year,
-                "catalogue_reference": with_reference, "feature": bool(feature)}
+            return base | DAILY_LIMIT_REACHED
+        query, used = _shop_query(tool, item.facts, country, strategy)
         base["strategy"] = used
         shared = self.shares_facts_with(item)
         key = offers.query_key(provider, query, self.country)
+
         duplicate = None
-        stored = self._candidates(key)
-        # Kept offers answer only for the country they were found for (the key has the country; the kept offers
-        # are replaced when the profile country changes): a search of this country whose offers were replaced by
-        # another country's is made again, or checked again on its pages still in short-term memory.
-        here = country.name
-        mine = self.shop.get(item.ref_id) or {}
-        own = mine.get("country") == here and key in (mine.get("keys") or [])
-        earlier = number if own else stored["number"] if stored else self._searched_by(key)
-        replaced = not (own or stored or earlier is not None) and any(
-            key in (s.get("keys") or []) and s.get("country") != here for s in self.shop.values())
-        if (stored or key in self.searched) and not replaced:
-            if own or (earlier is None and not stored):
+        if earlier := self._earlier_search(item, key):
+            if earlier["answered"]:
                 self._log(item, provider, used, shared, "already_searched", {}, {
-                    "of_result": earlier, "reason": "same_result_same_query" if own
-                    else "earlier_search_not_kept", "request_made": False})
+                    "of_result": earlier["number"], "reason": earlier["answered"], "request_made": False})
                 self._show_kept(item)
                 return base | {"outcome": "already_searched", "same_search_facts_as": shared}
-            if stored:  # ALL of that search's pages, checked again for this result (its own years); the semantic
-                # check's verdicts only where it was told the same about the item (same design words, years, ...)
-                judged = dict(stored.get("judged") or {})
-                jk = offers.judge_key(facts, country)
-                attempt = offers.assess(provider, stored["pages"], facts, country, self._judge(), judged.get(jk))
-                judged[jk] = (judged.get(jk) or {}) | attempt.verdicts
-                self._keep_candidates(key, stored["number"], stored["pages"], judged)
-                duplicate = {"of_result": earlier, "reason": "same_query", "request_made": False,
-                             "checked_again": "candidates"}
-            else:  # its candidates expired with the chat's short-term memory: only the shown offers are left
-                kept_shop = self.shop.get(self.items[earlier].ref_id) or {}
-                attempt = offers.reassess(provider, kept_shop.get("offers") or [], facts, country,
-                                          kept_shop.get("judged_for", ""))
-                duplicate = {"of_result": earlier, "reason": "same_query", "request_made": False,
-                             "checked_again": "kept_offers"}
+            attempt, checked_again = self._check_again(item, provider, key, earlier)
+            duplicate = {"of_result": earlier["number"], "reason": "same_query", "request_made": False,
+                         "checked_again": checked_again}
         else:
             if self.offer_search is None:
                 return base | {"outcome": "provider_unavailable"}
             if self.shop_requests >= MAX_SHOP_REQUESTS:
                 raise ToolRefused(tool, "shop search limit of this step reached", "tool_budget")
-            if self.allowance is not None:
-                try:  # checked and counted in one step: two searches at once cannot both take the last one
-                    self.allowance.reserve(self.user_id, 1)
-                except QuotaRefused:
-                    self._log(item, provider, used, shared, "daily_limit_reached", {}, None)
-                    self.limit_reached = True
-                    self.blocked[item.ref_id] = "daily_limit_reached"
-                    return base | {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
-            sent: list = []  # this call's own requests (the provider client is shared by all chats)
-            pages = self.offer_search.fetch(provider, query, self.country, sent)
-            made = len(sent)
-            self.shop_requests += made
-            if self.allowance is not None and made != 1:  # reserved one; a request not sent is given back
-                (self.allowance.release if made < 1 else self.allowance.add)(self.user_id, abs(made - 1))
-            if isinstance(pages, str):
-                attempt = offers.Attempt(provider, pages)
-            else:
-                attempt = offers.assess(provider, pages, facts, country, self._judge())
-                self._keep_candidates(key, number, pages, {offers.judge_key(facts, country): attempt.verdicts})
+            if not self._reserve_request():
+                self._log(item, provider, used, shared, "daily_limit_reached", {}, None)
+                self.limit_reached = True
+                self.blocked[item.ref_id] = "daily_limit_reached"
+                return base | DAILY_LIMIT_REACHED
+            attempt = self._new_search(item, provider, query, key)
+
         if attempt.outcome in SHOWN and key not in self.searched:
             self.searched.append(key)
         self._log(item, provider, used, shared, attempt.outcome, attempt.diagnostics(), duplicate)
@@ -322,6 +316,70 @@ class GoalJob:
         if duplicate:
             observation["checked_again_from_result"] = duplicate["of_result"]
         return observation
+
+    def _earlier_search(self, item: GoalItem, key: str) -> dict | None:
+        """The same search made before in this chat, or None: a request is needed. {"number": the result it was made
+        for, "stored": its pages while short-term memory has them, "answered": why there is nothing to check again
+        for this result ("" when there is)}.
+        Kept offers answer only for the country they were found for (the key has the country; the kept offers are
+        replaced when the profile country changes): a search of this country whose offers were replaced by another
+        country's is made again, or checked again on its pages still in short-term memory."""
+        here = offers.COUNTRIES[self.country].name
+        stored = self._candidates(key)
+        mine = self.shop.get(item.ref_id) or {}
+        if mine.get("country") == here and key in (mine.get("keys") or []):
+            found = {"number": item.number, "stored": stored, "answered": "same_result_same_query"}
+            return found if stored or key in self.searched else None
+        if stored:
+            return {"number": stored["number"], "stored": stored, "answered": ""}
+        if key not in self.searched:
+            return None
+        number = self._searched_by(key)
+        if number is not None:
+            return {"number": number, "stored": None, "answered": ""}
+        replaced = any(key in (s.get("keys") or []) and s.get("country") != here for s in self.shop.values())
+        return None if replaced else {"number": None, "stored": None, "answered": "earlier_search_not_kept"}
+
+    def _check_again(self, item: GoalItem, provider: str, key: str, earlier: dict) -> tuple[offers.Attempt, str]:
+        """An earlier search checked for this result (its own years), without a request: (the attempt, on what)."""
+        country, stored = offers.COUNTRIES[self.country], earlier["stored"]
+        if stored:  # ALL of that search's pages; the semantic check's verdicts only where it was told the same about
+            # the item (same design words, years, ...)
+            judged = dict(stored.get("judged") or {})
+            told = offers.judge_key(item.facts, country)
+            attempt = offers.assess(provider, stored["pages"], item.facts, country, self._judge(), judged.get(told))
+            judged[told] = (judged.get(told) or {}) | attempt.verdicts
+            self._keep_candidates(key, stored["number"], stored["pages"], judged)
+            return attempt, "candidates"
+        # Its candidates expired with the chat's short-term memory: only the shown offers are left.
+        kept = self.shop.get(self.items[earlier["number"]].ref_id) or {}
+        return offers.reassess(provider, kept.get("offers") or [], item.facts, country,
+                               kept.get("judged_for", "")), "kept_offers"
+
+    def _reserve_request(self) -> bool:
+        """One search of the customer's daily allowance, checked and counted in one step: two searches at once cannot
+        both take the last one. False: used up."""
+        if self.allowance is not None:
+            try:
+                self.allowance.reserve(self.user_id, 1)
+            except QuotaRefused:
+                return False
+        return True
+
+    def _new_search(self, item: GoalItem, provider: str, query: str, key: str) -> offers.Attempt:
+        """The provider request (one is reserved), its pages checked for this result and kept for the others."""
+        sent: list = []  # this call's own requests (the provider client is shared by all chats)
+        pages = self.offer_search.fetch(provider, query, self.country, sent)
+        made = len(sent)
+        self.shop_requests += made
+        if self.allowance is not None and made != 1:  # reserved one; a request not sent is given back
+            (self.allowance.release if made < 1 else self.allowance.add)(self.user_id, abs(made - 1))
+        if isinstance(pages, str):
+            return offers.Attempt(provider, pages)
+        country = offers.COUNTRIES[self.country]
+        attempt = offers.assess(provider, pages, item.facts, country, self._judge())
+        self._keep_candidates(key, item.number, pages, {offers.judge_key(item.facts, country): attempt.verdicts})
+        return attempt
 
     def _candidates(self, key: str) -> dict | None:
         found = self.pages.get(key)
@@ -380,9 +438,17 @@ class GoalJob:
         same_run = bool(kept) and kept.get("run") == self.run and kept.get("country") == country
         if same_run and kept.get("offers") and attempt.outcome != "relevant_offers_found":
             return  # a weaker later answer of this step does not replace offers already found
+        if kept and kept.get("country") == country and kept.get("offers") and not attempt.offers:
+            # Nor does a later message's search that failed or found nothing. Its key is not theirs: `searched` has it
+            # when the provider answered, and a failed one may be made again.
+            self.kept_after[item.ref_id] = offers.SHOWN_OUTCOME.get(attempt.outcome, "failed")
+            if self.placement == "chat":
+                kept["placement"] = "chat"
+            return
         found = attempt.offers
         if same_run and kept.get("offers"):  # another useful search of this run: both kept, best first
             found = offers.combine(kept["offers"], found)
+        self.kept_after.pop(item.ref_id, None)  # found now, after a failure earlier in this step
         keys = list(dict.fromkeys([*((kept or {}).get("keys") or []), key]))
         self.shop[item.ref_id] = {
             "provider": provider, "country": country,
@@ -502,7 +568,9 @@ class GoalJob:
             lines.append(replies.OFFERS_FAILED)
         if shop.get("left_out_elsewhere"):
             lines.append(replies.OFFERS_LEFT_OUT.format(count=shop["left_out_elsewhere"], country=country))
-        if shop.get("run") != self.run:
+        if after := self.kept_after.get(item.ref_id):
+            lines.append(replies.OFFERS_KEPT_AFTER[after])
+        elif shop.get("run") != self.run:
             lines.append(replies.OFFERS_ALREADY)
         elif shop.get("checked_again_from"):
             lines.append(replies.OFFERS_SAME_SEARCH.format(other=shop["checked_again_from"]))
@@ -546,84 +614,68 @@ def _stop(job: GoalJob) -> dict:
             "last_search_outcome": last.get("outcome"), "last_search_quality": last.get("quality")}
 
 
+def instructions(offered: list[str]) -> str:
+    """The system prompt for the tools this run is offered: how to shop only when a shop can be searched."""
+    shopping = prompts.GOAL_SHOPPING if any(name in PROVIDERS for name in offered) else prompts.GOAL_NO_SHOPPING
+    return prompts.GOAL_AGENT.format(shopping=shopping)
+
+
 def run(model, registry: ToolRegistry, context: ToolContext, job: GoalJob) -> GoalRun:
-    """model -> tool calls -> observations (ToolMessages) -> model ... until finish_goals or an answer without a
-    tool call (its words are not shown: the customer reads our fixed English replies). A successful finish_goals
-    ends the run at once: later calls of the same reply are refused before they run (`already_finished`)."""
+    """The shared loop (tool_loop.py) until finish_goals or an answer without a tool call (its words are not shown:
+    the customer reads our fixed English replies). A successful finish_goals ends the run at once: later calls of
+    the same reply are refused before they run (`already_finished`)."""
     context.services["goals"] = job
     configured = job.offer_search.configured() if job.offer_search is not None else {}
-    providers = {"search_tavily_offers": "tavily", "search_openrouter_offers": "openrouter"}
     # A provider that is not configured here is not offered (its tool would only report provider_unavailable), and
     # the shop tools only when buying is a goal or the customer asked (measured: about 900 tokens a call otherwise).
     shopping = bool(job.wants.get("buy")) or job.event.get("goal") == "buy"
     tools = [t for t in registry.offered(context, GOAL_AGENT_TOOLS)
-             if t.name not in providers or (configured.get(providers[t.name]) and shopping)]
+             if t.name not in PROVIDERS or (configured.get(PROVIDERS[t.name]) and shopping)]
     names = [t.name for t in tools]
     result = GoalRun()
-    if not any(n in names for n in ("write_history_intros", "write_history", "search_tavily_offers",
-                                    "search_openrouter_offers")):
+    if not any(n in names for n in ("write_history_intros", "write_history", *PROVIDERS)):
         result.outcome = "no_tools"
         return result
-    bound = model.bind_tools(tools)
-    messages = [SystemMessage(prompts.GOAL_AGENT), HumanMessage(job.brief())]
-    turn = budget.current()
-    for _ in range(MAX_ROUNDS):
-        if turn is not None:
-            try:
-                turn.charge("model_calls")
-            except budget.BudgetExhausted:
-                result.outcome, result.stop = "budget_exhausted", _stop(job)
-                return result
-        try:
-            reply: AIMessage = bound.invoke(messages)
-        except Exception as error:  # the list stays as it is; nothing is lost
-            log.warning("goals model failed: %s", type(error).__name__)
-            result.outcome, result.stop = "provider_error", _stop(job)
-            return result
-        result.model_calls += 1
-        messages.append(reply)
-        if not reply.tool_calls:
-            result.stop = _stop(job)
-            return result
-        for call in reply.tool_calls:
-            name, code = known_tool(call["name"], registry.names()), ""
-            try:
-                if call["name"] not in names:
-                    raise ToolRefused(call["name"], "not a tool of this step", "not_offered")
-                if job.finish is not None:  # nothing runs after finish_goals: no budget, request or allowance used
-                    raise ToolRefused(call["name"], "the goals step is finished", "already_finished")
-                observation = registry.call(call["name"], call.get("args") or {}, context)
-                status = "ok"
-            except ToolRefused as error:
-                observation, status, code = {"refused": error.reason}, "refused", error.code
-            except Exception as error:
-                log.warning("goals tool %s failed: %s", name, type(error).__name__, exc_info=True)
-                observation, status = {"error": type(error).__name__}, "error"
-            step = {"tool": name, "outcome": status}
-            if isinstance(observation, dict) and isinstance(observation.get("outcome"), str):
-                step["result"] = observation["outcome"].split(";")[0][:40]
-            if isinstance(observation, dict) and observation.get("provider"):
-                step["provider"] = observation["provider"]
-            if status == "ok" and job.diagnostics and call["name"] in providers:
-                step["search"] = job.diagnostics[-1]
-            if status == "ok" and call["name"] == "finish_goals" and job.finish:
-                step["reason"] = job.finish["reason"]
-            elif code == "already_finished":  # blocked before it ran: visible in the developer log
-                step["reason"] = code
-            result.steps.append(step)
-            messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                        tool_call_id=call["id"], name=call["name"],
-                                        status="success" if status == "ok" else "error"))
-        if job.finish is None and (done := job.nothing_left()):
-            job.finish = {"reason": "goal_met", "numbers": done, "by": "program"}  # no round just to say so
-        if job.finish is None and job.limit_reached and job.event.get("goal") == "buy":
-            # Where to buy, and today's shop limit is used up: nothing is left to decide (no round to say so)
-            job.finish = {"reason": "limit_reached", "numbers": [job.event.get("number")], "by": "program"}
+    loop = ToolLoop("goals", model, tools, registry, context, instructions(names), job.brief(), MAX_ROUNDS,
+                    tracebacks=True)
+    while calls := loop.next_calls():
+        for call in calls:  # nothing runs after finish_goals: no budget, request or allowance used
+            done = loop.run_tool(call, refused="the goals step is finished" if job.finish is not None else None)
+            result.steps.append(_step(done, job))
+        _finish_by_program(job)
         if job.finish is not None:
-            result.stop = _stop(job)
-            return result
-    result.outcome, result.stop = "round_limit", _stop(job)
+            loop.outcome = "finished"
+            break
+    # An answer without a tool call ends the step too: its words are not shown.
+    result.outcome = "finished" if loop.outcome == "no_decision" else loop.outcome
+    result.model_calls, result.stop = loop.model_calls, _stop(job)
     return result
+
+
+def _step(done: ToolResult, job: GoalJob) -> dict:
+    """One tool call for the developer log: outcome, provider and reason codes, never the arguments."""
+    step = {"tool": done.name, "outcome": done.status}
+    seen = done.observation if isinstance(done.observation, dict) else {}
+    if isinstance(seen.get("outcome"), str):
+        step["result"] = seen["outcome"].split(";")[0][:40]
+    if seen.get("provider"):
+        step["provider"] = seen["provider"]
+    if done.status == "ok" and job.diagnostics and done.name in PROVIDERS:
+        step["search"] = job.diagnostics[-1]
+    if done.status == "ok" and done.name == "finish_goals" and job.finish:
+        step["reason"] = job.finish["reason"]
+    elif done.code == "already_finished":  # blocked before it ran: visible in the developer log
+        step["reason"] = done.code
+    return step
+
+
+def _finish_by_program(job: GoalJob) -> None:
+    """After a round: end the step when nothing is left to decide (no model round just to say so)."""
+    if job.finish is None and (done := job.nothing_left()):
+        job.finish = {"reason": "goal_met", "numbers": done, "by": "program"}
+    if job.finish is None and job.limit_reached and job.event.get("goal") == "buy":
+        # Where to buy, and today's shop limit is used up.
+        job.finish = {"reason": "limit_reached", "numbers": [job.event.get("number")], "by": "program"}
 
 
 # --- From the chat's results to the agent's items (our own data only) ---------------------------------------------

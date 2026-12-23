@@ -17,7 +17,7 @@ single prompt cannot do that (it cannot query the catalog, it would invent catal
 to a request budget). A fully autonomous agent would be too expensive and could leak catalog data. BanknoteAI therefore
 uses a **LangGraph state machine with a few bounded tool-calling agents at the points where judgement is needed**:
 
-- the graph (`app/agent/graph.py`) owns the conversation state, the buttons, permissions, privacy and limits, and
+- the graph (`app/agent/graph.py`, its nodes in `app/agent/nodes/`) owns the conversation state, the buttons, permissions, privacy and limits, and
   routes with plain Python functions;
 - five places hand a decision to a model that chooses its own tools (search, review, ranking, goals, questions);
 - everything that can be computed (country names, years, face-value units, the comparison of records with
@@ -32,11 +32,12 @@ uses a **LangGraph state machine with a few bounded tool-calling agents at the p
   PostgreSQL checkpointer, thread id = chat id. It holds our own data only (criteria, objective, hypotheses,
   `ResultRef`s, agent reports); catalog records live in the per-process short-term memory (below).
 - **Nodes and conditional edges**: 47 nodes (26 steps, 21 reply nodes that end the run); every conditional edge is a `route_*` function over the state
-  (no LLM). The agents' choices reach the routing only through state fields the server sets after checking them
+  (`app/agent/routing.py`, no LLM). The agents' choices reach the routing only through state fields the server sets after checking them
   (`search_decision`, `agent_question`, `review_next`, `held_hits`, ...).
 - **Run context**: user id, chat id and the enabled tools come as LangGraph `context` (`ChatContext`), not as state.
 - **Agents inside nodes**: the search, review, ranking and goals agents are explicit tool-calling loops
-  (`model.bind_tools` + `ToolMessage` observations) inside a node; the question agent is LangChain's `create_agent`
+  (`model.bind_tools` + `ToolMessage` observations) inside a node, all four on one shared `ToolLoop`
+  (`app/agent/tool_loop.py`); the question agent is LangChain's `create_agent`
   with middleware. Each loop has its own round limit and charges the run's `TurnBudget`.
 
 ## Where models are used
@@ -57,8 +58,8 @@ Two kinds of model calls, both through OpenRouter (`app/agent/llm.py`, one model
 | tool-calling agents | search, review, ranking, goals, questions | tool calls; see the next table | see below |
 
 A structured answer cut off at the output limit gets one shorter retry (`IDENTIFY_SHORTER`, `OVERVIEW_SHORTER`),
-never more. The prompts are in `app/agent/prompts.py`; what customers read (fixed replies, labels) is in
-`app/agent/replies.py`.
+never more. The prompts are in `app/prompts/v<version>.yaml` ([prompts.md](prompts.md)); what customers read (fixed
+replies, labels) is in `app/agent/replies.py`.
 
 ## The five tool-calling agents
 
@@ -75,7 +76,7 @@ never more. The prompts are in `app/agent/prompts.py`; what customers read (fixe
 For every agent the server first decides **which tools may be offered** (`ToolRegistry.offered`: deployment, phase,
 dependencies, the agent's group, plus run-specific filters such as "no photo, no `compare_with_photo`"). The model is
 bound to exactly those tools and receives a JSON **brief** with our own data (the objective, the customer's facts,
-our hypotheses, the numbered search options or the list's labels). Then the loop is:
+our hypotheses, the numbered search options or the list's labels). Then the shared loop (`app/agent/tool_loop.py`) is:
 
 1. the model answers with tool calls (it selects tools and arguments; the brief and the tools' docstrings and
    `Field` descriptions are all it knows about them);
@@ -83,14 +84,23 @@ our hypotheses, the numbered search options or the list's labels). Then the loop
    (enabled, phase), charges `tool_calls` to the turn budget, validates the arguments against the Pydantic schema
    and runs the tool, whose own checks may refuse it too (for example "one catalog lookup per message", "this
    question was asked before", "not a list number");
-3. the result, or a refusal `{"refused": reason}`, or an error `{"error": type}`, goes back as a `ToolMessage`;
+3. the result, or a refusal `{"refused": reason}`, or a failure (`tool_failed`, our words, never the exception), goes back as a `ToolMessage`;
 4. the model reads the observation and decides again: another tool, a different strategy, ask, or stop.
 
 The loop ends at the first **settled decision** (a catalog lookup, `ask_customer` or `finish_without_catalog` in the
 search step; a review decision; `finish_ranking`; `finish_goals`), at an answer without a tool call, or at the round
-limit. Later calls of the same reply are refused before they run (in the ranking and goals steps with the reason code
-`already_finished`): no tool budget, provider request or allowance is used. A refused `finish_goals` ends nothing. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
-`budget_exhausted`, `round_limit`). One call traced end to end: [tools.md](tools.md#one-tool-call-end-to-end-search_catalog-in-the-search-step).
+limit. Later calls of the same reply are refused before they run, in all four agents (reason code `already_finished`, logged by the
+ranking and goals steps): no tool budget, provider request or allowance is used. A refused `finish_goals` ends nothing. Failures are outcomes, never silently turned into decisions (search: `no_decision`, `provider_error`,
+`budget_exhausted`, `round_limit`).
+
+| `ToolLoop` does | The agent's own `run` does |
+|---|---|
+| charges `model_calls` once per round, before the provider is asked | which tools it offers, its brief and its round limit |
+| runs a call: offered? then the registry's checks; refusals, failures, `ToolMessage`s | says when nothing may run any more (`refused=`) and when the job is decided |
+| ends at a failure (also a missing or malformed reply: `provider_error`, and none of its calls runs), an answer without a tool call, or the round limit | its own steps for the developer log, and its outcome |
+| logs types and known tool names only | ranking: the whole loop with tracing off; goals: tracebacks of failed tools in the redacted log |
+
+The question agent stays on LangChain's `create_agent`. One call traced end to end: [tools.md](tools.md#one-tool-call-end-to-end-search_catalog-in-the-search-step).
 
 ## What the models decide, and what code decides
 
@@ -175,8 +185,13 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
   photo showed), narrowed to their face value, covers the same hypotheses (`lookup.stronger_page`, `not_now` in the
   options, refused in `SearchJob`). Catalogue numbers are not printed on an item; the model's number is a recollection.
 - **Never pay twice**: an equivalent request already made in the chat (same plan, same title words; for a text search
-  also the same criteria) is not sent again (`searched_keys`); its page is ranked again from short-term memory
-  while there (`searched_pages`, up to 6 non-empty pages), and an empty page is remembered for the whole chat.
+  also the same criteria) is not sent again (`searched_keys`) while its page, or its empty answer, is in short-term
+  memory (`searched_pages`, up to 6 non-empty pages): the page is ranked again instead. Once it has expired (an hour
+  without activity), asking again is a new request, with the turn's budget and the daily and monthly limits as usual.
+  This includes a catalogue number the agent looks up on its own (`search_by_catalog_number`): asked for again, its
+  records come from short-term memory without a request, and the tool refuses while an empty answer is remembered.
+  The same holds for `title_words` (`search_catalog`, `search_again`): the same words and criteria are one request.
+  A number lookup sends no years, so the same number and country is one request whatever the years.
 - **After a model failure** (`no_decision`, `provider_error`, `budget_exhausted`, `round_limit`) a
   deterministic search runs only in the two documented safe cases (`search_flow.safe_fallback`): the customer's own
   catalogue number, or one page of the country the customer named. Otherwise no request, and the reply says so.
@@ -199,13 +214,14 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
   `ai-…` = a hash of the whole claim, no N#, no link, "AI suggestion · not verified in the catalog"). In a discovery
   search they fill the list up to 5 cards (`presentation.THEMATIC_MAX`); when identifying one item they are shown
   only when no catalog record is presented. A suggestion the customer's own facts contradict
-  (`search_flow.candidate_conflicts`) is not offered.
+  (`search_results.candidate_conflicts`) is not offered.
 - **Check in catalog** (a button under an AI suggestion, `verify_candidate`): ONE targeted lookup for that
   suggestion (its own catalogue number, else its country's page for its years; never a text search), free when the
-  same page is still in short-term memory. The card is updated in place with the matched record's N#, what it
-  confirms and what it contradicts, or "not found in the catalog".
+  same page is still in short-term memory. The card is updated in place with the matched record's N# and what it
+  confirms, or "not found in the catalog". A record that contradicts what the customer said is not linked: the reply
+  says what does not fit.
 
-Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-and-catalog-matches-one-result-list-search_flowai_suggestions-verify_candidate).
+Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-and-catalog-matches-one-result-list-search_resultsai_suggestions-verify_candidate).
 
 ## Merging evidence from several photos and answers (`app/agent/evidence.py`)
 
@@ -251,7 +267,7 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
    facts never stays before one that breaks fewer (a field the customer is unsure of or only prefers,
    `SearchObjective.soft_fields`, is never counted as broken), and a result of another design never stays before one of the
    photo's design; beside a same-design result, results of a reliable other-design verdict move to "Show the
-   others" and are not saved (`search_flow._by_photo_design`). Without such a photo the model's order stands.
+   others" and are not saved (`search_results._by_photo_design`). Without such a photo the model's order stands.
 
 ### The photo comparison and the picture checks
 
@@ -264,7 +280,7 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
   refused with `photo_comparison_unavailable` (never confused with "no photo"). A comparison refused in the program's
   own first check (also `photo_unreadable`) cannot succeed later in the run: the tool is not offered to the model, the
   brief says `customer_photo_available: true, photo_comparison: failed`, and the log's `photo_comparison` has the code. Measurements and limits:
-  [tools.md](tools.md#photo-comparison-measurements-21-dec-2026).
+  [tools.md](tools.md#photo-comparison-how-the-thresholds-were-chosen).
 - **Wikimedia Commons pictures** are separate: matched to an item by file name only (face value, years, currency or
   country, kind; a Pick number decides alone), then compared with the catalog's picture in memory: alike by a
   difference hash plus colour layout (two tiers) or by 25 ORB matched points (`COMMONS_SAME_DESIGN`). A picture that
@@ -276,12 +292,13 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
 
 - The customer's certain words beat our model's readings; a hedged place ("I think it is German") stays uncertain;
   uncertain and preferred values only order the list, never contradict.
-- A record that contradicts the customer's fact (a 1 ruble coin for "1 kopeika") is only considered while another
-  record fits without contradiction; with nothing that fits, near misses are shown with their conflicts.
+- A record that contradicts the customer's fact (a 1 ruble coin for "1 kopeika") is never listed as a match or saved in
+  Found, also when nothing else fits. The review agent learns what did not fit; the customer can ask to see the
+  others. Only the record of their own catalogue number is shown, with its conflicts, and saved on request.
 - A described side on the other side of the record is a flag, never a reason to drop a result.
 - An inconclusive photo comparison moves nothing; a free picture found is no evidence when identifying one item.
 - **More details** re-ranks the full record and says when it contradicts the face value, the unit our model expected
-  or a ruled-out design, or when the design could not be checked (`search_flow.recheck`).
+  or a ruled-out design, or when the design could not be checked (`search_results.recheck`).
 - Several equally good records for one hypothesis make the outcome `ambiguous`: the review agent can ask a
   distinguishing question but may not search again (another page cannot tell them apart).
 
@@ -313,7 +330,9 @@ not commands: the agent decides whether and how to act.
 - **The query is built by the server** (`ShopFacts.query`) from permitted facts: issuer, face value, a currency
   spelling from the offered list, the year strategy (`exact`, `range` written as "2004-2016", `none`; a range is
   never searched as one year), the catalog record's own Pick / KM number as a verified reference (never a number our
-  model only guessed), up to five words of one identifying feature of our identification, "banknote"/"coin" and the
+  model only guessed), up to five words of one identifying feature of our identification (a name of several words is
+  one feature, "Brandenburger Tor"; it and the face value with its currency, "0 Euro", stay whole whatever other word
+  of the query repeats them), "banknote"/"coin" and the
   purchase words of the profile country. The profile country defaults to **Germany** (`offers.DEFAULT = "DE"`); it is
   read from Settings, never inferred.
 - **Without a Numista match or a face value** (an AI suggestion, a token): `ShopFacts.usable` needs the issuer and a
@@ -330,8 +349,8 @@ not commands: the agent decides whether and how to act.
   is a conflict); a relevant offer needs positive evidence (our face value, and our year or the exact reference).
   Then the **semantic check** (`OFFER_CHECK`, one model call per search, at most 8 pages, titles and snippets as
   untrusted data): `page` (single offer?), `same_item` (`exact`, `same_type`, `other_issue`, `no`, `unclear`),
-  `status` (sold?), `market`. A page it left out is not shown; if it is unavailable, what our title checks accept is
-  shown as *variant not confirmed* with `checked: false`.
+  `status` (sold?), `market`. A page it left out, or never read (beyond those 8), is not shown; if it is unavailable,
+  what our title checks accept is shown as *variant not confirmed* with `checked: false`.
 - **Exact issue vs variant not confirmed**: `exact_issue` only with a known face value of ours (a zero face value,
   as on souvenir notes, is known) and the exact catalogue number or a stated year equal to our one year (or a
   one-year catalog entry); without a face value, a matching catalogue number or year still shows the offer, labelled
@@ -342,8 +361,11 @@ not commands: the agent decides whether and how to act.
   unknown (labelled *location not confirmed*); pages not available to the country are left out and counted.
 - **Deduplication and combining**: one page per shop after the checks (`_one_per_site`), and the offers of several
   useful searches of one run are combined per result (`offers.combine`: one per shop, best first by
-  `offers.offer_rank` = market, exact issue, page checked, price stated; at most 6). A weaker later answer changes
-  nothing; a new run starts its own list. Prices only when the page states exactly one price (not shipping).
+  `offers.offer_rank` = market, exact issue, page checked, price stated; at most 6). A later search that
+  failed or found nothing changes nothing, in the same run or a later one (the message says why older offers are shown);
+  useful offers of a new run replace the older ones. Prices only when the page states exactly one price (not shipping),
+  whole: an amount that can be read in two ways is not shown. Face values are compared as numbers (`100.000 Mark` is
+  100000 Mark; "100 Dollars" is not 100 Trillion).
 - **Reuse**: a search already made in the chat (same provider, query and country: `offers.query_key`) is never sent
   again. For the same result its kept offers are the answer; for another result with the same search facts
   (`ShopFacts.fingerprint`, e.g. two catalog entries of one hypothesis) all the earlier search's pages are checked
@@ -356,7 +378,8 @@ not commands: the agent decides whether and how to act.
   is for logs only, so a concurrent search of another chat is never charged here. The customer's daily shop
   allowance is **reserved atomically before the request** (`ModelAllowance.reserve`: a lock in memory, one
   conditional upsert in PostgreSQL) and released when nothing was sent, so two searches at once cannot both take
-  the last one. At most 3 provider requests per goals run.
+  the last one. At most 3 provider requests per goals run; tools the model calls together run one at a time
+  (`goal_agent._in_turn`), so the limit and "never the same search twice" hold for them too.
 - **Customer-facing limit messages** (fixed English texts in `replies.py`): the customer's daily limit with the hours
   until midnight UTC (`SHOP_DAILY_LIMIT`; after it no provider is tried again in the run and a Where to buy run ends
   in code with `limit_reached`), one provider's own quota (`SHOP_PROVIDER_QUOTA`), a temporary failure
@@ -397,9 +420,24 @@ and the chats themselves. See [agent-graph.md](agent-graph.md#database-postgresq
 
 ## Failures and unavailable providers
 
-- **Model**: a provider error, an exhausted budget or no decision is an outcome. Search: the safe fallback or no
+- **Model calls outside the agents** (`LlmBrain`): a provider error, a timeout, an invalid, cut-off or missing answer is
+  logged by type, recorded for the developer log and returned as None; the graph goes on:
+
+  | Call | Without an answer |
+  |---|---|
+  | message reader | a fixed reply asks to send the message again; search, list, open question and kept results stay |
+  | clarifying question | a fixed question about the most useful missing details |
+  | identification | the hypotheses made from the same facts stay (else none); the search runs |
+  | currency overview | the search runs without it |
+
+- **Agents**: a provider error, an exhausted budget or no decision is an outcome. Search: the safe fallback or no
   request; review: the list is shown as it is; ranking: the earlier order stays; goals: the list stays, a requested
-  run says why; QA: middleware turns tool errors into observations and an empty answer into a fixed reply.
+  run says why; QA: a failed answer or its model limit gives a fixed reply, and a question kept for later stays kept.
+- **Tools**: a model is told our own code and words (`tool_failed`, `invalid_arguments`, `tool_budget`, ...), never an
+  exception's text or type, nor LangChain's own error text (it quotes the arguments). Tool names in logs pass
+  `known_tool()`: a name a model made up is logged as `unknown_tool`.
+- **A run that fails with an error of ours** answers "try again". What it had used is counted (below), and the button that
+  started it is not pressed again by the next message (`RUN_INPUTS` in `state.py`).
 - **Catalog (Numista)**: unavailable, quota exhausted (monthly allowance minus reserve, per-customer daily limit) or
   switched off: `report_search_error` with our own message; a failed request is not remembered and may be repeated.
   Without `NUMISTA_API_KEY` a demo catalog ("Demo Republic") is used.
@@ -408,7 +446,7 @@ and the chats themselves. See [agent-graph.md](agent-graph.md#database-postgresq
   that is not configured is not offered. The semantic check failing falls back to the deterministic checks.
 - **Pictures**: Commons "too busy" is retried twice (after 1 s and 2.5 s), then a lookup by file-name prefix, else
   no pictures; the catalog picture host refusing us pauses picture checks for 10 minutes.
-- **Photos**: a failed reading is recorded as `timeout`, `provider_error` or `invalid_output` (`photo_failures`),
+- **Photos**: a failed reading is recorded as `timeout`, `provider_error`, `invalid_output` or `no_answer` (`photo_failures`),
   with no automatic retry; unreadable photos get a reply saying why.
 - **Concurrency**: at most 2 actions per customer run at once (`MAX_RUNNING_PER_USER`); a third gets a "please
   wait" message.
@@ -426,8 +464,8 @@ and the chats themselves. See [agent-graph.md](agent-graph.md#database-postgresq
 | goals run | 3 provider requests, 2 history writer calls | `goal_agent` |
 | clarification | 3 rounds, each field once per mode | `state.py`, `dialogue.py` |
 | results | 8 shown when identifying (more: one question first while rounds are left), 5 cards in a discovery list (records and AI suggestions together), 5 examples in an overview (the rest under "Show the others") | `state.py`, `presentation.py`, `graph.py` |
-| per customer and UTC day | `NUMISTA_USER_DAILY_LIMIT` 40 catalog requests, `LLM_USER_DAILY_LIMIT` 150 model calls, `OFFERS_USER_DAILY_LIMIT` 100 shop searches | `config.py`, `quota.py` |
-| Numista per month | `NUMISTA_MONTHLY_LIMIT` 2000 minus `NUMISTA_SAFETY_RESERVE` 100 | `quota.py` |
+| per customer and UTC day | 300 catalog requests, 150 model calls, 100 shop searches (`limits.*.customer_daily`) | `config.yaml`, `quota.py` |
+| Numista per month | 2000 minus a reserve of 100 (`limits.numista`) | `config.yaml`, `quota.py` |
 | message length | 2,000 characters | `service.py` |
 
 The model-call allowance is checked before an action and counted after it (so it can be exceeded by at most the
@@ -440,6 +478,13 @@ graph node, or the call's own `usage_role` such as `offer_check`, `history_write
 as OpenRouter reports it (never guessed; calls without a cost make the total "incomplete"). Provider web searches are
 counted separately (`openrouter_web_search` with its tokens and cost, `tavily_search` in credits). Totals per message
 and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). Shown in the developer log.
+Where the answer says so, each role also has `providers` (who served the calls, e.g. `{"Google": 2, "unknown": 1}`),
+`tokens_cached` and `tokens_reasoning`, with the number of calls that reported them (`cached_known_calls`,
+`reasoning_known_calls`). They are parts of `tokens_in` and `tokens_out`, never added to them. Not reported is unknown
+(`null`), not 0; records from before these fields count as unknown.
+Every record names the active prompt version (`prompt_version`). A run that fails is counted like any other, in the
+usage (`failed: true`) and in the customer's daily allowance; so is an answer cut off at the output limit, which is
+paid. A usage store that is down costs the record, never the answer.
 
 ## Developer log and LangSmith
 
@@ -449,9 +494,9 @@ and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). S
   tools offered, steps with outcomes and refusal codes such as `no_customer_photo`, `photo_comparison_unavailable`,
   `invalid_arguments`, `not_in_list`), the ranking's photo checks (numbers only), each shop search's strategy,
   duplicate handling, market counts, quality and the goals run's `stop` reason; the results table, usage totals,
-  failures. Our own data only, through the central redaction.
+  failures; the active prompt version and the one each turn ran with. Our own data only, through the central redaction.
 - **LangSmith** (optional, `LANGSMITH_TRACING=true`): every graph node, model call and tool call, one thread per
-  chat, redacted by `app/services/redaction.py`. Not traced: the ranking agent's model and tool calls (they carry the
+  chat, with the prompt version as metadata (`prompt_version`), redacted by `app/services/redaction.py`. Not traced: the ranking agent's model and tool calls (they carry the
   results' names and years; one metadata-only `ranking_agent` run instead) and the vision calls (the photos; a
   metadata-only run instead).
 
@@ -460,6 +505,10 @@ and per chat, by role (`by_role`: calls, tokens, cost, errors, largest input). S
 - **Numista data** stays in short-term memory. No model gets an N# or a record link; no tool returns catalog text.
   The one exception (the site owner's decision, D27): the ranking agent gets each shown result's title, years and
   Pick / KM number, untraced. The question agent and the history writer get only our own identification.
+- **Instructions and data** are separate messages: text of the customer, a photo, a page or another model is never part of
+  a system prompt, and the prompts say it is not an instruction ([prompts.md](prompts.md#instructions-and-data-are-kept-apart)).
+  A model that follows an injected instruction anyway can still only call the tools of its run, on the items of its
+  list, within the turn's budget; the registry checks each call.
 - **Web pages** from shop searches are untrusted: shown to the customer and kept with the chat, sent only to the
   semantic check (as data); the agents see sites, matched facts and reason codes, never page text, so instructions
   on a page cannot reach them.

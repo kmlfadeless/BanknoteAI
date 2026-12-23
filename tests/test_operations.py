@@ -1,9 +1,11 @@
 """Usage and cost reporting, model choice, help, and the lifecycle of short-term memory."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
@@ -168,6 +170,58 @@ def test_without_flask_secret_key_the_app_starts_only_in_debug_mode_or_tests():
         DEBUG = True
 
     assert create_app(Debug).config["SECRET_KEY"] == "dev-insecure-key"
+
+
+LONG_ENOUGH = "a" * 64
+
+
+@pytest.mark.parametrize("key, database, named", [
+    ("change-me", "", "FLASK_SECRET_KEY"), (" Change-Me ", "", "FLASK_SECRET_KEY"), ("ci-only", "", "FLASK_SECRET_KEY"),
+    (" " * 40, "", "FLASK_SECRET_KEY"), ("x" * 31, "", "FLASK_SECRET_KEY"),
+    (LONG_ENOUGH, "postgresql://banknote:change-me@db:5432/banknote", "DATABASE_URL"),
+    (LONG_ENOUGH, "", ""), (LONG_ENOUGH, "postgresql://banknote:9f2c@db:5432/banknote", "")])
+def test_production_refuses_known_or_short_secrets_and_never_prints_them(key, database, named):
+    from app import check_secrets, create_app
+
+    settings = {"SECRET_KEY": key, "DATABASE_URL": database}
+    if not named:
+        check_secrets(settings)
+        return
+    production = type("Production", (), settings | {"DEBUG": False, "TESTING": False, "OPENROUTER_API_KEY": ""})
+    with pytest.raises(RuntimeError, match=named) as refused:
+        create_app(production)
+    assert key.strip() not in str(refused.value) or not key.strip()
+    local = type("Local", (), settings | {"DEBUG": True, "TESTING": False, "OPENROUTER_API_KEY": ""})
+    assert create_app(local).config["SECRET_KEY"] == key  # .env.example works for local development
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.skipif(not (ROOT / "Dockerfile").is_file(), reason="not in the image: checked in the repository's test runs")
+def test_the_production_image_gets_the_app_only_and_the_local_app_no_visitors():
+    stages = (ROOT / "Dockerfile").read_text(encoding="utf-8").split("\nFROM ")
+    app = next(stage for stage in stages if stage.startswith("base AS app"))
+    copied = [line for line in app.splitlines() if line.startswith(("COPY", "ADD")) and "--from=deps" not in line]
+    assert copied == ["COPY config.py config.yaml wsgi.py ./", "COPY app ./app"]
+    assert stages[-1].startswith("app AS production")
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    ports = [port for service in compose["services"].values() for port in service.get("ports", [])]
+    assert ports == ["127.0.0.1:${APP_PORT:-5000}:5000"]
+    assert 'host="127.0.0.1"' in (ROOT / "wsgi.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not (ROOT / ".github").is_dir(), reason="not in the image: checked in the repository's test runs")
+def test_only_the_publishing_job_may_write_and_it_runs_no_code_of_the_repository():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    assert workflow["permissions"] == {"contents": "read"}
+    writers = {name for name, job in jobs.items() if "write" in (job.get("permissions") or {}).values()}
+    assert writers == {"publish"} and jobs["publish"]["permissions"] == {"packages": "write"}
+    assert not any("checkout" in step.get("uses", "") for step in jobs["publish"]["steps"])
+    for name in ("publish", "deploy"):
+        assert "refs/heads/main" in jobs[name]["if"] and "kmlfadeless/BanknoteAI" in jobs[name]["if"]
+    assert jobs["publish"]["needs"] == "image" and jobs["deploy"]["needs"] == "publish"
 
 
 def test_a_customer_gets_a_daily_limit_of_ai_model_calls():

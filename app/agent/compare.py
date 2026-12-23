@@ -29,7 +29,7 @@ from datetime import date
 from typing import Protocol
 
 from app.agent import countries
-from app.agent.catalog import words, years_overlap
+from app.agent.catalog import issuer_codes, words, years_overlap
 from app.agent.schemas import Identification, ItemDetails
 from app.domain.denomination import compare_denominations, unit_of_record
 from app.domain.ranking import normalize_number
@@ -76,7 +76,7 @@ class LocalComparator:
                 reasons.append(f"same {name}")
         ours = countries.find_places(identification.country)
         code = countries.identify_issuer(item.country)
-        if code and code in ours.countries:
+        if issuer_codes(item) & set(ours.countries):
             score += 2
             reasons.append("same country")
         elif code and (code in ours.related or any(code in (countries.country(c).related if countries.country(c)

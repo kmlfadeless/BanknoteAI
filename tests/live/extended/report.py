@@ -4,9 +4,10 @@ import json
 import re
 import subprocess
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
+from app.agent import prompts
 from tests.live import budget
 from .checks import RUBRIC, SOFT
 
@@ -93,8 +94,8 @@ def dataset_sha256():
 def write_report(rows, model, directory=HERE / "reports", run="live", extra=None, suffix=""):
     """A new file per call (exclusive creation). run: "live" (fresh model calls) or "replay" (re-scored)."""
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + suffix + ".json")
-    data = {"run": run, "model": model, "rubric_version": RUBRIC, "git_commit": git_commit(),
+    path = directory / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ") + suffix + ".json")
+    data = {"run": run, "model": model, "prompt_version": prompts.version(), "rubric_version": RUBRIC, "git_commit": git_commit(),
             "dataset_sha256": dataset_sha256(), **(extra or {}), "summary": rates(rows), "scenarios": rows}
     with path.open("x", encoding="utf-8") as output:
         json.dump(data, output, ensure_ascii=False, indent=2)

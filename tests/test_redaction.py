@@ -134,6 +134,89 @@ def test_traces_go_through_the_redacting_client(monkeypatch):
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setattr(run_trees, "get_cached_client", lambda **kwargs: seen.update(kwargs))
     assert redaction.install_tracing() is True
-    assert set(seen) == {"hide_inputs", "hide_outputs", "hide_metadata"}
+    assert set(seen) == {"hide_inputs", "hide_outputs", "hide_metadata", "anonymizer"}
     traced = {"messages": [TEXTS[1]], "metadata": {"email": SENTINELS["email"]}}
     assert all(leaked(json.dumps(hook(traced))) == [] for hook in seen.values())
+
+
+# --- What a real LangSmith client would send (its HTTP request is replaced) -------------------------------------------
+@pytest.fixture
+def sent(monkeypatch):
+    """The app's own client settings on a real client; `sent()`: every request body so far, as text."""
+    import langsmith
+    from langsmith import run_trees
+
+    settings, bodies = {}, []
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setattr(run_trees, "get_cached_client", lambda **kwargs: settings.update(kwargs))
+    redaction.install_tracing()
+    client = langsmith.Client(api_url="https://langsmith.invalid", api_key="x", auto_batch_tracing=False, **settings)
+
+    def request(self, method, path, request_kwargs=None, **kwargs):
+        bodies.append((request_kwargs or kwargs).get("data") or b"")
+    monkeypatch.setattr(langsmith.Client, "request_with_retries", request)
+    with langsmith.tracing_context(enabled=True, client=client):
+        yield lambda: b"\n".join(bodies).decode("utf-8")
+
+
+def test_the_error_of_a_traced_step_is_redacted_too(sent):
+    from langsmith import traceable
+
+    @traceable
+    def step(question):
+        raise ValueError(f"answer for {SENTINELS['email']} with {SENTINELS['openrouter']}")
+    with pytest.raises(ValueError, match="answer for"):
+        step(TEXTS[0])
+    assert "ValueError" in sent() and "answer for" in sent() and leaked(sent()) == []
+
+
+def test_a_metadata_only_step_tells_the_type_of_its_error_and_nothing_of_what_ran_inside(sent):
+    from langsmith import traceable
+
+    @traceable(name="inner_step")
+    def inner(name):
+        raise KeyError(name)
+    with (pytest.raises(KeyError, match="50 Karbovantsiv"),  # the caller still gets the error itself
+          redaction.metadata_run("ranking_agent", {"results": 3}, {"thread_id": "c-1"}) as span):
+        span.add_outputs({"steps": 1})
+        inner("50 Karbovantsiv")
+    text = sent()
+    assert "KeyError" in text and "ranking_agent" in text and "metadata_only" in text and '"results":3' in text
+    assert "Karbovantsiv" not in text and "inner_step" not in text and "Traceback" not in text
+
+
+def test_the_ranking_and_photo_steps_trace_no_names(sent):
+    from langchain_core.messages import AIMessage
+
+    from app.agent import ranking_agent, vision
+    from app.tools import build_registry
+    from app.tools.registry import ToolContext
+    from tests.test_ranking_agent import design_score, job
+
+    class Model:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def bind_tools(self, *args, **kwargs):
+            return self
+
+        def with_structured_output(self, schema):
+            return self
+
+        def invoke(self, messages, config=None):
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+    registry = build_registry()
+    context = ToolContext("u", "c", "describe", registry.enabled({}, {"catalog": "demo"}))
+    done = AIMessage("", tool_calls=[{"name": "finish_ranking", "args": {"ranking": [{"number": 2, "reasons": []}]},
+                                      "id": "a"}])
+    ranked = job(photos=lambda: ["s"], picture_score=design_score(lambda links: 96 if "2a" in links[0] else 3))
+    assert ranking_agent.run(Model(done), registry, context, ranked).outcome == "ranked"
+    with pytest.raises(ValueError, match="1000 Hryven"):
+        vision.VisionAnalyzer(Model(ValueError("could not parse: 1000 Hryven"))).read("AAAA", "banknote")
+    text = sent()
+    assert "ranking_agent" in text and "vision_read_photo" in text and "ValueError" in text
+    assert "Hryven" not in text and "score_parameters\",\"run_type" not in text
+    assert text.count('"run_type"') == text.count('"run_type":"chain"')  # the two steps, no tool or model runs
+    assert not any(item.title in text for item in ranked.items.values())

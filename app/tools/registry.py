@@ -16,6 +16,7 @@ the turn's tool budget once and logs the outcome (`call`). The context reaches a
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -80,7 +81,7 @@ def listed_numbers(arguments: object, limit: int = 12) -> list[int]:
     if isinstance(ranking, list):
         values += [entry.get("number") for entry in ranking if isinstance(entry, dict)]
     numbers = [int(v) if isinstance(v, str) else v for v in values
-               if (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())]
+               if (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and re.fullmatch(r"[0-9]{1,9}", v))]
     return numbers[:limit]
 
 
@@ -88,6 +89,15 @@ def known_tool(name: object, names) -> str:
     """A tool name for the logs: one of `names` (the registry's), or a neutral placeholder (never the model's own
     text)."""
     return name if isinstance(name, str) and name in names else "unknown_tool"
+
+
+def failed_tool() -> dict:
+    """What a model is told about a tool that failed: our own words, never the exception (its text may carry provider
+    answers, addresses, keys or customer data). The type goes to our log."""
+    return {"error": "tool_failed", "description": TOOL_FAILED, "retry": False}
+
+
+TOOL_FAILED = "The tool failed. Go on with what you already have; the same call would fail again."
 
 
 @dataclass(frozen=True)
@@ -171,9 +181,10 @@ class ToolRegistry:
 
     def call(self, name: str, arguments: dict, context: ToolContext,
              execute: Callable[[], Any] | None = None) -> Any:
-        """Run one tool call: the permission checked again, the turn's tool budget charged once, then the tool's own
-        `.invoke` (LangChain validates the arguments against its schema and injects the context), and our own log.
-        `execute`: when LangChain runs the tool itself (the QA agent's tool node), the call it makes."""
+        """Run one tool call: the permission checked again, the turn's tool budget charged once, the arguments checked
+        against the tool's schema, then the tool's own `.invoke` (LangChain injects the context), and our own log.
+        `execute`: when LangChain runs the tool itself (the QA agent's tool node), the call it makes. The arguments
+        are checked here in that case too: LangChain would answer the model with the raw validation error."""
         spec = self.check(name, context)
         turn = budget.current()
         if turn is not None:
@@ -181,13 +192,12 @@ class ToolRegistry:
                 turn.charge("tool_calls")
             except budget.BudgetExhausted as error:
                 raise ToolRefused(name, "tool budget of this message used up", "tool_budget") from error
-        if execute is None:  # the tool's own schema: the same check LangChain makes in `.invoke`, reported as ours
-            try:
-                spec.tool.args_schema.model_validate(arguments or {})
-            except ValidationError as error:
-                context.calls.append({"tool": name, "outcome": "refused", "ms": 0})
-                raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)",
-                                  "invalid_arguments") from error
+        try:  # the tool's own schema: the same check LangChain makes in `.invoke`, reported as ours
+            spec.tool.args_schema.model_validate(arguments or {})
+        except ValidationError as error:
+            context.calls.append({"tool": name, "outcome": "refused", "ms": 0})
+            raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)",
+                              "invalid_arguments") from error
         started = time.monotonic()
         outcome = "ok"
         try:

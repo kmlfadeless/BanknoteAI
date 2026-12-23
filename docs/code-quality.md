@@ -1,0 +1,63 @@
+# Code quality
+
+The static checks of BanknoteAI: what runs, what blocks a deployment, and the rules to follow. The tools are locked
+development dependencies and run in the test image; settings are in `pyproject.toml`, the commands in
+`scripts/check.sh`.
+
+## Checks
+
+| Command | Tools | In CI |
+|---|---|---|
+| `make lint` | Ruff (unused code, common mistakes, security, complexity), Pylint R0801 (duplicated code), and the check of `config.yaml` and all prompt versions | **blocks** |
+| – | Gitleaks: secrets in the whole git history (job `secrets-scan`) | **blocks**, before the image is built |
+| `make hooks` | the pre-commit hooks below, for this clone | – |
+| `make quality-report` | Radon (complexity), module sizes, Vulture (possibly unused code), shorter duplicates | advisory, on the run's summary page |
+| `make audit` | pip-audit (known vulnerabilities, needs the network) | advisory, with a warning |
+| `make lint-fix` | Ruff's safe fixes | – |
+
+Run `make test-image` first, and again after a dependency change: the tools, and the packages `make audit` checks, are
+the ones in that image. The optional `e5` packages are not in it, so they are not audited.
+
+## Pre-commit hooks
+
+`make hooks` installs them once per clone (`.pre-commit-config.yaml`). It needs uv, and Gitleaks or a running Docker. They check the
+staged changes, and a finding stops the commit:
+
+| Hook | Runs for |
+|---|---|
+| Ruff | staged Python files |
+| YAML, configuration and prompt versions | YAML files, `config.py`, `prompts.py` |
+| Duplicated code | Python files of the app; the slowest hook, because it compares all modules |
+| Secrets (Gitleaks) | every commit |
+
+- The first three are the checks of `make lint` (`scripts/check.sh`) with the versions of `uv.lock`, run by uv in
+  `.venv-hooks`. The tests, the image and the reports stay in CI.
+- `scripts/secrets.sh` uses the `gitleaks` on the `PATH` when it can run (version 8.19 or later; on Windows for example
+  `winget install Gitleaks.Gitleaks`). If it is not installed or the system blocks it, the official Docker image is
+  used, pinned by digest. With neither, the commit stops. The container sees only the repository folder, so a linked
+  worktree, an index or objects outside `.git` need the native one; the commit stops otherwise.
+- Made-up credentials in tests are allowed one by one in `.gitleaks.toml`, for the hook and for CI.
+- CI scans the full history again, so a skipped hook does not let a secret through to an image. **A secret that was
+  pushed is exposed all the same: revoke it**, removing the commit is not enough.
+- The Gitleaks version is only in `scripts/secrets.sh`; CI reads it from there and Renovate updates it
+  ([dependencies.md](dependencies.md)).
+- `make hooks-run` runs all hooks on all files. Gitleaks then still looks at staged changes only.
+- `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
+
+## Rules
+
+- **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). Do not add a
+  `# noqa: C901`; split the function instead.
+- **Duplicates:** six or more similar lines in two modules of the app fail the check. Tests are not checked.
+- **Line length** is not enforced and there is no automatic formatting.
+- `tests/` has relaxed rules (`per-file-ignores`): asserts, made-up keys and imported fixtures are normal there.
+
+## Why these tools
+
+| Tool | Decision |
+|---|---|
+| Ruff | Blocking: fast, and precise after tuning. |
+| Pylint | Only R0801, which Ruff does not have. Its other checks overlap with Ruff. |
+| Radon | Advisory. It also counts boolean operators and comprehensions, so it finds dense functions that C901 misses. Its maintainability index is not used: for large modules it says no more than the line count. |
+| Vulture | Advisory. Most hits are used by a framework, a template, JavaScript or stored data; each needs a look by hand. |
+| pip-audit | Advisory. A newly published advisory must not stop an unrelated deployment. |

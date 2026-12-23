@@ -1,6 +1,6 @@
 {
  "version": 1,
- "about": "Our own vocabulary of motifs shown on banknotes and coins (editorial: words and their relations, no claims about specific items). 'terms' are equivalents that count as the same theme; 'related' are broader, narrower or associated themes that do NOT count as a match; 'distinct_from' must never be treated as the theme. Validated by app/knowledge/validate.py.",
+ "about": "Our own vocabulary of motifs shown on banknotes and coins (editorial: words and their relations, no claims about specific items). 'terms' are equivalents that count as the same theme; 'related' are broader, narrower or associated themes that do NOT count as a match, except that a theme also shows what it is a kind of (its 'kind' and its broader themes: an eagle shows a bird and an animal); 'distinct_from' must never be treated as the theme. Validated by app/knowledge/validate.py.",
  "themes": [
   {"id": "cow", "name": "cow", "kind": "animal", "terms": ["cow", "cows", "cattle", "bovine", "dairy cow", "zebu", "heifer"], "related": [{"term": "bull", "relation": "associated"}, {"term": "ox", "relation": "associated"}, {"term": "bullock", "relation": "associated"}, {"term": "herd", "relation": "associated"}, {"term": "farm animals", "relation": "broader"}], "distinct_from": ["buffalo", "bison", "wisent", "agricultural scene"]},
   {"id": "bull", "name": "bull", "kind": "animal", "terms": ["bull", "bulls"], "related": [{"term": "cow", "relation": "associated"}, {"term": "ox", "relation": "associated"}], "distinct_from": ["buffalo", "bison"]},

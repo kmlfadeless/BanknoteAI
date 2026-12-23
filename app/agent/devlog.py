@@ -21,11 +21,12 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC, datetime
+from itertools import pairwise
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from app.agent import compare, numista, state as graph_state
+from app.agent import compare, numista, prompts, state as graph_state
 from app.agent.memory import DEFAULT_TTL_SECONDS
 from app.services import failures
 from app.services.redaction import redact_obj
@@ -38,7 +39,7 @@ CUSTOMER = "customer"  # export-local pseudonym (never the account id or e-mail)
 STATE_FIELDS = (
     "phase", "item_kind", "method", "analysis", "criteria", "objective", "dialogue", "period_asked",
     "clarification_rounds", "identifications", "search_plans", "plans_done", "search_decision", "agent_question",
-    "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
+    "last_search", "catalog_hits", "draft", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
     "photo_readings", "photo_failures", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked",
@@ -54,14 +55,14 @@ DROPPED_KEYS = {"score", "side_mismatch", "matched_sides"}  # transient catalog-
 # not exported until it is listed here. Lists of dicts are allowlisted per item.
 _QUERY = frozenset({"query", "hits", "coverage", "total", "plan", "source", "countries", "country", "years", "number",
                     "skipped", "catalog", "description search",
-                    "reason", "deferred", "deferred_issuers", "region_filter", "hits_left"})
+                    "reason", "deferred", "deferred_issuers", "region_filter", "hits_left", "zero_euro_filter"})
 _AGENT = {"outcome": None, "model_calls": None, "tools_offered": None, "steps": None, "retrieval": None,
           "selected_by": None, "tool_calls": frozenset({"tool", "outcome", "ms"})}
 NESTED: dict[str, dict] = {
     "last_search": {k: None for k in ("mode", "candidates", "candidate_sources", "place_from", "countries",
                                       "related_countries", "regions", "place_text", "era", "requests", "plans",
                                       "plan", "found_by", "left_out", "page_coverage", "error", "skipped",
-                                      "overview", "years")} | {"queries": _QUERY, "agent": _AGENT},
+                                      "overview", "years", "currencies_missing")} | {"queries": _QUERY, "agent": _AGENT},
     "search_decision": dict.fromkeys(("by", "outcome", "code", "reason", "fallback", "fallback_rule")),
     "picture_search": dict.fromkeys(("skipped", "queries", "files", "checked", "rejected", "active"))
     | {"sources": {name: dict.fromkeys(("skipped", "queries", "hits", "records", "matched", "pictures_for", "linked",
@@ -86,13 +87,15 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
     config = {"configurable": {"thread_id": chat_id}}
     snapshots = list(reversed(list(graph.get_state_history(config))))  # oldest first
     turns: list[dict] = []
-    for before, after in zip(snapshots, snapshots[1:]):
+    for before, after in pairwise(snapshots):
         if not before.next:  # the end of a run -> the next run's input: not a step
             continue
         node = ", ".join(before.next)
         new_messages = _new_messages(before.values.get("messages", []), after.values.get("messages", []))
         if node == START or not turns:
-            turns.append({"at": after.created_at, "customer": None, "steps": [], "replies": []})
+            # The version this turn ran with (saved with its checkpoints; None: a turn from before the versions).
+            turns.append({"at": after.created_at, "prompt_version": (after.metadata or {}).get("prompt_version"),
+                          "customer": None, "steps": [], "replies": []})
         turn = turns[-1]
         if node == START:
             turn["customer"] = next((_text(m) for m in new_messages if isinstance(m, HumanMessage)), None)
@@ -112,6 +115,7 @@ def build_log(graph, chat_id: str, results: list[dict], settings: dict | None = 
         "chat": {"id": chat_id, "kind": final.get("item_kind"), "method": final.get("method"),
                  "phase": final.get("phase"), "steps": len(snapshots)},
         "settings": (settings or {}) | {
+            "prompt_version": prompts.version(),  # active now; each turn has its own
             "min_specificity_to_search": graph_state.MIN_SPECIFICITY_TO_SEARCH,
             "max_clarification_rounds": graph_state.MAX_CLARIFICATION_ROUNDS,
             "max_results_shown": graph_state.MAX_RESULTS_SHOWN,
@@ -163,6 +167,8 @@ def _shape(key: str, value: Any) -> Any:
     value = _drop(value)
     if key in NESTED:
         return _allow(value, NESTED[key])
+    if key == "draft" and isinstance(value, dict):
+        return {k: _shape(k, value[k]) for k in ("results", "overview") if k in value}
     if key == "results" and isinstance(value, list):
         return [{k: _ref_value(k, r[k]) for k in REF_FIELDS if k in r} for r in value if isinstance(r, dict)]
     if key == "catalog_hits" and isinstance(value, list):

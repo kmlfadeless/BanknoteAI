@@ -15,7 +15,7 @@ from app.agent.schemas import CatalogIds, Identification, ItemDetails, ResultRef
 from app.agent.service import ChatStateError
 from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
-from app.services import evaluation, search_flow
+from app.services import evaluation, search_results
 from tests.test_scenarios import FIXTURE, FixtureCatalog
 
 ELEPHANTS = {"sides": [{"features": ["elephants"]}]}
@@ -137,16 +137,16 @@ def test_contradicted_suggestions_are_not_offered():
     criteria = SearchCriteria(countries=["in"], year_from=2000, year_to=2010, excluded_countries=["ke"],
                               denomination="10 Rupees")
     objective = SearchObjective(mode=SearchMode.IDENTIFICATION)
-    assert search_flow.candidate_conflicts(rupees(10), criteria, objective) == []
-    assert "face value" in search_flow.candidate_conflicts(rupees(7), criteria, objective)
-    assert "a country you ruled out" in search_flow.candidate_conflicts(
+    assert search_results.candidate_conflicts(rupees(10), criteria, objective) == []
+    assert "face value" in search_results.candidate_conflicts(rupees(7), criteria, objective)
+    assert "a country you ruled out" in search_results.candidate_conflicts(
         elephant_note("Kenya", 10, "Shillings"), criteria, objective)
-    assert "country" in search_flow.candidate_conflicts(elephant_note("Thailand", 10, "Baht"), criteria, objective)
+    assert "country" in search_results.candidate_conflicts(elephant_note("Thailand", 10, "Baht"), criteria, objective)
     old = rupees(10).model_copy(update={"year_from": 1950, "year_to": 1955})
-    assert "years" in search_flow.candidate_conflicts(old, criteria, objective)
+    assert "years" in search_results.candidate_conflicts(old, criteria, objective)
     # A related issuer (predecessor or successor) is no contradiction.
     british = rupees(10).model_copy(update={"country": "British India"})
-    assert "country" not in search_flow.candidate_conflicts(british, criteria, objective)
+    assert "country" not in search_results.candidate_conflicts(british, criteria, objective)
 
 
 def test_a_suggestion_without_the_theme_asked_for_is_not_shown(fx):
@@ -355,38 +355,38 @@ def _note(country, value="100", currency="Rubles", years=(1961, 1961), **extra):
 
 def test_a_successor_never_stands_in_for_a_historical_issuer_the_customer_named():
     soviet = SearchCriteria(countries=["soviet_union"], year_from=1961, year_to=1961)
-    assert "country" in search_flow.candidate_conflicts(_note("Russia", years=(1993, 1995)), soviet, IDENTIFY)
-    assert search_flow.candidate_conflicts(_note("Soviet Union"), soviet, IDENTIFY) == []
+    assert "country" in search_results.candidate_conflicts(_note("Russia", years=(1993, 1995)), soviet, IDENTIFY)
+    assert search_results.candidate_conflicts(_note("Soviet Union"), soviet, IDENTIFY) == []
     east = SearchCriteria(countries=["east_germany"])
     modern = _note("Germany", "500", "Mark", (2002, 2002))
-    assert "country" in search_flow.candidate_conflicts(modern, east, IDENTIFY)
+    assert "country" in search_results.candidate_conflicts(modern, east, IDENTIFY)
 
 
 def test_a_predecessor_of_a_current_country_stays_plausible():
     russia = SearchCriteria(countries=["ru"], year_from=1961, year_to=1961)
-    assert search_flow.candidate_conflicts(_note("Soviet Union"), russia, IDENTIFY) == []
+    assert search_results.candidate_conflicts(_note("Soviet Union"), russia, IDENTIFY) == []
 
 
 def test_currency_and_catalogue_number_contradictions_are_found():
     yen = SearchCriteria(countries=["jp"], currency="yen")
-    assert "currency" in search_flow.candidate_conflicts(_note("Japan", "1000", "Dollars", (2004, 2004)), yen,
+    assert "currency" in search_results.candidate_conflicts(_note("Japan", "1000", "Dollars", (2004, 2004)), yen,
                                                          IDENTIFY)
     marks = SearchCriteria(denomination="500 Mark")
-    assert "currency" in search_flow.candidate_conflicts(_note("Canada", "500", "Dollars", (2004, 2004)), marks,
+    assert "currency" in search_results.candidate_conflicts(_note("Canada", "500", "Dollars", (2004, 2004)), marks,
                                                          IDENTIFY)
     numbered = SearchCriteria(countries=["in"], catalog_number="P-89")
     other = rupees(10, pick="P-102")
-    assert "catalogue number" in search_flow.candidate_conflicts(other, numbered, IDENTIFY)
-    assert search_flow.candidate_conflicts(rupees(10, pick="P-89"), numbered, IDENTIFY) == []
+    assert "catalogue number" in search_results.candidate_conflicts(other, numbered, IDENTIFY)
+    assert search_results.candidate_conflicts(rupees(10, pick="P-89"), numbered, IDENTIFY) == []
 
 
 def test_missing_evidence_and_soft_fields_are_no_contradiction():
     yen = SearchCriteria(countries=["jp"], currency="yen", denomination="1000", year_from=2004, year_to=2004)
     vague = Identification(title="A Japanese note", country="Japan", description="Scripted.")
-    assert search_flow.candidate_conflicts(vague, yen, IDENTIFY) == []
+    assert search_results.candidate_conflicts(vague, yen, IDENTIFY) == []
     unsure = SearchObjective(mode=SearchMode.IDENTIFICATION, statuses={"country": "uncertain"})
     soviet = SearchCriteria(countries=["soviet_union"])
-    assert search_flow.candidate_conflicts(_note("Russia", years=(1993, 1995)), soviet, unsure) == []
+    assert search_results.candidate_conflicts(_note("Russia", years=(1993, 1995)), soviet, unsure) == []
 
 
 def test_a_contradicted_suggestion_is_not_shown_in_a_search(fx):
@@ -499,4 +499,4 @@ def test_a_decimal_face_value_is_read_and_never_taken_for_a_year():
     criteria = SearchCriteria(denomination="0.25 dinar")
     quarter = Identification(title="1/4 Dinar", country="Bahrain", denomination="0.25", currency="Dinar",
                              description="Scripted.")
-    assert search_flow.candidate_conflicts(quarter, criteria, IDENTIFY) == []
+    assert search_results.candidate_conflicts(quarter, criteria, IDENTIFY) == []

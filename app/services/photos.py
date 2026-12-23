@@ -1,7 +1,7 @@
 """The customer's own photos, kept only when they switched "Save my photos" on (Search settings; off by default).
 
 What is kept: the photo as it was sent to the vision model (app/agent/vision.py `prepare`): at most 1280 px a side,
-re-encoded as JPEG, without EXIF or location. Only its owner sees it (in the chat where it was sent, and on the
+re-encoded as JPEG, without EXIF, location or comments. Only its owner sees it (in the chat where it was sent, and on the
 "My photos" page, where it can be removed), and it is deleted with that chat (also when the chat's items stay in
 Found). Never sent to any other service. PostgreSQL: table chat_photos; otherwise memory.
 """
@@ -12,6 +12,8 @@ import secrets
 import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+
+from app.domain.images import decode, reduced_jpeg
 
 PREFERENCE = "store_photos"  # models.Preferences key: "1" saves, anything else does not
 THUMB_SIDE = 320  # the "My photos" grid shows this small version, made from the saved photo when asked
@@ -32,11 +34,7 @@ def thumbnail(jpeg: bytes, side: int = THUMB_SIDE) -> bytes:
 
     from PIL import Image
 
-    with Image.open(io.BytesIO(jpeg)) as image:
-        image.thumbnail((side, side))
-        out = io.BytesIO()
-        image.convert("RGB").save(out, "JPEG", quality=80)
-    return out.getvalue()
+    return decode(lambda: reduced_jpeg(Image.open(io.BytesIO(jpeg)), side, quality=80))
 
 
 def new_id() -> str:

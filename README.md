@@ -44,7 +44,8 @@ Worked examples: [docs/examples.md](docs/examples.md).
 ## Website and Android app
 
 - **Website:** https://banknote.lozhkin.dev is deployed from the `main` branch: GitHub Actions
-  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Publishing the image and
+  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Only the
+  publishing job may write packages: it pushes the tested image and runs none of the repository's code. Publishing and
   deploying run only in this repository (`kmlfadeless/BanknoteAI`); a copy elsewhere, such as a fork, builds, tests
   and checks the start-up only. Work on another branch reaches the site only once it is merged into `main` and that
   deployment has succeeded.
@@ -135,13 +136,35 @@ Requirements: Docker, GNU Make (Git Bash on Windows), an OpenRouter key and a Go
 
 ```sh
 cp .env.example .env      # fill in the keys (never commit .env)
+# optional: your own limits in config.local.yaml, see Configuration
 make start                # web + PostgreSQL in Docker, http://localhost:5000
 make help                 # every command
 ```
 
 `make stop`, `make restart`, `make logs` and `make build` manage the containers. `make knowledge` validates the
 reference data and builds the retrieval index offline. Without `OPENROUTER_API_KEY` the chat pages say the assistant
-is not configured. Without `FLASK_SECRET_KEY` the app starts only with `FLASK_DEBUG=1` (or in tests).
+is not configured. `FLASK_SECRET_KEY` must be at least 32 random characters: with none, a short one or the placeholder of `.env.example`
+the app starts only with `FLASK_DEBUG=1` (or in tests). The local app answers on this computer only (`127.0.0.1`).
+
+### Dependencies
+
+Python packages are declared in `pyproject.toml` and locked with hashes in `uv.lock` ([uv](https://docs.astral.sh/uv/)):
+production (`dependencies`), development (the `dev` group: pytest and the analysis tools) and optional embeddings (the `e5` extra). Docker
+installs them, so uv is not needed on your computer:
+
+```sh
+make lock                                    # after editing pyproject.toml; keeps the other versions
+make lock ARGS="--upgrade-package certifi"   # upgrade one indirect package
+make build test-image                        # rebuild the images with the new lock
+```
+
+Direct dependencies are pinned with `==`: change the version in `pyproject.toml`. A build fails when `uv.lock` does not
+match it. In the images the packages are in `/opt/venv`, outside `/app`, because Docker Compose mounts the repository
+over `/app`. With uv installed, `uv sync` creates a local `.venv` for an editor; Docker never uses it.
+The git hooks have their own `.venv-hooks`.
+
+Renovate proposes updates of the packages, images and actions as pull requests; nothing is merged automatically. How it
+works and the GitHub settings it needs: [docs/dependencies.md](docs/dependencies.md).
 
 ## External services
 
@@ -158,16 +181,26 @@ is not configured. Without `FLASK_SECRET_KEY` the app starts only with `FLASK_DE
 
 ## Configuration
 
-All settings are environment variables (`config.py`, documented in `.env.example`). In production they come from
-GitHub secrets and variables through the deploy workflow; empty ones are not written, so the defaults below apply.
+Two places, both read and checked by `config.py` when the app starts:
+
+- **`config.yaml`**: the limits and the prompt version, the same values production runs with. It is part of the image,
+  so a change is a commit and a deployment. For your own values create `config.local.yaml` (git-ignored, never in an
+  image) with only the settings to change. A missing, unknown or invalid setting stops the app.
+- **Environment variables**: keys, addresses and switches (`.env.example`, table below). In production they come from
+  GitHub secrets and variables through the deploy workflow; empty ones are not written, so the defaults apply.
+
+| `config.yaml` | Value | Meaning |
+|---|---|---|
+| `prompts.version` | 1.0.0 | version of the model prompts ([docs/prompts.md](docs/prompts.md)) |
+| `limits.numista.monthly`, `.safety_reserve` | 2000, 100 | the app stops Numista requests at monthly − reserve per calendar month (UTC) |
+| `limits.numista.customer_daily` | 300 | Numista requests one customer may cause per UTC day |
+| `limits.model_calls.customer_daily` | 150 | AI model calls one customer may cause per UTC day |
+| `limits.shop_searches.customer_daily` | 100 | shop provider requests (Tavily and OpenRouter web search together) per customer and UTC day |
+| `limits.live_tests.daily`, `.per_run` | 100, 50 | developers' live model tests: requests per Europe/Berlin day and per run |
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLM_MODEL`, `LLM_MODEL_CHOICES` | `google/gemini-3.8-flash`; one Claude Haiku entry | default model; models a customer may choose (`id\|Label\|capabilities`, `;`-separated) |
-| `LLM_USER_DAILY_LIMIT` | 150 | AI model calls one customer may cause per UTC day |
-| `OFFERS_USER_DAILY_LIMIT` | 100 | shop provider requests (Tavily and OpenRouter web search together) per customer and UTC day |
-| `NUMISTA_MONTHLY_LIMIT`, `NUMISTA_SAFETY_RESERVE` | 2000, 100 | the app stops Numista requests at limit − reserve per calendar month (UTC) |
-| `NUMISTA_USER_DAILY_LIMIT` | 40 | Numista requests one customer may cause per UTC day |
 | `NUMISTA_USAGE_OFFSET` | empty | `YYYY-MM:N`: requests made that month outside the app's counter |
 | `DATABASE_URL` | empty (memory) | PostgreSQL connection |
 | `DEVELOPER_EMAILS` | empty | accounts that may download a chat's developer log |
@@ -180,22 +213,31 @@ Limits, quotas and costs in detail: [docs/operations.md](docs/operations.md).
 Offline (no keys, no network, no cost). Build the test image once:
 
 ```sh
-make test-image           # builds banknoteai-test (needs the network for pip)
+make test-image           # builds banknoteai-test (needs the network for the packages)
 make test                 # unit tests: -m "not integration and not llm"
 make test-integration     # graph, chat service, web app and a throwaway PostgreSQL
 ```
 
 Both run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
 is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models are scripted and HTTP sessions are
-fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the suite in the built image.
+fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the same
+script, with the database, on the production image plus the development packages, tests and scripts (the Dockerfile's
+`test` stage). The production image has the app only.
+
+**Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
+installs pre-commit hooks with the same checks plus secret detection (needs uv, and Gitleaks or Docker).
+CI also scans the whole history for secrets before it builds the image. `make quality-report` (complexity, module
+size, possibly unused code) and `make audit` (known vulnerabilities) only report. Checks and rules:
+[docs/code-quality.md](docs/code-quality.md).
 
 **Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
 OpenRouter with the key from `.env`; nothing else is reachable (synthetic catalogue, no Numista, Commons, Google or
-LangSmith). They run only when invoked, never in CI, within their own budget: `LIVE_LLM_DAILY_LIMIT` (default 100
-requests per Europe/Berlin day) and `LIVE_LLM_RUN_LIMIT` (default 50 per run), counted in the git-ignored
+LangSmith). They run only when invoked, never in CI, within their own budget: `limits.live_tests` in
+`config.yaml` (100 requests per Europe/Berlin day, 50 per run), counted in the git-ignored
 `.live-llm-budget.json`. `make llm-budget` shows usage, tokens and the reported cost; `make llm-budget-reset
 CONFIRM=yes` renews today's allowance by hand. `make test-llm-extended GROUP=<group>` runs the extended scenario
-groups (`tests/live/extended/README.md`). This budget is separate from the application's per-customer limits.
+groups (`tests/live/extended/README.md`); `make compare-prompts` compares prompt versions from its reports, offline
+([docs/prompts.md](docs/prompts.md)). This budget is separate from the application's per-customer limits.
 
 ## Privacy and data handling
 
@@ -233,7 +275,7 @@ customer-facing text is the website's Privacy Policy (`/privacy`).
 - English only.
 
 **Possible improvements:** an evaluation set with a Ragas or DeepEval report; answer ratings used to tune prompts; a
-larger knowledge base with embeddings (e5, prepared in `requirements-e5.txt`, not measured).
+larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproject.toml`, not measured).
 
 ## More documentation
 
@@ -242,10 +284,13 @@ larger knowledge base with embeddings (e5, prepared in `requirements-e5.txt`, no
 | [docs/agents.md](docs/agents.md) | the five agents, what they decide, what Python enforces |
 | [docs/agent-graph.md](docs/agent-graph.md) | LangGraph graph, routing, state, database, developer log |
 | [docs/tools.md](docs/tools.md) | tools, registry, plugins, retrieval |
+| [docs/prompts.md](docs/prompts.md) | prompt versions: select, add, compare |
 | [docs/images.md](docs/images.md) | search by photo |
 | [docs/operations.md](docs/operations.md) | limits, quotas, costs, data flow and privacy, observability, tests |
 | [docs/mobile-app.md](docs/mobile-app.md) | the Android app's API contract and sign-in |
 | [docs/nginx-logging.md](docs/nginx-logging.md) | reverse proxy logging |
 | [docs/examples.md](docs/examples.md) | common use cases |
+| [docs/code-quality.md](docs/code-quality.md) | static analysis: checks, hooks, rules, choice of tools |
+| [docs/dependencies.md](docs/dependencies.md) | Renovate: update rules, approvals, GitHub setup |
 | [docs/decisions.md](docs/decisions.md) | decision records |
 | [docs/features-and-limitations.md](docs/features-and-limitations.md) | what the app does, and what it does not do |

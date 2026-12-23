@@ -254,9 +254,7 @@
         picture(src, i === 0 ? "Obverse" : "Reverse", item.links[i], catalogPictures[i], dropCredit(box),
                 lost(box))));
       if (item.credits && !about.querySelector(".picture-credit")) {
-        const source = about.querySelector(".source");
-        about.insertBefore(credits(item.credits), source);
-        about.insertBefore(document.createElement("br"), source);
+        about.querySelector(".source-line").before(credits(item.credits), document.createElement("br"));
       }
     });
   }

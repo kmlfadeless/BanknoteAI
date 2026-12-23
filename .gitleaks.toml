@@ -1,0 +1,13 @@
+# Secret detection (.pre-commit-config.yaml): Gitleaks' own rules, minus the made-up values of the tests.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic credentials: they prove that the redaction works"
+regexTarget = "match"
+regexes = [
+  '''SYNTHETIC_12345''',
+  '''AIzaSyNTHETIC''',
+  '''eyJSENTINEL''',
+  '''SI-KEY-123456''',
+]

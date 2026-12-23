@@ -30,24 +30,20 @@ budget; a failure keeps the list in its earlier order.
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass, field
-from typing import Callable
-
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langsmith import traceable
+from collections.abc import Callable
 
 from app.agent import countries, picture_check, pictures, prompts
-from app.agent.catalog import words, years_overlap
+from app.agent.catalog import issuer_codes, words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
-from app.domain.denomination import compare_denominations, face_value, same_unit, unit_of, unit_of_record
+from app.agent.tool_loop import ToolLoop
+from app.domain.denomination import compare_denominations, item_value, same_unit, stated_value, unit_of, unit_of_record
 from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.services import budget
+from app.services.redaction import metadata_run
 from app.tools.builtin import RANKING_AGENT_TOOLS
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, known_tool, listed_numbers
-
-log = logging.getLogger(__name__)
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, listed_numbers
 
 MAX_ROUNDS = 4
 MAX_QUERIES = 3  # Commons searches per `search_free_pictures` call
@@ -75,7 +71,7 @@ CLOSEST_MARGIN = 0.02
 # Our labels of the required themes (ResultRef.theme_status), as RANK_THEMATIC explains them; else "unverified".
 THEME_LABELS = {label: label for label in ("verified", "not_found", "hypothesis", "reference")}
 # What the customer wants, for the prompt; any other mode is ranked as an identification.
-TASKS = {SearchMode.THEMATIC_SEARCH: prompts.RANK_THEMATIC, SearchMode.CATALOG_LOOKUP: prompts.RANK_LOOKUP}
+TASKS = {SearchMode.THEMATIC_SEARCH: "RANK_THEMATIC", SearchMode.CATALOG_LOOKUP: "RANK_LOOKUP"}  # names in prompts.py
 
 
 @dataclass
@@ -258,7 +254,7 @@ class RankJob:
         fit = self.parameters.get(number) or self._fit(item, claim)
         value, currency = fit["face_value"] == "conflict", fit["currency"] == "different"
         if "currency" in soft:  # the amount alone
-            value = value and face_value(c.denomination) != face_value(item.denomination or item.title)
+            value = value and stated_value(c.denomination) != item_value(item.denomination, item.title)
             currency = False
         elif "denomination" in soft:  # the currency they named apart from the face value
             currency = same_unit(c.currency, unit_of_record(item.denomination, item.title),
@@ -274,12 +270,13 @@ class RankJob:
 
     def _fit(self, item: ItemDetails, claim: Identification | None) -> dict:
         c = self.criteria
-        code = countries.identify_issuer(item.country)
-        if code and code in c.countries:
+        codes = issuer_codes(item)
+        if codes and set(c.countries) and (set(c.countries) <= codes if countries.ZERO_EURO in c.countries
+                                           else codes & set(c.countries)):
             country = "match"
-        elif code and code in c.related_countries:
+        elif codes & set(c.related_countries):
             country = "related"
-        elif code and c.countries:
+        elif codes and c.countries:
             country = "conflict"
         else:
             country = "unknown"
@@ -361,25 +358,18 @@ class RankRun:
                 "steps": self.steps}
 
 
-def _traced_inputs(inputs: dict) -> dict:
-    """What LangSmith gets as the ranking run's inputs: counts only (never the job, the context or the model)."""
-    job = inputs.get("job")
-    return {"results": len(getattr(job, "refs", None) or []), "with_photo": getattr(job, "photos", None) is not None,
-            "max_rounds": inputs.get("max_rounds", MAX_ROUNDS)}
-
-
-def _traced_outputs(rank_run: RankRun) -> dict:
-    """...and as its outputs: tool names, list numbers and outcomes (the developer log's view, no catalog data)."""
-    return rank_run.to_dict()
-
-
-@traceable(name="ranking_agent", run_type="chain", tags=["metadata_only"], process_inputs=_traced_inputs,
-           process_outputs=_traced_outputs)
 def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:
-    """model -> tool calls -> observations -> model ..., until `finish_ranking` or a limit. Tracing is off for the
-    model and tool calls (the results' names and years are in them); the run itself is traced with metadata only."""
-    from langsmith import tracing_context
+    """The shared loop (tool_loop.py) until `finish_ranking` or a limit. Nothing in it is traced, neither the model's
+    calls nor the program's own checks (the results' names and years are in them): LangSmith gets counts, and the
+    developer log's view of the outcome (tool names, list numbers)."""
+    inputs = {"results": len(job.refs), "with_photo": job.photos is not None, "max_rounds": max_rounds}
+    with metadata_run("ranking_agent", inputs) as span:
+        rank_run = _run(model, registry, context, job, max_rounds)
+        span.add_outputs(rank_run.to_dict())
+    return rank_run
 
+
+def _run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int) -> RankRun:
     context.services["ranking"] = job
     offered = [n for n in RANKING_AGENT_TOOLS
                if not (n == "compare_with_photo" and job.photos is None)
@@ -407,55 +397,20 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
                     rank_run.tools_offered.remove(name)
     if "compare_with_photo" in checks:
         comparison = "done"
-    bound = model.bind_tools(tools)
     reasons = applicable_reasons(job, photo=comparison == "done",
                                  free_pictures="search_free_pictures" in rank_run.tools_offered)
-    messages = [SystemMessage(prompts.RANKING_AGENT.format(task=TASKS.get(job.objective.mode, prompts.RANK_IDENTIFY))),
-                HumanMessage(brief(job, comparison, reasons, checks))]
-    turn = budget.current()
-    with tracing_context(enabled=False):
-        for _ in range(max_rounds):
-            if turn is not None:
-                try:
-                    turn.charge("model_calls")
-                except budget.BudgetExhausted:
-                    rank_run.outcome = "budget_exhausted"
-                    return rank_run
-            try:
-                reply: AIMessage = bound.invoke(messages)
-            except Exception as error:
-                log.warning("ranking model failed: %s", type(error).__name__)
-                rank_run.outcome = "provider_error"
-                return rank_run
-            rank_run.model_calls += 1
-            messages.append(reply)
-            if not reply.tool_calls:
-                rank_run.outcome = "no_decision"
-                return rank_run
-            for call in reply.tool_calls:
-                try:
-                    if call["name"] not in rank_run.tools_offered:  # only the tools of this step
-                        raise ToolRefused(call["name"], "not a tool of the ranking step", "not_offered")
-                    if job.order is not None:
-                        raise ToolRefused(call["name"], "the ranking is finished", "already_finished")
-                    code = None
-                    observation, status = registry.call(call["name"], call.get("args") or {}, context), "ok"
-                except ToolRefused as error:
-                    observation, status, code = {"refused": error.reason}, "refused", error.code
-                except Exception as error:
-                    log.warning("ranking tool %s failed: %s", known_tool(call["name"], registry.names()),
-                                type(error).__name__)
-                    observation, status, code = {"error": type(error).__name__}, "error", None
-                rank_run.steps.append({"tool": known_tool(call["name"], registry.names()),
-                                       "numbers": listed_numbers(call.get("args")),
-                                       "outcome": status, **({"reason": code} if code else {})})
-                messages.append(ToolMessage(json.dumps(observation, ensure_ascii=False, default=str),
-                                            tool_call_id=call["id"], name=call["name"],
-                                            status="success" if status == "ok" else "error"))
-            if job.order is not None:
-                rank_run.outcome = "ranked"
-                return rank_run
-    rank_run.outcome = "round_limit"
+    task = getattr(prompts, TASKS.get(job.objective.mode, "RANK_IDENTIFY"))
+    loop = ToolLoop("ranking", model, tools, registry, context, prompts.RANKING_AGENT.format(task=task),
+                    brief(job, comparison, reasons, checks), max_rounds)
+    while calls := loop.next_calls():
+        for call in calls:
+            result = loop.run_tool(call, refused="the ranking is finished" if job.order is not None else None)
+            rank_run.steps.append({"tool": result.name, "numbers": listed_numbers(result.args),
+                                   "outcome": result.status, **({"reason": result.code} if result.code else {})})
+        if job.order is not None:
+            loop.outcome = "ranked"
+            break
+    rank_run.outcome, rank_run.model_calls = loop.outcome, loop.model_calls
     return rank_run
 
 

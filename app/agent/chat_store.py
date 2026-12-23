@@ -24,7 +24,11 @@ def make_title(text: str) -> str:
 class ChatStore(Protocol):
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None: ...
 
-    def create(self, chat_id: str, user_id: str) -> None: ...
+    def account_since(self, user_id: str) -> str | None:
+        """When the account was made (ISO 8601), None if there is none (removed, or never signed in)."""
+
+    def create(self, chat_id: str, user_id: str) -> None:
+        """A new chat of an existing account."""
 
     def owner(self, chat_id: str) -> str | None:
         """The owner of a chat that is not deleted."""
@@ -60,7 +64,12 @@ class InMemoryChatStore:
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
         with self._lock:
-            self.users[user_id] = {"name": name, "email": email}
+            since = self.users.get(user_id, {}).get("since") or datetime.now(UTC).isoformat()
+            self.users[user_id] = {"name": name, "email": email, "since": since}
+
+    def account_since(self, user_id: str) -> str | None:
+        with self._lock:
+            return self.users.get(user_id, {}).get("since")
 
     def create(self, chat_id: str, user_id: str) -> None:
         with self._lock:

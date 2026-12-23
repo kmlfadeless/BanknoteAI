@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 # every other key is still removed and every other host still blocked (no Numista, no Commons, no tracing).
 LIVE_LLM = os.environ.get("BANKNOTEAI_LIVE_LLM") == "1"
 os.environ["BANKNOTEAI_NO_DOTENV"] = "1"
+if not LIVE_LLM:  # the live tests keep the developer's own limits (config.local.yaml)
+    os.environ["BANKNOTEAI_NO_LOCAL_CONFIG"] = "1"
 for _name in ("NUMISTA_API_KEY", "OPENROUTER_API_KEY", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "GOOGLE_CLIENT_SECRET"):
     if not (LIVE_LLM and _name == "OPENROUTER_API_KEY"):
         os.environ[_name] = ""
@@ -99,8 +101,9 @@ class ScriptedBrain:
         self.history_calls.append((kind, items, detail))
         return {i["number"]: f"{'Story' if detail else 'Intro'} of {i['name']}." for i in items}
 
-    def overview(self, kind, criteria):
+    def overview(self, kind, criteria, question=""):
         self.overview_calls += 1
+        self.overview_question = question
         self.seen.append(criteria.model_dump_json())
         return self.overview_info
 
@@ -135,6 +138,29 @@ class FakeQAAgent:
         return {"messages": [*payload["messages"], AIMessage("qa answer")]}
 
 
+class Download:
+    """An answer of a picture host, streamed like `requests` does; read: how many bytes were taken from it."""
+
+    def __init__(self, content=b"", kind="image/png", status=200, chunks=None, **headers):
+        self.headers, self.status_code = {"Content-Type": kind, **headers}, status
+        self._chunks, self.read, self.closed = chunks if chunks is not None else [content], 0, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.closed = True
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+    def iter_content(self, size):
+        for chunk in self._chunks:
+            self.read += len(chunk)
+            yield chunk
+
+
 class Clock:
     def __init__(self):
         self.now = 0.0
@@ -152,6 +178,8 @@ def chat():
                         memory=memory, comparator=LocalComparator())
     chats = InMemoryChatStore()
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, chats, catalog)
+    for user in ("user-1", "user-2"):
+        service.remember_user(user, None, None)  # signed in once
     chat_id = service.new_chat("user-1")
 
     class Chat:
@@ -181,6 +209,14 @@ def chat():
             return service._graph.get_state({"configurable": {"thread_id": self.id}}).values
 
     return Chat()
+
+
+def sign_in(client, user):
+    """A website session of this user, as Google's callback writes it."""
+    service = client.application.extensions.get("chat_service")
+    since = service.account_since(user["id"]) if service else None
+    with client.session_transaction() as session:
+        session["user"] = {**user, "since": since}
 
 
 # --- Test kinds -------------------------------------------------------------------------------------------------------

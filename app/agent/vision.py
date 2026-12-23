@@ -12,8 +12,8 @@ After a search, `VisionAnalyzer.same_note` may compare the photos with open-lice
 Commons, museum sources): ONE call, the photos and those pictures only, never catalog data (app/agent/picture_check.py
 `PhotoCheck`). For that, the reduced photos stay in the server's memory for at most an hour (`RecentPhotos`).
 
-Privacy: the bytes exist only in memory during the request (and, reduced, in `RecentPhotos`). They are re-encoded (EXIF, including any location,
-removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
+Privacy: the bytes exist only in memory during the request (and, reduced, in `RecentPhotos`). They are re-encoded (EXIF with any location,
+comments and other metadata removed; at most MAX_SIDE pixels a side) and sent to the LLM provider only: never to the catalog or the picture
 sources, never to the database, the checkpoints, the logs or LangSmith (tracing is off for the call; LangSmith gets a
 metadata-only run around it: counts, whether it worked, time). What is kept is the typed reading: our model's words
 about the photo.
@@ -32,12 +32,13 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
-from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS
+from app.domain.images import MAX_BYTES, MAX_HEAVY_PIXELS, MAX_IMAGES, MAX_PIXELS, decode, reduced_jpeg, shrink
+from app.services.redaction import metadata_run
 
 log = logging.getLogger(__name__)
 
 MAX_SIDE = 1280  # pixels: enough to read a note's text, few image tokens
-FORMATS = {"JPEG", "PNG", "WEBP"}
+FORMATS = ("JPEG", "PNG", "WEBP")  # the only decoders an upload can reach
 
 
 class PhotoRejected(ValueError):
@@ -46,28 +47,37 @@ class PhotoRejected(ValueError):
 
 def prepare(data: bytes) -> str:
     """The photo as a base64 JPEG for the vision call: checked (JPEG, PNG or WebP by content, at most 8 MB and 24
-    megapixels), turned upright, shrunk and re-encoded, which drops EXIF and any other metadata."""
-    from PIL import Image, ImageOps, UnidentifiedImageError
+    megapixels, WebP and CMYK 12), turned upright, shrunk and re-encoded, which drops EXIF, comments and any other metadata."""
+    from PIL import UnidentifiedImageError
 
     if not data:
         raise PhotoRejected("An empty file was sent.")
     if len(data) > MAX_BYTES:
         raise PhotoRejected("Each photo may be at most 8 MB.")
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            if image.format not in FORMATS:
-                raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
-            if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
-                raise PhotoRejected("A photo may have at most 24 megapixels.")
-            upright = ImageOps.exif_transpose(image)
-            upright.thumbnail((MAX_SIDE, MAX_SIDE))
-            out = io.BytesIO()
-            upright.convert("RGB").save(out, "JPEG", quality=85)
+        jpeg = decode(lambda: _upright(data))
     except PhotoRejected:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except UnidentifiedImageError:  # not a picture, or a format we do not take
+        raise PhotoRejected("This file could not be read as a photo. Please send JPEG, PNG or WebP photos.") from None
+    except Exception as error:  # damaged pixels or metadata: the decoders raise many kinds of errors
+        log.info("photo not readable: %s", type(error).__name__)
         raise PhotoRejected("This file could not be read as a photo.") from None
-    return base64.b64encode(out.getvalue()).decode("ascii")
+    return base64.b64encode(jpeg).decode("ascii")
+
+
+def _upright(data: bytes) -> bytes:
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(data), formats=FORMATS) as image:
+        if image.format not in FORMATS:  # MPO: a JPEG with several frames, opened by the JPEG decoder
+            raise PhotoRejected("Please send JPEG, PNG or WebP photos.")
+        if image.width * image.height > MAX_PIXELS:  # checked before the pixels are decoded
+            raise PhotoRejected("A photo may have at most 24 megapixels.")
+        if (image.format == "WEBP" or image.mode == "CMYK") and image.width * image.height > MAX_HEAVY_PIXELS:
+            raise PhotoRejected("A WebP or CMYK photo may have at most 12 megapixels. Please send an ordinary JPEG.")
+        shrink(image, MAX_SIDE)  # before it is turned: turning copies every pixel
+        return reduced_jpeg(ImageOps.exif_transpose(image), MAX_SIDE, quality=85)
 
 
 def _cut(limit: int, length: int = 120):
@@ -160,6 +170,7 @@ class RecentPhotos:
 
     MAX_AGE = 3600
     MAX_CHATS = 200
+    MAX_TOTAL = 40 * 1024 * 1024  # characters of all photos together: the oldest chats go first
     MAX_PHOTOS = 4  # per chat: both sides of one item, sent in one turn or two
 
     def __init__(self, clock=None) -> None:
@@ -179,7 +190,7 @@ class RecentPhotos:
             earlier = self._photos.pop(chat_id, None)
             kept = [*(earlier[1] if add and earlier else []), *photos][-self.MAX_PHOTOS:]
             self._photos[chat_id] = (self._clock(), kept)
-            while len(self._photos) > self.MAX_CHATS:
+            while len(self._photos) > 1 and (len(self._photos) > self.MAX_CHATS or self._size() > self.MAX_TOTAL):
                 self._photos.pop(next(iter(self._photos)))
 
     def of(self, chat_id: str) -> list[str]:
@@ -199,6 +210,9 @@ class RecentPhotos:
         with self._lock:
             self._expire()
             return len(self._photos)
+
+    def _size(self) -> int:
+        return sum(len(photo) for _, photos in self._photos.values() for photo in photos)
 
     def _expire(self) -> None:
         now = self._clock()
@@ -220,7 +234,6 @@ class VisionAnalyzer:
 
     def read(self, photo_b64: str, kind: str, config: dict | None = None) -> PhotoReading:
         from langchain_core.messages import HumanMessage, SystemMessage
-        from langsmith import tracing_context
 
         from app.agent.llm import compact_schema
 
@@ -231,9 +244,9 @@ class VisionAnalyzer:
                                           {"type": "image_url",
                                            "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"}}])]
         with _metadata_run("vision_read_photo", config, {"kind": kind, "photos": 1}) as span:
-            with tracing_context(enabled=False):  # the photo would be in the trace
-                answer = reader.invoke(messages, config=config)
-            reading = PhotoReading.model_validate(answer) if answer else PhotoReading(problem="no answer")
+            answer = reader.invoke(messages, config=config)  # not traced: the photo would be in the trace
+            reading = PhotoReading.model_validate(answer) if answer else \
+                PhotoReading(problem="it could not be analysed just now", failure="no_answer")
             span.add_outputs({"read": reading.problem is None})
         return reading
 
@@ -241,9 +254,8 @@ class VisionAnalyzer:
         """ONE call: which of the reference pictures (base64 JPEG) show the item of the customer's photos. The
         indexes (from 0) of those that do. Never traced (the photos would be in the trace)."""
         from langchain_core.messages import HumanMessage, SystemMessage
-        from langsmith import tracing_context
 
-        from app.agent.llm import compact_schema
+        from app.agent.llm import NoAnswer, compact_schema
 
         model = self._source.for_role("vision") if hasattr(self._source, "for_role") else self._source
         reader = model.with_structured_output(compact_schema(SameNote))
@@ -255,22 +267,21 @@ class VisionAnalyzer:
         messages = [SystemMessage(prompts.SAME_NOTE_SYSTEM.format(kind=kind)), HumanMessage(content=content)]
         with _metadata_run("vision_same_note", config,
                            {"kind": kind, "photos": len(photos), "references": len(references)}) as span:
-            with tracing_context(enabled=False):  # the photos and pictures would be in the trace
-                answer = reader.invoke(messages, config=config)
-            same = SameNote.model_validate(answer).same if answer else []
+            answer = reader.invoke(messages, config=config)  # not traced
+            if answer is None:  # not "no picture matches": the caller reports the check as not made
+                raise NoAnswer
+            same = SameNote.model_validate(answer).same
             matching = {n - 1 for n in same if isinstance(n, int) and 1 <= n <= len(references)}
             span.add_outputs({"matching": len(matching)})
         return matching
 
 
 def _metadata_run(name: str, config: dict | None, inputs: dict):
-    """A LangSmith run that only says a vision call happened: counts in, counts out, time and errors; never a
-    picture or a reading. The caller's chat (config metadata `thread_id`) puts it in the chat's thread."""
-    from langsmith import trace
-
+    """A LangSmith run that only says a vision call happened: counts in, counts out, time and the type of an error, and
+    the prompt version; never a picture or a reading. The caller's chat (config metadata `thread_id`) puts it in the
+    chat's thread."""
     thread = ((config or {}).get("metadata") or {}).get("thread_id")
-    return trace(name, run_type="chain", inputs=inputs, tags=["metadata_only"],
-                 metadata={"thread_id": thread} if thread else None)
+    return metadata_run(name, inputs, {"prompt_version": prompts.version()} | ({"thread_id": thread} if thread else {}))
 
 
 # --- From readings to the search ---------------------------------------------------------------------------------

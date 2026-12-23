@@ -19,6 +19,7 @@ from app.auth import oauth
 from app.services.google_id import GoogleIdTokens, GoogleKeys
 from config import Config
 from tests import api_consumers
+from tests.conftest import sign_in
 from tests.test_app_google_sign_in import CLIENT, GOOGLE, FakeGoogle, id_token
 from tests.test_app_sign_in import VERIFIER, browser_sign_in
 from tests.test_graph import LIST, OUR_50
@@ -85,8 +86,7 @@ def app(chat, monkeypatch):
 def browser(app):
     """The website: the session cookie."""
     client = app.test_client()
-    with client.session_transaction() as session:
-        session["user"] = dict(ANN)
+    sign_in(client, dict(ANN))
     return client
 
 
@@ -299,7 +299,7 @@ def test_a_cookie_and_a_token_reach_the_same_reads_and_a_header_never_falls_back
         assert by_cookie.status_code == by_token.status_code == 200
         assert by_cookie.get_json().keys() == by_token.get_json().keys()
     error(browser.get("/api/chats", headers={"Authorization": "Bearer made-up"}), 401)
-    assert app.test_client().get("/api/chats").status_code == 302  # neither: the sign-in page
+    assert app.test_client().get("/api/chats").status_code == 401  # neither: an answer the page can show
     error(browser.post("/api/app/logout"), 401)  # signing out is for a token only
 
 

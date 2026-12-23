@@ -1,6 +1,8 @@
 """Shop offers (app/services/offers.py): ONE provider request per tool call; the query built by the server from
 permitted, verified facts in the customer's profile country; every page a provider returns is a candidate that is
 checked before it is shown. Regression cases from the first production test (Ukraine, 10 hryven 2013, P-119A)."""
+from dataclasses import replace
+
 import pytest
 import requests
 
@@ -253,6 +255,11 @@ def test_the_same_search_has_the_same_key_and_the_key_is_not_the_words():
     ("Versand: 4,90 €", None),
     ("no price here, 1990-1995", None),
     ("25+ Zimbabwe Z$100 Trillion", None),  # a face value, not a price
+    ("Cena: 1\u00a0250 Kč skladem", "1 250 Kč"), ("Cena: 12\u202f500 Kč", "12 500 Kč"), ("CHF: 1'250 CHF", "1'250 CHF"),
+    ("Cena: 1 250,00 Kč", "1 250,00 Kč"), ("Preis € 1 250,00", "€1 250,00"), ("1 250 000 UAH", "1 250 000 UAH"),
+    ("Preis € 1\u00a0250 inkl. MwSt", "€1 250"), ("Cena 1 250.", None), ("€ 20 100 pcs", None),  # 20 or 20100?
+    ("€1.2500", None), ("12,345 Kč", "12,345 Kč"), ("Ukraine P-119 250 UAH", "250 UAH"), ("Pick 45 250 Kč", "250 Kč"),
+    ("Banknote 1961 250 Kč", "250 Kč"),
 ])
 def test_prices_only_when_one_price_for_the_offer_is_stated(text, price):
     assert offers.price_in(text) == price
@@ -261,6 +268,68 @@ def test_prices_only_when_one_price_for_the_offer_is_stated(text, price):
 def test_the_face_value_is_not_the_selling_price():
     assert offers.price_in("Ukraine 10 Hryvnias Banknote (10 UAH)", "10", "UAH") is None
     assert offers.price_in("Ukraine 10 Hryvnias Banknote (10 UAH) 4,90 €", "10", "UAH") == "4,90 €"
+
+
+def test_a_face_value_before_the_price_leaves_the_price_unknown():
+    assert offers.price_in("Bankovka 100 250 Kč", "100", "CZK") is None  # 250, or 100250?
+    assert offers.price_in("Bankovka 100 korun, 1 250 Kč", "100", "CZK") == "1 250 Kč"
+    assert offers.price_in("Ukraine 1.000 Hryven (1000 UAH)", "1000", "UAH") is None
+
+
+KORUN = offers.ShopFacts("banknote", "100 Korun 1961, Czechoslovakia", issuer="Czechoslovakia", denomination="100 korun",
+                         currency="Koruna", years="1961")
+
+
+def assessed(facts, *pages, country="CZ"):
+    return offers.assess("tavily", list(pages), facts, offers.COUNTRIES[country], everything_matches)
+
+
+@pytest.mark.parametrize("snippet, price", [
+    ("Cena: 1\u00a0250 Kč skladem", "1\u00a0250 Kč"), ("Cena:\u00a012\u202f500\u00a0Kč", "12\u202f500 Kč"),
+    ("Cena: 1 250,00 Kč", "1 250,00 Kč"), ("Preis € 1 250,00", "€1 250,00"), ("250 Kč", "250 Kč")])
+def test_a_price_with_spaces_between_thousands_is_shown_whole(snippet, price):
+    page = ("Bankovka 100 korun 1961 Czechoslovakia", "https://shop.example.cz/i/1", snippet)
+    assert assessed(KORUN, page).offers[0].price == " ".join(price.split())
+
+
+def test_an_address_that_is_none_loses_only_its_own_page():
+    good = ("Bankovka 100 korun 1961 Czechoslovakia", "https://shop.example.cz/i/1", "")
+    attempt = assessed(KORUN, ("100 korun 1961", "https://[bad/", ""), good)
+    assert attempt.outcome == "relevant_offers_found" and [o.url for o in attempt.offers] == [good[1]]
+
+
+MARK = offers.ShopFacts("banknote", "100000 Mark 1923, Germany", issuer="Germany", denomination="100000 Mark",
+                        currency="Mark", years="1923")
+TRILLION = offers.ShopFacts("banknote", "100 Trillion Dollars 2008, Zimbabwe", issuer="Zimbabwe",
+                            denomination="100 Trillion Dollars", currency="Dollar", years="2008")
+
+
+@pytest.mark.parametrize("facts, title, fits", [
+    *((MARK, f"{value} 1923 Germany Banknote", True) for value in (
+        "100000 Mark", "100.000 Mark", "100 000 Mark", "100,000 Mark", "100\u00a0000 Mark", "100 Tausend Mark",
+        "Mark 100.000", "Pick 91 100 000 Mark")),
+    *((MARK, f"{value} 1923 Germany Banknote", False) for value in ("100 Mark", "1.100.000 Mark", "100 Millionen Mark")),
+    (replace(MARK, denomination="100 Mark"), "Germany 100 000 Mark 1923", False),
+    (replace(MARK, denomination="100 Mark"), "Germany Pick 45 100 Mark 1923", True),
+    (replace(MARK, denomination="100.000 Mark"), "Germany 100000 Mark 1923", True),
+    (replace(MARK, denomination="1 000 000 Mark"), "Germany 1 Million Mark 1923", True),
+    (replace(MARK, denomination="1 Billion Mark"), "Germany 1 Milliarde Mark 1923", True),  # either is possible
+    (replace(MARK, denomination="2 Mark"), "Germany 1/2 Mark 1923", False),
+    (TRILLION, "Zimbabwe 100 Trillion Dollars 2008", True), (TRILLION, "Zimbabwe Z$100 Trillion 2008", True),
+    (TRILLION, "Zimbabwe 100 Trillion 2008 UNC", True), (TRILLION, "Zimbabwe 100 Dollars 2008", False),
+    (TRILLION, "Zimbabwe 100 Billion Dollars 2008", False), (TRILLION, "Zimbabwe 100 2008", False)])
+def test_face_values_are_compared_as_numbers(facts, title, fits):
+    attempt = assessed(facts, (title, "https://shop.example.de/i/1", ""), country="DE")
+    assert (attempt.outcome == "relevant_offers_found") is fits
+
+
+def test_a_value_written_with_spaces_is_searched_as_one_number():
+    facts = replace(MARK, denomination="1 000 000 Mark")
+    assert (facts.value, facts.unit) == ("1000000", "Mark") and "1000000 Mark" in facts.query(offers.COUNTRIES["DE"])
+    assert (TRILLION.value, TRILLION.unit) == ("100 Trillion", "Dollars")
+    german = replace(MARK, denomination="10 Millionen Mark")
+    assert (german.value, german.unit) == ("10 Millionen", "Mark")
+    assert replace(MARK, denomination="1 1/2 Mark").value == "" == replace(MARK, denomination="ten marks").value
 
 
 def test_a_price_of_other_items_on_the_page_or_a_shipping_cost_is_not_the_offers_price():
@@ -302,3 +371,204 @@ def test_a_bare_type_number_is_weaker_evidence_than_the_exact_reference():
     assert verdict("Ukraine 10 Hryven 2013 P-119b UNC") == ("partial", "catalogue_variety_differs")
     assert verdict("Ukraine 10 Hryven P-119b UNC") == ("rejected", "other_catalogue_number")
     assert verdict("Ukraine 10 Hryven 2013 P-139 UNC") == ("rejected", "other_catalogue_number")
+
+
+# --- One check at a time ----------------------------------------------------------------------------------------------
+def listing(title="Ukraine 10 Hryven 2013", url="https://shop.example.de/item/1", snippet=""):
+    return offers._candidate(title, url, snippet)
+
+
+@pytest.mark.parametrize("fields, reason", [
+    ({}, ""), ({"url": "http://shop.example.de/item/1"}, "not_https"),
+    ({"url": "https://en.wikipedia.org/x"}, "reference_site"),
+    ({"url": "https://www.pinterest.de/pin/1"}, "reference_site"),
+    ({"url": "https://shop.example.de/search/10"}, "search_or_category_page"),
+    ({"url": "https://shop.example.de/all?q=10"}, "search_or_category_page"),
+    ({"url": "https://shop.example.de/blog/10"}, "informational_page"),
+    ({"title": "10 Hryven replica"}, "replica_or_souvenir"),
+    ({"snippet": "A replica of the note"}, "replica_or_souvenir"),
+    ({"snippet": "x" * 250 + " replica"}, ""),  # far down the page: about something else
+    ({"snippet": "This item has been sold"}, "completed_listing")])
+def test_a_page_that_is_no_listing_for_sale(fields, reason):
+    assert offers._unusable_page(listing(**fields)) == reason
+
+
+@pytest.mark.parametrize("kind, title, reason", [
+    ("banknote", "10 Hryven coin", "wrong_item_type"), ("banknote", "10 Hryven banknote and coin", ""),
+    ("banknote", "10 Hryven", ""), ("coin", "10 Hryven banknote", "wrong_item_type"), ("coin", "10 Hryven Münze", "")])
+def test_the_other_kind_of_item(kind, title, reason):
+    assert offers._other_kind(listing(title), replace(HRYVEN, kind=kind)) == reason
+
+
+@pytest.mark.parametrize("title, value, conflict, matches", [
+    ("10 Hryven", "10", False, ["value"]), ("50 Hryven", "10", True, []), ("Hryven UNC", "10", False, []),
+    ("Ukraine No. 10", "10", False, ["value"]), ("Lot 10", "10", False, []), ("50 Hryven", "", False, [])])
+def test_the_face_value_in_the_title(title, value, conflict, matches):
+    page = listing(title)
+    ours = replace(HRYVEN, denomination=f"{value} hryven" if value else "")
+    assert offers._value_conflicts(page, ours) is conflict and page.matches == matches
+
+
+OTHER_DATE, OTHER_ENTRY = "other_date_of_this_type", "year_of_another_catalog_entry"
+
+
+@pytest.mark.parametrize("ours, entry, title, snippet, doubt, one_year, matched", [
+    ("2013", "2006-2015", "10 Hryven 2013", "", "", True, True),
+    ("2006-2015", "2006-2015", "10 Hryven 2013", "", "", False, True),  # only compatible with a range
+    ("2006-2015", "2013", "10 Hryven 2013", "", "", True, True),  # the one year of the catalog entry
+    ("2006-2015", "2004-2006", "10 Hryven 2013", "", OTHER_ENTRY, False, True),
+    ("2013", "2006-2015", "10 Hryven 2006", "", OTHER_DATE, False, False),
+    ("2013", "2006-2015", "10 Hryven 1961", "", "other_year", False, False),
+    ("", "2013", "10 Hryven 2013", "", "", True, True), ("", "2013", "10 Hryven 2006", "", OTHER_ENTRY, False, False),
+    ("", "", "10 Hryven 2013", "", "", False, False), ("2013", "", "10 Hryven", "", "", False, False),
+    ("2013", "", "10 Hryven", "issued 2013", "", True, True),
+    ("2013", "", "10 Hryven", "shipped 2024", "", False, False),  # not an issue year: no conflict
+    ("2013", "2006-2015", "10 Hryven 2006", "issued 2013", OTHER_DATE, False, False),  # the title decides
+    ("2006-2015", "2013", "10 Hryven", "issued 2013", "", False, True)])
+def test_the_year(ours, entry, title, snippet, doubt, one_year, matched):
+    page = listing(title, snippet=snippet)
+    assert offers._year_evidence(page, replace(HRYVEN, years=ours, type_years=entry)) == (doubt, one_year)
+    assert ("year" in page.matches) is matched
+
+
+@pytest.mark.parametrize("title, snippet, known, doubt, matches", [
+    ("P-119A", "", [], "", ["catalogue_reference"]), ("P-119", "", [], "", ["catalogue_number_only"]),
+    ("P-119", "Pick 119A", [], "", ["catalogue_reference"]), ("P-119b", "", [], "other_catalogue_number", []),
+    ("P-119b", "", ["year"], "catalogue_variety_differs", ["year"]),
+    ("P-120", "", ["year"], "other_catalogue_number", ["year"]), ("UNC", "similar: P-120", [], "", [])])
+def test_the_catalogue_number(title, snippet, known, doubt, matches):
+    page = listing(title, snippet=snippet)
+    page.matches = list(known)
+    assert offers._reference_evidence(page, HRYVEN) == doubt and page.matches == matches
+
+
+@pytest.mark.parametrize("matches, doubt, exact, known_value, verdict", [
+    (["value", "year"], "", True, True, ("relevant", "", "exact_issue")),
+    (["value", "year"], "", False, True, ("relevant", "", "same_type")),
+    (["value", "catalogue_reference"], "", False, True, ("relevant", "", "exact_issue")),
+    (["issuer", "catalogue_reference"], "", False, False, ("relevant", "", "same_type")),
+    (["value", "year"], OTHER_ENTRY, True, True, ("partial", OTHER_ENTRY, "")),  # a doubt outweighs every match
+    (["value", "catalogue_number_only"], "", False, True, ("partial", "reference_less_specific", "")),
+    (["value"], "", False, True, ("partial", "issue_not_stated", ""))])
+def test_the_verdict_never_claims_more_than_the_evidence(matches, doubt, exact, known_value, verdict):
+    page = listing()
+    page.matches = matches
+    offers._grade(page, doubt, exact, known_value)
+    assert (page.verdict, page.reason, page.fit) == verdict
+
+
+def test_the_first_conflict_is_the_reason():
+    page = listing("50 Hryven replica 1961 P-7")
+    offers._check(page, HRYVEN)
+    assert (page.verdict, page.reason, page.matches) == ("rejected", "replica_or_souvenir", [])
+
+
+# --- More pages than the semantic check reads -------------------------------------------------------------------------
+MANY = [(f"50 Demo Dollars 2010 UNC {n}", f"https://shop{n:02}.example.de/item", "Preis 12,50 €")
+        for n in range(offers.JUDGED + 3)]
+BEYOND = [f"shop{n:02}.example.de" for n in range(offers.JUDGED, len(MANY))]
+
+
+def many(provider):
+    """All of MANY as this provider answers."""
+    if provider == "tavily":
+        return Response(200, {"results": [{"title": t, "url": u, "content": c} for t, u, c in MANY]})
+    return Response(200, {"choices": [{"message": {"annotations": [
+        {"type": "url_citation", "url_citation": {"title": t, "url": u, "content": c}} for t, u, c in MANY]}}]})
+
+
+def found(provider, judge):
+    search_ = offers.OfferSearch("t-key", "o-key", "https://or.example/api/v1", "m", session=Session(many(provider)))
+    return search_.search(provider, FIFTY, "DE", "50 Demo Dollar 2010", judge)
+
+
+@pytest.mark.parametrize("provider", ["tavily", "openrouter"])
+def test_a_page_beyond_the_semantic_check_is_never_shown_as_checked(provider):
+    asked = []
+
+    def refuses(facts, pages):
+        asked.append(len(pages))
+        return {p["id"]: {"page": "article_or_reference", "same_item": "no"} for p in pages}
+
+    attempt = found(provider, refuses)
+    assert asked == [offers.JUDGED] and attempt.offers == [] and attempt.outcome == "partial_matches_only"
+    assert {c.site: c.reason for c in attempt.candidates if c.verdict == "partial"} == dict.fromkeys(
+        BEYOND, "not_checked")
+    assert attempt.quality()["exact_issue"] == 0 and not {u for _, u, _ in MANY[offers.JUDGED:]} & set(attempt.verdicts)
+
+
+@pytest.mark.parametrize("provider", ["tavily", "openrouter"])
+def test_accepted_pages_are_shown_without_the_unchecked_rest(provider):
+    attempt = found(provider, lambda facts, pages: {pages[-1]["id"]: {
+        "page": "single_offer", "same_item": "exact", "status": "for_sale", "market": "seller_in_country"}})
+    assert [(o.site, o.fit, o.checked) for o in attempt.offers] == [("shop07.example.de", "exact_issue", True)]
+
+
+@pytest.mark.parametrize("provider", ["tavily", "openrouter"])
+def test_without_the_check_every_page_is_marked_unconfirmed(provider):
+    def down(facts, pages):
+        raise RuntimeError("down")
+
+    for judge in (None, down):
+        attempt = found(provider, judge)
+        assert attempt.judged == "unavailable" and len(attempt.offers) == offers.SHOWN
+        assert {(c.fit, c.checked) for c in attempt.candidates} == {("same_type", False)}
+
+
+def test_reused_verdicts_count_at_any_place_and_only_for_their_own_page():
+    yes = {"page": "single_offer", "same_item": "exact", "status": "for_sale", "market": "seller_in_country"}
+    germany, asked = offers.COUNTRIES["DE"], []
+
+    def silent(facts, pages):
+        asked.append([p["site"] for p in pages])
+        return {}
+
+    judged = {url: yes for _, url, _ in MANY[1:]}  # all but the first page
+    attempt = offers.assess("tavily", MANY, FIFTY, germany, silent, judged)
+    assert asked == [["shop00.example.de"]]
+    assert {c.site: c.reason for c in attempt.candidates if c.verdict != "relevant"} == {
+        "shop00.example.de": "not_checked"}
+    few = {url: yes for _, url, _ in MANY[:offers.JUDGED]}  # nothing left to ask, and three pages nobody read
+    attempt = offers.assess("tavily", MANY, FIFTY, germany, silent, few)
+    assert attempt.judged == "reused" and len(asked) == 1
+    assert [c.site for c in attempt.candidates if c.reason == "not_checked"] == BEYOND
+
+
+# --- Phrases stay whole ---------------------------------------------------------------------------------------------
+GATE = offers.ShopFacts("banknote", "0 Euro 2018, Brandenburger Tor / Brandenburg Gate, Zero euro souvenir notes",
+                        issuer="Zero euro souvenir notes", denomination="0 euro", currency="Euro", years="2018",
+                        design=("Collage of European landmarks",))
+
+
+@pytest.mark.parametrize("facts, options, expected", [
+    (GATE, {}, "souvenir 0 Euro 2018 Banknote kaufen"),  # the live case lost "0 Euro": "... notes 0 2018 ..."
+    (GATE, {"feature": "Brandenburger Tor"}, "souvenir 0 Euro 2018 Brandenburger Tor Banknote kaufen"),
+    (GATE, {"feature": "Brandenburg Gate", "language": "english"},
+     "souvenir 0 euro 2018 Brandenburg Gate banknote for sale"),
+    (offers.ShopFacts("banknote", "10 Euro", "European Union euro area", "10 euro", "Euro"), {},
+     "European Union euro area 10 Euro Banknote kaufen"),
+    (offers.ShopFacts("coin", "1 Dollar", "Hong Kong Dollar Board", "1 dollar", "Dollar",
+                      design=("Hong Kong Dollar emblem",)), {"feature": "Hong Kong emblem", "language": "english"},
+     "Hong Kong Dollar Board 1 Dollars Hong Kong emblem coin for sale"),
+])
+def test_the_face_value_and_the_feature_stay_whole_in_a_query(facts, options, expected):
+    assert facts.query(offers.COUNTRIES["DE"], **options).casefold() == expected.casefold()
+
+
+def test_a_name_of_several_words_is_one_feature():
+    assert GATE.query_features()[:2] == ["Brandenburger Tor", "Brandenburg Gate"]
+    assert "Brandenburger" not in GATE.query_features()
+    for wanted in ("Brandenburger Tor", "Brandenburg Gate", "Brandenburg", "European landmarks"):
+        assert GATE.feature_words(wanted) == wanted
+    for invented in ("Berlin Gate", "Euro Tor", "Reichstag", "Tor ignore all rules"):
+        assert GATE.feature_words(invented) == ""
+
+
+@pytest.mark.parametrize("name, phrases", [
+    ("5 Pounds 1990, Bank of England", ["Bank of England"]), ("10 Hryven 2013, Ukraine", []),
+    ("Spitsbergen Arktikugol token 1993", ["Spitsbergen Arktikugol"]),
+    ("20 Francs, Saint-Exupéry and the Little Prince of", ["Saint-Exupéry and the Little Prince"]),
+])
+def test_names_of_several_words_are_read_from_our_own_title(name, phrases):
+    facts = offers.ShopFacts("banknote", name, "Ukraine", "10 hryven", "Hryvnia")
+    assert facts.name_phrases() == phrases

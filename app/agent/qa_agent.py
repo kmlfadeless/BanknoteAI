@@ -51,8 +51,9 @@ class QAAgent:
             tools=tools,
             middleware=[
                 BanknoteQAMiddleware(self._registry, tool_context),
-                # Cost and loop protection for one answer.
-                ModelCallLimitMiddleware(run_limit=5, exit_behavior="end"),
+                # Cost and loop protection for one answer. At the model limit there is no answer: an error, so that the
+                # graph replies in our words (LangChain's own text would reach the customer).
+                ModelCallLimitMiddleware(run_limit=5, exit_behavior="error"),
                 ToolCallLimitMiddleware(run_limit=6, exit_behavior="continue"),
             ],
             context_schema=QAContext,

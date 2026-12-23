@@ -56,4 +56,4 @@ def test_data_is_consistent():
     for entry in entries.values():
         assert entry.aliases, entry.code
         assert all(code in entries for code in entry.related), entry.code
-    assert {e.status for e in entries.values()} == {"current", "historical", "unrecognized", "fantasy"}
+    assert {e.status for e in entries.values()} == {"current", "historical", "unrecognized", "fantasy", "territory"}

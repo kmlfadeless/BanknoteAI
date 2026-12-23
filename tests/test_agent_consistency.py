@@ -196,7 +196,7 @@ def test_photo_reasons_are_offered_only_when_a_photo_can_be_compared():
     assert not {r for found in ranked.reasons.values() for r in found} & photo  # the server's check stays
     offered, _ = reasons(photos=lambda: ["k"], picture_score=design_score(lambda links: 96))
     assert photo <= offered
-    offered, _ = reasons(photos=lambda: [], picture_score=design_score(lambda links: 96))  # an unreadable photo
+    offered, _ = reasons(photos=list, picture_score=design_score(lambda links: 96))  # an unreadable photo
     assert not offered & photo
 
 
@@ -218,7 +218,7 @@ def test_the_photo_tool_describes_the_verdicts_it_returns():
 
 # --- The question agent's instructions follow its tools ------------------------------------------------------------------
 def qa_prompt(tavily, openrouter, listed=True):
-    RecordingModel.offered, RecordingModel.prompts = [], []
+    RecordingModel.offered, RecordingModel.prompts, RecordingModel.data = [], [], []
     search = offers.OfferSearch(tavily, openrouter, "https://or.example", "m", session=Session())
     goals = goal_agent.GoalJob(kind="banknote", items={}, country="DE", wants={}, event={"type": "conversation"},
                                user_id="u", history_writer=None, offer_search=search, allowance=None)
@@ -238,7 +238,7 @@ def test_the_question_agent_hears_only_of_the_tools_it_has(keys, listed):
     assert ("the other provider" in prompt) == (len(available) == 2)
     assert ("You cannot search shops" in prompt) == (not available)
     assert ("write_history" in prompt) == ("write_history" in offered) == listed
-    assert "{" not in prompt.split("Items of this chat")[0]
+    assert "{" not in prompt  # every placeholder is filled, and no JSON data is in the instructions
 
 
 def test_the_question_agent_points_to_the_new_message_not_to_a_card():
@@ -309,7 +309,7 @@ def test_weak_visual_evidence_moves_nothing_and_the_design_guard_stays():
     assert guarded(UA_1918, UA_2004, soft, order=(2, 1)) == [1, 2]  # same design before another design
 
 
-def test_an_uncertain_period_keeps_the_photos_design_first_through_the_graph(issues):  # noqa: F811
+def test_an_uncertain_period_keeps_the_photos_design_first_through_the_graph(issues):
     def decide(messages):
         brief = json.loads(messages[1].content)
         if messages[0].content.startswith("A catalog search"):
@@ -353,7 +353,7 @@ def test_the_brief_tells_a_photo_a_comparison_and_a_failed_comparison_apart():
     assert photo_run()[0] == (False, None, False)
     assert photo_run(photo_kept=True)[0] == (True, "not_available", False)
     assert photo_run(photos=lambda: ["k"], picture_score=score)[0] == (True, "done", True)
-    told_, run = photo_run(photos=lambda: [], picture_score=score)  # no usable keypoints
+    told_, run = photo_run(photos=list, picture_score=score)  # no usable keypoints
     assert told_ == (True, "failed", False)
     assert run.steps[0] == {"tool": "compare_with_photo", "numbers": [], "outcome": "refused",
                             "reason": "photo_unreadable", "by": "program"}

@@ -24,19 +24,18 @@ from langchain.agents.middleware import (
     ToolCallRequest,
     hook_config,
 )
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from app.agent import prompts, replies
 from app.tools.builtin import SHOP_TOOLS
-from app.tools.registry import ToolRefused, listed_numbers
+from app.tools.registry import ToolRefused, failed_tool, known_tool, listed_numbers
 
 log = logging.getLogger(__name__)
 
-MAX_MESSAGES_TO_MODEL = 20  # older messages are not sent to the model (the facts come from the system prompt)
+MAX_MESSAGES_TO_MODEL = 20  # older messages are not sent to the model (the facts come with every call, `QAContext.data`)
 EMPTY_ANSWER_FALLBACK = "Sorry, I couldn't put together an answer. Could you ask it in a different way?"
-TOOL_FAILED = "The tool failed. Answer from the facts you already have, or say the detail is not available."
 
 
 def tool_error(code: str, description: str) -> str:
@@ -79,10 +78,17 @@ class QAContext:
     goals: Any = None
     goal_note: str = ""
 
+    def data(self) -> str:
+        """What the model is told about this chat, as JSON for a user message: the titles and the kept question hold
+        words of the customer or of a model, so they are never part of the system prompt."""
+        return json.dumps({"items_by_number": self.index(), "customer_chose": self.selected_numbers,
+                           "question_is_about": self.focus_numbers, "question_asked_earlier": self.question},
+                          ensure_ascii=False)
+
     def index(self) -> dict[int, dict[str, Any]]:
-        """The short item index for the system prompt: number, catalog record yes/no and our title. Details: tools,
-        on demand."""
-        return {n: {"catalog_record": bool(f.get("catalog_record")),
+        """The short item index: number, catalog record yes/no, how sure it is (an answer without a tool call must keep
+        that too) and our title. Details: tools, on demand."""
+        return {n: {"catalog_record": bool(f.get("catalog_record")), "certainty": f.get("certainty"),
                     "our_title": (f.get("our_identification") or {}).get("title")}
                 for n, f in self.facts.items()}
 
@@ -102,24 +108,18 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
             return {"messages": [AIMessage(replies.NO_RESULTS.format(kind=runtime.context.kind))], "jump_to": "end"}
         return None
 
-    # --- wrap_model_call: what the model sees (system prompt with the facts of this chat, trimmed history).
+    # --- wrap_model_call: what the model sees (our instructions; this chat's facts as data; the trimmed history).
     def wrap_model_call(
         self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
     ) -> ModelResponse:
         context: QAContext = request.runtime.context
         offered = [getattr(t, "name", "") for t in request.tools]
         system = prompts.QA_SYSTEM.format(kind=context.kind, goals=goal_instructions(offered))
-        system += "\n\nItems of this chat by number (JSON):\n" + json.dumps(context.index(), ensure_ascii=False)
-        if context.selected_numbers:
-            system += f"\nThe customer chose: {', '.join(map(str, context.selected_numbers))}."
-        if context.focus_numbers:
-            system += f"\nThe current question is about: {', '.join(map(str, context.focus_numbers))}."
-        if context.question:
-            system += f"\nThe customer's question (asked before they said which item): {context.question}"
-        if context.goal_note:
+        if context.goal_note:  # our own words: the ticked goals and the country's name from our list
             system += "\n" + context.goal_note
         started = time.monotonic()
-        response = handler(request.override(system_prompt=system, messages=request.messages[-MAX_MESSAGES_TO_MODEL:]))
+        response = handler(request.override(system_prompt=system, messages=[
+            HumanMessage(context.data()), *request.messages[-MAX_MESSAGES_TO_MODEL:]]))
         log.info("qa model call took %.2fs", time.monotonic() - started)
         return response
 
@@ -137,6 +137,9 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
     ) -> ToolMessage | Command:
         call = request.tool_call
         context: QAContext = request.runtime.context
+        # For the logs: a name the model made up is never written there.
+        name = known_tool(call["name"], self._registry.names() if self._registry is not None
+                          else {getattr(request.tool, "name", None)})
         # Whole numbers only (malformed ones fail the tool's own schema): any outside this chat's list is refused.
         outside = [n for n in listed_numbers(call.get("args")) if n not in context.numbers]
         if outside:
@@ -153,12 +156,19 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
                 result = self._registry.call(call["name"], call["args"], self._tool_context,
                                              execute=lambda: handler(request))
         except ToolRefused as error:  # our own reason and code (switched off, budget, phase, arguments)
-            log.info("tool %s refused: %s", call["name"], error.code)
+            log.info("tool %s refused: %s", name, error.code)
             return ToolMessage(content=tool_error(error.code, error.reason), tool_call_id=call["id"],
                                name=call["name"], status="error")
         except Exception as error:  # the model gets a reason code and can answer without the tool
-            log.warning("tool %s failed: %s", call["name"], type(error).__name__, exc_info=True)
-            content = json.loads(tool_error("tool_failed", TOOL_FAILED)) | {"exception": type(error).__name__}
-            return ToolMessage(content=json.dumps(content), tool_call_id=call["id"], name=call["name"], status="error")
-        log.info("tool %s took %.2fs", call["name"], time.monotonic() - started)
+            log.warning("tool %s failed: %s", name, type(error).__name__, exc_info=True)
+            return self._failed(call)
+        log.info("tool %s took %.2fs", name, time.monotonic() - started)
+        if isinstance(result, ToolMessage) and result.status == "error":
+            # LangChain's tool node reports some errors itself, with the exception's text and the arguments.
+            return self._failed(call)
         return result
+
+    @staticmethod
+    def _failed(call: dict) -> ToolMessage:
+        return ToolMessage(content=json.dumps(failed_tool()), tool_call_id=call["id"], name=call["name"],
+                           status="error")

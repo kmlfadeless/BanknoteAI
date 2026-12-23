@@ -25,7 +25,7 @@ from pydantic import BaseModel, BeforeValidator, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.agent.periods import search_years
-from app.domain.denomination import face_value, unit_of
+from app.domain.denomination import stated_value, unit_of
 
 # A field the model must always answer ("" or [] when the message does not state it): an optional field was left
 # out of short answers even when stated (e.g. "5 rubles" in a correction was dropped in repeated runs).
@@ -161,7 +161,7 @@ class CriteriaUpdate(_YearRange):
 def with_unit(value: str | None, earlier: str | None) -> str | None:
     """A corrected face value without a unit ("not 100, 50") keeps the unit the customer gave before ("100 rubles"
     -> "50 rubles"). A value with its own unit, or without an earlier unit, stays as it is."""
-    if not value or not earlier or value == earlier or face_value(value) is None or unit_of(value):
+    if not value or not earlier or value == earlier or stated_value(value) is None or unit_of(value):
         return value
     unit = unit_of(earlier)
     return f"{value} {unit}" if unit else value
@@ -370,6 +370,9 @@ class Identification(_YearRange):
     # The photo reader's country when the item showed a more specific related issuer (`vision.issuer`): searched
     # only on "One more search" (`lookup.plan_searches`). Ours, never asked of the model.
     country_read: SkipJsonSchema[str | None] = None
+    # The themes of the request our model says it shows, wanted or ruled out ("animals" for a lion), in the request's own
+    # words (`ThematicIdentification`). Part of the hypothesis: never evidence from a catalog.
+    claimed_themes: SkipJsonSchema[list[str]] = Field(default_factory=list)
 
     def years(self) -> str | None:
         """"1961", "1935-1957", or "since 1963" (no last year: still issued)."""
@@ -382,6 +385,24 @@ class Identification(_YearRange):
     def last_year(self, this_year: int) -> int | None:
         """The last year of issue; this year for a series still issued."""
         return self.year_to or (this_year if self.year_from else None)
+
+
+class ThematicIdentification(Identification):
+    """A hypothesis of a search by theme: our model also says which of the themes it shows. A theme can be shown without
+    being named (a lion for "animals", Marie Curie for "scientists"), which no list of ours could cover."""
+
+    shows_themes: list[str] = Field(default_factory=list, description=(
+        "every entry of `themes` this item shows, copied exactly; also when what is on it is a kind or an example of the "
+        "theme (a lion shows 'animals', a portrait of Marie Curie shows 'scientists')"), json_schema_extra=ALWAYS)
+    shows_excluded: list[str] = Field(default_factory=list, description=(
+        "every entry of `excluded_themes` anything on this item shows, copied exactly, judged the same way (an owl shows "
+        "'birds'); [] if none"), json_schema_extra=ALWAYS)
+
+    def claims(self, themes: list[str]) -> Identification:
+        """The plain hypothesis, with its claims about the themes that were asked for (and no others)."""
+        said = {" ".join(t.casefold().split()) for t in (*self.shows_themes, *self.shows_excluded)}
+        return Identification(**self.model_dump(include=set(Identification.model_fields)) | {
+            "source": "model", "claimed_themes": [t for t in themes if " ".join(t.casefold().split()) in said]})
 
 
 class NoteName(_YearRange):
@@ -397,9 +418,9 @@ class NoteName(_YearRange):
     km: str | None = Field(None, description='KM number of a coin, e.g. "KM#7"')
 
 
-class CurrencyOverview(_YearRange):
-    """The currency the customer asks about, from our LLM's own knowledge: where and when it was used, and how
-    catalogs name it (to keep only its items from the country's list)."""
+class _Currency(_YearRange):
+    """One currency, from our LLM's own knowledge: where and when it was used, and how catalogs name it (to keep only its
+    items from the country's list)."""
 
     country: str = Field(description="the issuing country's usual English name")
     currency: str = Field(description="the currency's English name, e.g. 'Karbovanets'")
@@ -409,19 +430,67 @@ class CurrencyOverview(_YearRange):
                                      "'Karbovantsiv']")
     year_from: Year = Field(None, description="first year its banknotes or coins were issued")
     year_to: Year = Field(None, description="last year they were issued; empty if still issued")
+
+    def names(self) -> list[str]:
+        return [*self.catalog_words, self.currency]
+
+
+class FurtherCurrency(_Currency):
+    # Always asked for: without its names and years the currency could be listed, but its items never found.
+    catalog_words: Annotated[list[str], _at_most(8)] = Field(
+        default_factory=list, max_length=8, description="its name as catalog titles write it, singular and plural forms",
+        json_schema_extra=ALWAYS)
+    year_from: Year = Field(None, description="first year its banknotes or coins were issued", json_schema_extra=ALWAYS)
+    year_to: Year = Field(None, description="last year they were issued; 0 if still issued", json_schema_extra=ALWAYS)
+    notes: Annotated[list[NoteName], _at_most(4)] = Field(default_factory=list, max_length=4,
+                                                          description="its best known ones, lowest first, at most 4")
+
+
+class CurrencyOverview(_Currency):
+    """The currency the customer asks about; with `others`, the answer to a question about several of them."""
+
     notes: Annotated[list[NoteName], _at_most(12)] = Field(default_factory=list, max_length=12,
                                                            description="one per face value, lowest first, at most 12")
+    # Required (the live model left the optional field out, and a history became an overview of one currency).
+    others: Annotated[list[FurtherCurrency], _at_most(5)] = Field(default_factory=list, max_length=5, description=(
+        "decide by `question`. It asks about several currencies or how the money changed over time ('which currencies has "
+        "X used', 'before and after the reform', 'from the A to the B'): every other currency it covers, transitional ones "
+        "too, each with its own years; the notes stay few. It asks about one currency, or a country's money in general: "
+        "[]"), json_schema_extra=ALWAYS)
+
+    def currencies(self) -> list[_Currency]:
+        """Every currency of the answer in the order they were used, each once: the same name is another currency only in
+        years of its own (the Belarusian ruble before and after 2016)."""
+        def span(c: _Currency) -> tuple[int, int]:
+            return c.year_from or c.year_to or 0, c.year_to or 9999
+
+        found: list[_Currency] = [self]
+        for one in self.others:
+            first, last = span(one)
+            if not any(one.currency.casefold() == c.currency.casefold() and one.country.casefold() == c.country.casefold()
+                       and first < span(c)[1] and span(c)[0] < last for c in found):
+                found.append(one)
+        return sorted(found, key=span)
+
+    @property
+    def is_history(self) -> bool:
+        return len(self.currencies()) > 1
 
     def identifications(self) -> list[Identification]:
         """The notes as identifications, for the local comparison with catalog items."""
-        return [Identification(title=n.title, country=self.country, denomination=n.denomination,
-                               currency=self.currency, year_from=n.year_from, year_to=n.year_to or n.year_from,
-                               pick=n.pick, km=n.km, description="") for n in self.notes]
+        return [Identification(title=n.title, country=c.country, denomination=n.denomination,
+                               currency=c.currency, year_from=n.year_from, year_to=n.year_to or n.year_from,
+                               pick=n.pick, km=n.km, description="") for c in self.currencies() for n in c.notes]
 
 
 class Identifications(BaseModel):
     items: Annotated[list[Identification], _at_most(5)] = Field(default_factory=list, max_length=5,
                                                                 description="most likely first, at most 5")
+
+
+class ThematicIdentifications(BaseModel):
+    items: Annotated[list[ThematicIdentification], _at_most(5)] = Field(default_factory=list, max_length=5,
+                                                                        description="most relevant first, at most 5")
 
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------

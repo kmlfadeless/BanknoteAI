@@ -67,8 +67,7 @@ class MeteredTransport:
             return turn.responses[key]
         with self._lock:
             now = self._clock()
-            for old in [k for k, (_, _, at) in self._flight_results.items() if now - at > FLIGHT_KEEP_SECONDS]:
-                del self._flight_results[old]
+            self._drop_old(now)
             event = self._in_flight.get(key)
             leader = event is None
             if leader:
@@ -94,6 +93,15 @@ class MeteredTransport:
                 self._flight_results[key] = (ok, value, self._clock())
                 self._in_flight.pop(key, None)
             event.set()
+
+    def _drop_old(self, now: float) -> None:
+        for old in [k for k, (_, _, at) in self._flight_results.items() if now - at > FLIGHT_KEEP_SECONDS]:
+            del self._flight_results[old]
+
+    def purge(self) -> None:
+        """Scheduled: a finished answer (catalog data) leaves memory also when no further request is made."""
+        with self._lock:
+            self._drop_old(self._clock())
 
     def _send(self, path: str, params: dict | None, family: str, turn: budgets.TurnBudget,
               user_id: str | None) -> Any:

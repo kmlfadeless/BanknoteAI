@@ -14,7 +14,6 @@ from app.services import dialogue, offers
 from app.services.quota import InMemoryModelAllowance
 from app.tools.registry import ToolRefused
 from tests.test_goal_agent import FIFTY, observations, provider_calls, setup
-from tests.test_regressions_dec21 import GERMANY, judge_says
 from tests.test_offers import Session
 from tests.test_regressions_dec21 import GERMANY, judge_says, tavily_pages
 from tests.test_tools import call
@@ -28,24 +27,15 @@ SPITSBERGEN = offers.ShopFacts("coin", "Arktikugol token 1993, Spitsbergen", "Sp
 
 
 # --- 1. The customer's daily shop limit ------------------------------------------------------------------------------
-def test_the_application_default_is_100_and_a_local_env_may_raise_it(monkeypatch):
-    import importlib
-
-    import config
-    monkeypatch.delenv("OFFERS_USER_DAILY_LIMIT", raising=False)
-    assert importlib.reload(config).Config.OFFERS_USER_DAILY_LIMIT == "100" and offers.DAILY_LIMIT == 100
-    monkeypatch.setenv("OFFERS_USER_DAILY_LIMIT", "250")
-    assert importlib.reload(config).Config.OFFERS_USER_DAILY_LIMIT == "250"
-    monkeypatch.delenv("OFFERS_USER_DAILY_LIMIT")
-    importlib.reload(config)
-
-
-def test_the_service_uses_the_configured_shop_limit():
+def test_the_service_uses_the_configured_customer_limits():
     from app.agent.service import create_chat_service
+    from config import SETTINGS, CustomerLimit
 
-    for settings, limit in (({}, 100), ({"OFFERS_USER_DAILY_LIMIT": ""}, 100), ({"OFFERS_USER_DAILY_LIMIT": "250"}, 250)):
-        service = create_chat_service("", "m", "https://or.example/api/v1", quota_settings=settings)
-        assert service.deps.shop_allowance.daily_limit == limit
+    service = create_chat_service("", "m", "https://or.example/api/v1")
+    assert service.deps.shop_allowance.daily_limit == SETTINGS.limits.shop_searches.customer_daily == 100
+    limits = SETTINGS.limits.model_copy(update={"shop_searches": CustomerLimit(customer_daily=0)})
+    service = create_chat_service("", "m", "https://or.example/api/v1", limits=limits)
+    assert service.deps.shop_allowance.daily_limit == 0  # none, not "not set"
 
 
 def test_where_to_buy_at_the_daily_limit_says_so_and_never_tries_the_other_provider(chat):

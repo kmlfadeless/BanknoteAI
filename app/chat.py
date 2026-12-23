@@ -9,8 +9,8 @@ from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, r
 from app.agent import devlog, replies
 from app.auth import current_user
 from app.services import failures, offers, timezones
-from app.agent.service import ChatStateError
-from app.domain.images import MAX_BYTES, MAX_IMAGES
+from app.agent.service import SIGN_IN_AGAIN, ChatStateError, SignedOut, plain_text
+from app.domain.images import MAX_IMAGES, MAX_UPLOAD
 
 bp = Blueprint("chat", __name__)
 CHATS_PER_PAGE = 10  # the chat list: shown first, then loaded this many at a time as it is scrolled
@@ -35,6 +35,9 @@ def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not current_user():
+            # A script of the page (or the app) gets an answer it can show, never a redirect to Google's page.
+            if request.path.startswith("/api/") or request.accept_mimetypes.best == "application/json":
+                return jsonify(error=SIGN_IN_AGAIN), 401
             return redirect(url_for("auth.login"))
         return view(*args, **kwargs)
 
@@ -56,9 +59,10 @@ def chats():
 def new_chat():
     if _service() is None:
         return render_template("chat_unavailable.html"), 503
-    user = current_user()
-    _service().remember_user(user["id"], user.get("name"), user.get("email"))
-    return redirect(url_for("chat.show_chat", chat_id=_service().new_chat(user["id"])))
+    try:
+        return redirect(url_for("chat.show_chat", chat_id=_service().new_chat(current_user()["id"])))
+    except SignedOut:  # the account was removed at this moment
+        return redirect(url_for("auth.login"))
 
 
 @bp.route("/chat/<chat_id>")
@@ -318,12 +322,15 @@ def submit_photo(chat_id):
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(current_user()["id"], chat_id):
         abort(404)
-    if (request.content_length or 0) > MAX_IMAGES * MAX_BYTES + 256 * 1024:
+    if (request.content_length or 0) > MAX_UPLOAD:
         return jsonify(error="Please send at most two photos of up to 8 MB each."), 413
     files = request.files.getlist("photos")
     if len(files) > MAX_IMAGES:
         return jsonify(error="Please send one or two photos."), 400
-    photos = [f.read(MAX_BYTES + 1) for f in files]  # one byte more: a larger file is refused, not cut
+    photos = []
+    for f in files:  # `read` would copy: the request's own buffer is taken over, so a waiting upload is held once
+        photos.append(f.stream.getvalue())
+        f.close()
     return _run(lambda: service.submit_photos(current_user()["id"], chat_id, photos))
 
 
@@ -352,7 +359,14 @@ def printing_figures(chat_id):
 
 
 def _json_field(name: str) -> str:
-    return str((request.get_json(silent=True) or {}).get(name, "")) if request.is_json else ""
+    return plain_text(str((request.get_json(silent=True) or {}).get(name, ""))) if request.is_json else ""
+
+
+@bp.before_request
+def _no_nul():
+    """A NUL character in an address or a query is no id of ours, and PostgreSQL refuses it with an error."""
+    if "\0" in request.path or any("\0" in value for value in request.args.values()):
+        abort(404)
 
 
 # Android apps before 0.3.0 decide "Save to Found" (a thematic list) from the button's label: any label other than
@@ -588,9 +602,10 @@ def api_new_chat():
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    user = current_user()
-    service.remember_user(user["id"], user.get("name"), user.get("email"))
-    return jsonify(id=service.new_chat(user["id"]))
+    try:
+        return jsonify(id=service.new_chat(current_user()["id"]))
+    except SignedOut as error:
+        return jsonify(error=str(error)), 401
 
 
 @bp.route("/api/chat/<chat_id>")

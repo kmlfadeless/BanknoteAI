@@ -10,18 +10,21 @@
 
 Six different kinds of limit; they are independent of each other.
 
-| Kind | Where it is set | Default |
+| Kind | Where it is set | Value |
 |---|---|---|
 | Per-action budget (one message or button) | code, `app/services/budget.py` | see [below](#per-action-budget) |
-| AI model calls per customer and UTC day | `LLM_USER_DAILY_LIMIT` | 150 |
-| Shop provider requests per goals run, and per customer and UTC day | code (`goal_agent.MAX_SHOP_REQUESTS`); `OFFERS_USER_DAILY_LIMIT` | 3 per run; 100 per day |
-| Numista requests: monthly allowance of the app, per customer per day | `NUMISTA_MONTHLY_LIMIT` − `NUMISTA_SAFETY_RESERVE`; `NUMISTA_USER_DAILY_LIMIT` | 2000 − 100; 40 |
+| AI model calls per customer and UTC day | `limits.model_calls.customer_daily` | 150 |
+| Shop provider requests per goals run, and per customer and UTC day | code (`goal_agent.MAX_SHOP_REQUESTS`); `limits.shop_searches.customer_daily` | 3 per run; 100 per day |
+| Numista requests: monthly allowance of the app, per customer per day | `limits.numista`: `monthly` − `safety_reserve`; `customer_daily` | 2000 − 100; 300 |
 | External provider quotas (Numista plan, Tavily credits, OpenRouter credit, key spending limit) | at the provider | provider's terms |
-| Live automated tests (developer only) | `LIVE_LLM_DAILY_LIMIT`, `LIVE_LLM_RUN_LIMIT` | 100 per Berlin day, 50 per run |
+| Live automated tests (developer only) | `limits.live_tests`: `daily`, `per_run` | 100 per Berlin day, 50 per run |
 
-Production values come from the GitHub environment `production` through `.github/workflows/deploy.yml`; an empty
-variable is not written, so the defaults above apply. The workflow does not pass `OFFERS_USER_DAILY_LIMIT`, so
-production uses 100. A developer's local `.env` may set other values; they do not affect production.
+`limits.*` are in `config.yaml` in the repository root, which is part of the image: production runs with exactly these
+values, and a change is a commit and a deployment. A developer's `config.local.yaml` may set other values; it is
+git-ignored and excluded from images, so it cannot affect production. The app refuses to start with an invalid file.
+
+Environment variables of earlier versions for these limits (`RETIRED_VARIABLES` in `config.py`) have no effect; the app
+logs a warning when one is still set.
 
 ## Per-action budget
 
@@ -55,12 +58,29 @@ devices; a third is refused with a message.
 
 - Every HTTP attempt goes through `MeteredTransport` (`app/integrations/numista_transport.py`) and is reserved
   **before** it is sent, whatever its outcome (success, 404, error, timeout, 429). No retries, no redirects.
-- The app stops at `NUMISTA_MONTHLY_LIMIT` (2000) minus `NUMISTA_SAFETY_RESERVE` (100) per calendar month in UTC (an
+- The app stops at `limits.numista.monthly` (2000) minus `safety_reserve` (100) per calendar month in UTC (an
   assumption: the provider's reset rule should be checked). `NUMISTA_USAGE_OFFSET` (`YYYY-MM:N`) adds requests
   made that month outside the counter.
-- `NUMISTA_USER_DAILY_LIMIT` (40): requests one customer may cause per UTC day.
+- `limits.numista.customer_daily` (300): requests one customer may cause per UTC day.
 - Usage is also counted per request family (search, metadata, details, figures).
 - When the counter's store cannot be reached, nothing is sent (fail closed).
+
+**One API key, several counters.** The provider counts per key; the app counts per database. A deployment, a local run
+with its own database and a script without `DATABASE_URL` (counted in memory and forgotten at its end, as in a live
+evaluation) do not see each other's requests, so together they could pass the monthly allowance while each stays below
+its own limit. The `safety_reserve` covers small amounts only. Until the counters are shared:
+
+1. **Requests already made elsewhere:** set `NUMISTA_USAGE_OFFSET=YYYY-MM:N` in the deployment and restart it. N is the
+   provider's dashboard total for the month minus this deployment's own count
+   (`SELECT used FROM api_quota WHERE provider = 'numista' AND period = 'YYYY-MM'`). It replaces an earlier N of the
+   same month: add to it after another evaluation, or compute it again.
+2. **Proposed for regular use: split the allowance.** Give every place that uses the key its own `limits.numista.monthly`
+   (for example 1800 in production, 200 in the local `config.local.yaml`), so that the sum never passes the plan's
+   allowance whatever the counters know, and run evaluations with a persistent local database, never the in-memory
+   counter. This needs settings only.
+3. **Later, if the split is too coarse:** a command that adds externally made requests to `api_quota` (additive, no
+   restart), or a separate key for development if the provider's terms allow a second one with its own allowance (not
+   checked). Pointing a development run at the production database only to share its counter is not advised.
 
 **Failures:** 429 or 5xx pauses the catalogue for the process (`rate_limited`) and the reply says so; a timeout is
 reported as `timeout`; the chat stays usable (local tools, questions and notes still work).
@@ -72,15 +92,15 @@ HMAC-SHA256 with `FLASK_SECRET_KEY`, prefix `p:`), never the Google account id, 
 the janitor deletes earlier days. They are not deleted with the account, so removing it and signing in again does not
 reset today's limits. A new `FLASK_SECRET_KEY` starts today's counts again (and signs everyone out).
 
-- **AI model calls** (`LLM_USER_DAILY_LIMIT`, default 150; provider `openrouter`): checked before an action and
+- **AI model calls** (`limits.model_calls.customer_daily`, 150; provider `openrouter`): checked before an action and
   counted after it with the calls it made, so an action may go a few calls over; with at most two running actions
   the overshoot is bounded by two actions' budgets. Then: "You have reached today's limit of AI answers."
-- **Shop searches** (`OFFERS_USER_DAILY_LIMIT`, default 100 when unset or empty; provider `shop_search`): Tavily
+- **Shop searches** (`limits.shop_searches.customer_daily`, 100; provider `shop_search`): Tavily
   and OpenRouter web search requests together, reserved atomically before each request. When used up, the customer
   is told to try again tomorrow (midnight UTC) and no other provider is tried in that run. Independently, one goals
   run makes at most 3 provider requests (`goal_agent.MAX_SHOP_REQUESTS`) and 2 history-writer calls
   (`MAX_HISTORY_CALLS`), and a search already made in the chat (same provider, query and country) is not repeated.
-- **Numista requests**: `NUMISTA_USER_DAILY_LIMIT`, above.
+- **Numista requests**: `limits.numista.customer_daily`, above.
 
 ## External provider quotas
 
@@ -98,6 +118,25 @@ These are set and enforced by the providers, not by the app; the app only reacts
   search.
 
 There is no automatic fallback between the shop providers: the goals agent reads the outcome and decides.
+
+## Memory
+
+Production runs one worker with 8 threads in 512 MB. The largest single use is decoding a picture, so:
+
+- every photo and downloaded picture is decoded in one thread, one at a time (`app/domain/images.py` `decode`), and a
+  JPEG at the smallest scale that is large enough (`shrink`);
+- a photo has at most 24 megapixels, WebP and CMYK 12 (their decoders hold several copies); a downloaded picture at most
+  12 megapixels and 4 MB, counted while it arrives (`app/agent/picture_check.py`);
+- photos are decoded only for an action that may run: the limit of parallel actions, the step and the daily allowance
+  come first.
+- an upload is held in memory once, never in `/tmp` (`UploadRequest` in `app/__init__.py`): that is memory too, and only
+  64 MB. A request has at most two photos of 8 MB;
+- the reduced photos kept for the comparison take at most 40 MB together (`vision.RecentPhotos`);
+- the image sets glibc's `MALLOC_*` variables, so that freed memory goes back at once instead of staying with each thread.
+
+Measured on the real server (gunicorn, production's limits: 512 MB, one CPU, `/tmp` of 64 MB; only the model was a fake)
+with three rounds of eight simultaneous uploads of two 24-megapixel photos each: at most 470 MB in use, and about 200 MB
+afterwards. Without the settings above the server was killed in the first or the third round.
 
 ## Numista data (terms)
 
@@ -118,8 +157,13 @@ log.
 - Cost per model call is taken from OpenRouter's usage accounting (`usage.include`). If it is missing, the cost is
   "unknown" and the totals are marked incomplete. Provider web searches are counted separately (`web_searches`:
   the OpenRouter web plugin with its cost, Tavily in credits).
+- The developer log shows per role which provider served the calls, and the cached and reasoning tokens where they are
+  reported ([agents.md](agents.md#usage-tokens-and-costs)). A call billed for far less input than usual, by another
+  provider, is a sign that this provider ignored the schema (D45).
 - Under each reply: model calls, tokens and cost. `GET /api/chat/<id>/usage` gives the chat's totals. These are
   stored without content (`chat_usage`) and removed with the chat.
+
+`prompts.version` in `config.yaml` selects the prompts ([prompts.md](prompts.md)). An unknown version or a broken file stops the start.
 
 Check the model ids in `.env.example` against the provider before production.
 
@@ -179,7 +223,7 @@ A restart forgets all of it.
 | LangGraph checkpoint tables | the chat's graph state (messages, what was read from photos, history texts, shown shop offers) |
 | `search_results` | every result shown: N#, link, our scores, our model's title and texts, Commons/museum pictures; `visible` = Found |
 | `user_preferences` | model, Save my photos, timezone, profile country |
-| `chat_usage` | per message: counts, tokens, durations, model names, costs; no content |
+| `chat_usage` | per message, also a failed one: counts, tokens, durations, model and provider names, costs, prompt version; no content |
 | `chat_photos` | only with **Save my photos** (off by default): the reduced JPEG (≤1280 px, no EXIF) |
 | `app_tokens` | SHA-256 of each Android token, with name and e-mail; 90 days after the last use |
 | `api_quota*` | aggregate Numista counters; pseudonymous per-customer daily counters |
@@ -194,7 +238,11 @@ version made on request and never stored).
   "keep in Found" only its Found items and a stub with the title stay, until they are removed in Found.
 - **Clear all data in the account:** every chat (also stubs), Found, saved photos, usage records and settings. The
   account and Android sign-ins stay.
-- **Remove my account:** all of the above, the `users` row and every Android token.
+- **Remove my account:** every Android token and one-time sign-in code first, then all of the above and the `users` row. A website session is a
+  signed cookie, so each request checks that its account still exists (`app/auth.py`): the other browsers are signed out,
+  also when the customer has signed in again since. A session without the account's date (`since`, from a version before
+  this check) is signed out too: that customer signs in once more. Only a sign-in makes a `users` row, and no chat is opened and
+  nobody signs in while an account is being removed.
 - **Not deleted** with a chat or the account: today's pseudonymous daily counters (gone after the UTC day),
   LangSmith traces (the plan's retention), nginx logs (see [nginx-logging.md](nginx-logging.md)).
 
@@ -202,7 +250,8 @@ version made on request and never stored).
 
 Runs are traced in LangSmith when `LANGSMITH_TRACING` is on: one `banknote_chat` trace per message, one thread per
 chat (the chat's random id; nothing in a trace names the account). Developers (`DEVELOPER_EMAILS`) can download a
-chat's developer log (**Load logs**).
+chat's developer log (**Load logs**). Both name the prompt version (`prompt_version`): the metadata of each trace and
+of the metadata-only vision runs, and each turn of the log ([prompts.md](prompts.md)).
 
 Where traces go: an agent environment of the EU workspace, set by `LANGSMITH_ENDPOINT`
 (`https://eu.api.smith.langchain.com`), `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT`, with the secret
@@ -233,8 +282,9 @@ names, list numbers, outcomes and time.
   errors lose the rejected input.
 - **Cross-site requests**: state-changing requests signed in by the session cookie must come from the site's own
   pages (`auth._same_origin`: `Origin`, `Sec-Fetch-Site`). The Android app (Bearer token) is not affected.
-- **LangSmith**: the shared client is created at app start with redacting `hide_inputs`, `hide_outputs` and
-  `hide_metadata` hooks. Traces are not deleted with a chat or an account; keep the destination on the base
+- **LangSmith**: the shared client is created at app start with redacting `hide_inputs`, `hide_outputs`,
+  `hide_metadata` and `anonymizer` hooks (the last also covers an error's message and traceback). A metadata-only run
+  records only the type of its error (`redaction.metadata_run`). Traces are not deleted with a chat or an account; keep the destination on the base
   (shortest) retention and add no feedback or annotations to customer traces (those extend retention).
 - **nginx**: configured in the infrastructure repository, see [nginx-logging.md](nginx-logging.md).
 - **Tests**: `tests/test_redaction.py` checks this with synthetic sentinel secrets.
@@ -242,7 +292,7 @@ names, list numbers, outcomes and time.
 ## Tests
 
 - `make test` / `make test-integration` run `scripts/test-offline.sh`: an internal Docker network without a route
-  out, an empty `.env` and `BANKNOTEAI_NO_DOTENV=1`, a throwaway PostgreSQL in memory, fake HTTP sessions and
+  out, an empty `.env` and `BANKNOTEAI_NO_DOTENV=1`, no `config.local.yaml` (`BANKNOTEAI_NO_LOCAL_CONFIG=1`), a throwaway PostgreSQL in memory, fake HTTP sessions and
   scripted models. `make test` is `-m "not integration and not llm"`; `make test-integration` is `-m integration`
   (`tests/conftest.py` marks a test `integration` when it uses the `chat`, `fx`, `client`, `pool` or `app` fixture).
 - `tests/test_acceptance.py` covers the brief's acceptance list.
@@ -251,8 +301,8 @@ names, list numbers, outcomes and time.
   - Only `OPENROUTER_API_KEY` (and `LLM_MODEL`) are passed, read from `.env` without printing them; the `.env` itself
     is hidden. The socket guard blocks every host except OpenRouter. The catalogue is synthetic, the pictures and the
     QA agent are fakes, and tracing is off.
-  - `tests/live/budget.py`: requests per day (`LIVE_LLM_DAILY_LIMIT`, default 100; the Europe/Berlin calendar day)
-    and per run (`LIVE_LLM_RUN_LIMIT`, default 50). A request is counted before it is sent and refused at either
+  - `tests/live/budget.py`: requests per day (`limits.live_tests.daily`, 100; the Europe/Berlin calendar day)
+    and per run (`limits.live_tests.per_run`, 50). A request is counted before it is sent and refused at either
     limit; counts, tokens per stage and the reported cost are kept in `.live-llm-budget.json` (git-ignored). A spent
     budget stops the run cleanly (exit code 10 when nothing failed functionally). `make llm-budget` shows the usage;
     `make llm-budget-reset CONFIRM=yes` renews today's allowance (recorded). Retries are off (`max_retries=0`);

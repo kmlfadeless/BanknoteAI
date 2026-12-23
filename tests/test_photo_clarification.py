@@ -236,7 +236,7 @@ def test_photo_refusals_carry_a_reason_code_for_the_developer_log(monkeypatch):
     with pytest.raises(ToolRefused) as refused:
         _job().compare_with_photo([])
     assert refused.value.code == "no_customer_photo"
-    plain = _job(photos=lambda: [], picture_score=lambda photos, urls: {})
+    plain = _job(photos=list, picture_score=lambda photos, urls: {})
     with pytest.raises(ToolRefused) as refused:
         plain.compare_with_photo([])
     assert refused.value.code == "photo_unreadable"
@@ -276,23 +276,24 @@ def test_a_clear_match_is_shown_without_the_records_that_contradict_the_customer
 @pytest.mark.parametrize("ranked, shown", [
     # Two records fit equally well: both are honest alternatives.
     ([("a", 0, *CLEAR), ("b", 0, *CLEAR)], ["a", "b"]),
-    # No clear match (the years are unchecked): near misses stay next to the best guess.
-    ([("a", 0, "tentative", "partially_verified"), ("b", 1, *OTHER_YEAR)], ["a", "b"]),
-    # Only near misses: they are all there is.
-    ([("a", 1, *OTHER_YEAR), ("b", 1, *OTHER_YEAR)], ["a", "b"]),
+    # No clear match (the years are unchecked): the best guess alone, never next to a record that does not fit.
+    ([("a", 0, "tentative", "partially_verified"), ("b", 1, *OTHER_YEAR)], ["a"]),
+    # Only near misses: no match at all ("show the others" lists them with what does not fit).
+    ([("a", 1, *OTHER_YEAR), ("b", 1, *OTHER_YEAR)], []),
 ])
-def test_genuinely_uncertain_lists_keep_their_alternatives(ranked, shown):
+def test_records_that_fit_are_alternatives_and_contradicted_ones_are_not(ranked, shown):
     assert [r.item_id for r in _select([_ranked(*r) for r in ranked]).presented] == shown
 
 
-def test_the_rule_is_for_one_item_only_not_a_discovery_list_or_another_items_records():
+def test_the_rule_holds_for_every_search_but_the_customers_own_catalogue_number():
     ranked = [_ranked("a", 0, *CLEAR), _ranked("b", 1, *OTHER_YEAR)]
-    assert _select(ranked, SearchMode.THEMATIC_SEARCH).contradicted == 0
-    # Two items (two hypotheses, as from two photos): the second item's near miss is not judged by the first's match.
+    thematic = _select(ranked, SearchMode.THEMATIC_SEARCH)
+    assert [r.item_id for r in thematic.presented] == ["a"] and thematic.contradicted == 1
+    # Another item's record (two hypotheses, as from two photos) contradicts the customer's facts all the same.
     two_items = _select([_ranked("a", 0, *CLEAR, hypothesis=0), _ranked("x", 1, *OTHER_YEAR, hypothesis=1)])
-    assert [r.item_id for r in two_items.presented] == ["a", "x"]
+    assert [r.item_id for r in two_items.presented] == ["a"]
     lookup = presentation.select([_ranked("a", 0, *CLEAR), _ranked("b", 1, *OTHER_YEAR)], {"a": 0, "b": 0},
-                                 SearchMode.IDENTIFICATION, keep_all=True)
+                                 SearchMode.IDENTIFICATION, own_number={"a", "b"})
     assert [r.item_id for r in lookup.presented] == ["a", "b"]  # a catalogue number the customer gave: all of it
 
 

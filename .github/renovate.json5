@@ -1,0 +1,93 @@
+// Dependency updates by Renovate (docs/dependencies.md). Check a change with `make renovate-check`.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"], // the Dependency Dashboard and the known monorepo groups
+  timezone: "Europe/Berlin",
+  // All of Monday, not only the early hours: with `status-success` a pull request is opened by a later run than its
+  // branch, after CI, and Renovate opens none outside the schedule.
+  schedule: ["* * * * 1"],
+  prConcurrentLimit: 3, // branches too: branchConcurrentLimit takes this value
+  prHourlyLimit: 0,
+  prCreation: "status-success",
+  minimumReleaseAge: "7 days",
+  automerge: false,
+  dependencyDashboard: { enabled: true },
+  // CI runs on the branch, not on a merge result, so the branch must contain the current main.
+  rebaseWhen: "behind-base-branch",
+  semanticCommits: "disabled",
+  labels: ["dependencies"],
+
+  // Security fixes come at once: Renovate's defaults for them ignore the schedule, the limits, the release age, the
+  // groups and the approvals below. Sources: GitHub's Dependabot alerts (when enabled) and the OSV database.
+  vulnerabilityAlerts: { enabled: true, labels: ["dependencies", "security"] },
+  osvVulnerabilityAlerts: true,
+
+  customManagers: [
+    {
+      // Gitleaks: used by the pre-commit hook and, read from the same line, by CI.
+      customType: "regex",
+      managerFilePatterns: ["/^scripts/secrets\\.sh$/"],
+      matchStrings: ["(?:^|\\n)IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
+      datasourceTemplate: "docker",
+    },
+  ],
+
+  packageRules: [
+    {
+      groupName: "LangChain ecosystem",
+      matchManagers: ["pep621"],
+      matchPackageNames: ["langchain**", "langgraph**", "langsmith", "openai"], // openai: langchain-openai's client
+    },
+    {
+      groupName: "Web framework and sign-in",
+      matchManagers: ["pep621"],
+      matchPackageNames: ["flask", "werkzeug", "gunicorn", "authlib", "joserfc"],
+    },
+    {
+      groupName: "PostgreSQL driver",
+      matchManagers: ["pep621"],
+      matchPackageNames: ["psycopg**"],
+    },
+    {
+      groupName: "Image processing",
+      matchManagers: ["pep621"],
+      matchPackageNames: ["pillow", "numpy", "opencv-python-headless"],
+    },
+    {
+      groupName: "Development tools",
+      matchManagers: ["pep621"],
+      matchDepTypes: ["dependency-groups"],
+    },
+    {
+      // The Dockerfile and requires-python in pyproject.toml must change together.
+      groupName: "Python",
+      matchPackageNames: ["python"],
+      // Each of these updates waits for approval. The date says nothing here: Docker pushes tags like 3.14-slim again
+      // every few days, so they would hardly ever be 7 days old.
+      minimumReleaseAge: null,
+    },
+    {
+      // "==3.13.*" becomes "==3.14.*". The default versioning would write one exact release, in invalid syntax.
+      matchDepTypes: ["requires-python"],
+      versioning: "pep440",
+      rangeStrategy: "replace",
+    },
+    {
+      // ghcr.io gives no release dates, so nothing there ever reaches the minimum age. PyPI has the same versions, dated.
+      matchPackageNames: ["ghcr.io/astral-sh/uv"],
+      overrideDatasource: "pypi",
+      overridePackageName: "uv",
+    },
+    {
+      description: "Major updates wait for approval in the Dependency Dashboard",
+      matchUpdateTypes: ["major"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "So does a new Python minor version (3.13 to 3.14)",
+      matchPackageNames: ["python"],
+      matchUpdateTypes: ["minor"],
+      dependencyDashboardApproval: true,
+    },
+  ],
+}

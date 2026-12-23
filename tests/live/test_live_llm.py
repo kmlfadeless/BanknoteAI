@@ -26,6 +26,7 @@ from app.domain.denomination import face_value
 from app.services.usage import UsageStore
 from tests.conftest import FakePictures, FakeQAAgent
 from tests.live.budget import LiveBudget
+from tests.live.turns import LOOKUPS, lookups_allowed, open_chat, review_searched_again
 from tests.test_scenarios import FIXTURE, FixtureCatalog
 
 BUDGET = LiveBudget()
@@ -47,18 +48,24 @@ def live(request):
     key = os.environ.get("OPENROUTER_API_KEY", "")
     if not key:
         pytest.skip("no OpenRouter key")
-    model = create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
-                              max_retries=0, callbacks=[BUDGET])
+    return live_chat(live_model(key), agent=getattr(request, "param", False))
+
+
+def live_model(key: str):
+    return create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+                             max_retries=0, callbacks=[BUDGET])
+
+
+def live_chat(model, agent: bool = False):
     catalog = FixtureCatalog(FIXTURE)  # synthetic: no Numista adapter exists in these tests
     memory, store = ShortTermMemory(ttl_seconds=3600), InMemoryResultsStore()
-    agent = getattr(request, "param", False)
     deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store, qa_agent=FakeQAAgent(),
                         catalog=catalog, memory=memory, comparator=LocalComparator(),
                         search_model=model if agent else None)
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
                           catalog)
     service.usage = TurnLog()
-    chat_id = service.new_chat("user-1")
+    chat_id = open_chat(service, "user-1")
 
     class Live:
         id, fixture = chat_id, catalog
@@ -69,10 +76,10 @@ def live(request):
                 service.choose_period("user-1", chat_id, era)
 
         def say(self, text):
-            lookups = ("search", "browse", "number")  # details are apart: one strong match may be preloaded
-            before, details = sum(catalog.calls[f] for f in lookups), catalog.calls["details"]
+            before, details = sum(catalog.calls[f] for f in LOOKUPS), catalog.calls["details"]
             reply = service.send("user-1", chat_id, text)
-            assert sum(catalog.calls[f] for f in lookups) - before <= 1  # zero or one search per message
+            made = sum(catalog.calls[f] for f in LOOKUPS) - before
+            assert lookups_allowed(made, review_searched_again(self.state())), f"{made} catalog requests"
             assert catalog.calls["details"] - details <= 1
             return reply
 
@@ -197,15 +204,17 @@ def test_a_correction_in_a_follow_up(live):
 # `make test-llm` and `-k production` when the budget allows (about 2-4 requests each).
 @pytest.fixture
 def production():
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not key:
+        pytest.skip("no OpenRouter key")
+    return production_chat(live_model(key))
+
+
+def production_chat(model):
     from app.agent.qa_agent import build_qa_agent
     from app.tools import build_registry
     from tests.test_behaviour import SYNTHETIC, SyntheticCatalog
 
-    key = os.environ.get("OPENROUTER_API_KEY", "")
-    if not key:
-        pytest.skip("no OpenRouter key")
-    model = create_chat_model(key, MODEL, os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
-                              max_retries=0, callbacks=[BUDGET])
     catalog, registry = SyntheticCatalog(SYNTHETIC), build_registry(None)
     memory, store = ShortTermMemory(ttl_seconds=3600), InMemoryResultsStore()
     deps = Dependencies(brain=LlmBrain(model), tools=make_graph_tools(FakePictures()), store=store,
@@ -214,7 +223,7 @@ def production():
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, InMemoryChatStore(),
                           catalog)
     service.usage = TurnLog()
-    chat_id = service.new_chat("user-1")
+    chat_id = open_chat(service, "user-1")
 
     class Production:
         id, fixture = chat_id, catalog
@@ -225,9 +234,10 @@ def production():
                 service.choose_period("user-1", chat_id, era)
 
         def say(self, text):
-            before = sum(catalog.calls[f] for f in ("search", "browse", "number"))
+            before = sum(catalog.calls[f] for f in LOOKUPS)
             reply = service.send("user-1", chat_id, text)
-            assert sum(catalog.calls[f] for f in ("search", "browse", "number")) - before <= 1
+            made = sum(catalog.calls[f] for f in LOOKUPS) - before
+            assert lookups_allowed(made, review_searched_again(self.state())), f"{made} catalog requests"
             assert catalog.calls["details"] <= 1
             return reply
 

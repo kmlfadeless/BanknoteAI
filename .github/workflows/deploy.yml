@@ -1,6 +1,7 @@
 # Deployment of the main branch to https://banknote.lozhkin.dev (Contabo VPS)
 #
-#   every push / pull request to main -> build the image, run the tests, check that the app starts (no secrets)
+#   every push / pull request to main -> scan for secrets, build the image, run the tests, check that the app starts (no secrets)
+#   push to renovate/** (Renovate)    -> the same checks; Renovate opens the pull request only when they passed
 #   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
 #
 # Publishing and deploying run only in the production repository (kmlfadeless/BanknoteAI). A copy of this
@@ -13,7 +14,7 @@ name: Build and deploy
 
 on:
   push:
-    branches: [main]
+    branches: [main, "renovate/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -21,19 +22,49 @@ on:
 permissions:
   contents: read
 
+# A newer push to a renovate/** branch replaces its running checks. Every other run has a group of its own.
+concurrency:
+  group: checks-${{ startsWith(github.ref, 'refs/heads/renovate/') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/renovate/') }}
+
 env:
   IMAGE: ghcr.io/kmlfadeless/banknoteai
 
 jobs:
+  # Blocking: no image is built, published or deployed when it fails. Gitleaks scans the whole git history (a few
+  # seconds); rules and allowed made-up values: .gitleaks.toml.
+  # A pull request from a renovate/** branch of this repository was checked by the push of the same commit: this job is
+  # skipped, and with it the jobs that need it.
+  secrets-scan:
+    name: Secret scan
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      !startsWith(github.head_ref, 'renovate/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The image pinned by digest in scripts/secrets.sh, the only place with the version. Findings fail the job; secrets
+      # are redacted in the output.
+      - name: gitleaks (all commits)
+        run: |
+          set -euo pipefail
+          image="$(sed -n 's/^IMAGE=//p' scripts/secrets.sh)"
+          [[ "${image}" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "::error::no pinned gitleaks image in scripts/secrets.sh"; exit 1; }
+          docker run --rm --network none -v "${PWD}:/repo:ro" -w /repo "${image}" \
+            git --redact --verbose --no-banner --config .gitleaks.toml .
+
   image:
-    name: Build (and push) the image
+    name: Build and test the image
+    needs: secrets-scan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
     outputs:
-      digest: ${{ steps.push.outputs.digest }}
+      id: ${{ steps.save.outputs.id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,33 +79,104 @@ jobs:
             --label "org.opencontainers.image.description=BanknoteAI" \
             -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:main" .
 
-      - name: Tests
+      # The `test` stage is the image above plus the locked development packages, the tests and the scripts; it is never
+      # pushed.
+      - name: Build the test image
+        run: docker build --target test -t banknoteai-test .
+
+      # Blocking: Ruff and duplicated code (docs/code-quality.md).
+      - name: Lint
+        run: docker run --rm --network none banknoteai-test sh scripts/check.sh lint
+
+      # Blocking: all offline tests, on the code in the image, without internet and with a throwaway PostgreSQL of the
+      # version in docker-compose.yml.
+      - name: Tests (unit and integration, offline)
+        env:
+          BANKNOTEAI_TEST_AS_BUILT: "1"
+        run: sh scripts/test-offline.sh
+
+      # Advisory: both only report, on the run's summary page. A newly published vulnerability must not stop an
+      # unrelated deployment.
+      - name: Quality report (advisory)
+        continue-on-error: true
         run: |
-          docker run --rm --user root "${IMAGE}:${GITHUB_SHA}" \
-            sh -c "pip install -q --root-user-action=ignore -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider"
+          { echo '## Quality report (advisory)'; echo '```'
+            docker run --rm --network none banknoteai-test sh scripts/check.sh report
+            echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Dependency audit (advisory)
+        continue-on-error: true
+        run: |
+          result=0
+          docker run --rm banknoteai-test sh scripts/check.sh audit > audit.txt 2>&1 || result=$?
+          { echo '## Dependency audit (advisory)'; echo '```'; cat audit.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          [ "${result}" = 0 ] || echo "::warning::pip-audit reported vulnerabilities or could not run: see the summary"
 
       # The production settings (read-only file system, uid 10001, no debug): the container must become healthy.
       - name: Check that the app starts
         run: |
           set -euo pipefail
           docker run -d --name check --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
-            -e FLASK_DEBUG=0 -e FLASK_SECRET_KEY=ci-only "${IMAGE}:${GITHUB_SHA}"
-          for attempt in $(seq 1 30); do
+            -e FLASK_DEBUG=0 -e FLASK_SECRET_KEY="$(openssl rand -hex 32)" "${IMAGE}:${GITHUB_SHA}"
+          for _ in $(seq 1 30); do
             status="$(docker inspect --format '{{.State.Health.Status}}' check)"
             [ "${status}" = "healthy" ] && { echo "healthy"; docker rm -f check > /dev/null; exit 0; }
             sleep 2
           done
           docker logs check; echo "::error::the container did not become healthy"; exit 1
 
-      - name: Push
-        id: push
+      # The tested image itself goes to the publishing job, which may write packages and runs none of the code above.
+      - name: Save the image
+        id: save
         if: >-
           github.repository == 'kmlfadeless/BanknoteAI' &&
           github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          docker save "${IMAGE}:${GITHUB_SHA}" | gzip -1 > image.tar.gz
+          echo "id=$(docker image inspect --format '{{.Id}}' "${IMAGE}:${GITHUB_SHA}")" >> "${GITHUB_OUTPUT}"
+
+      - name: Hand the image over
+        if: >-
+          github.repository == 'kmlfadeless/BanknoteAI' &&
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job that may write packages: no checkout, no build, no code of the repository.
+  publish:
+    name: Publish the image
+    needs: image
+    if: >-
+      github.repository == 'kmlfadeless/BanknoteAI' &&
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+
+      - name: Push
+        id: push
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TESTED_ID: ${{ needs.image.outputs.id }}
+        run: |
+          set -euo pipefail
+          docker load --input image.tar.gz
+          id="$(docker image inspect --format '{{.Id}}' "${IMAGE}:${GITHUB_SHA}")"
+          [ -n "${TESTED_ID}" ] && [ "${id}" = "${TESTED_ID}" ] || { echo "::error::not the tested image"; exit 1; }
+          docker tag "${IMAGE}:${GITHUB_SHA}" "${IMAGE}:main"
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker push "${IMAGE}:${GITHUB_SHA}"
           docker push "${IMAGE}:main"
@@ -86,7 +188,7 @@ jobs:
 
   deploy:
     name: Deploy to the VPS
-    needs: image
+    needs: publish
     if: >-
       github.repository == 'kmlfadeless/BanknoteAI' &&
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -102,7 +204,7 @@ jobs:
       packages: read # the job token lets the server pull the image once; it expires with this job
     env:
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-      DIGEST: ${{ needs.image.outputs.digest }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
     steps:
       # Secrets are passed via env (never interpolated into the script), written with mode 0600 and never printed.
       - name: Configure SSH (deploy key + pinned host key)
@@ -126,7 +228,8 @@ jobs:
       # The app secrets go to the server on stdin (KEY=value lines); the server stores them root-only.
       # The Flask session key (FLASK_SECRET_KEY) and the database password are generated on the server and never
       # leave it. OPENROUTER_API_KEY is required; the other keys and settings (environment secrets and variables) are
-      # optional: empty ones are not written on the server, so the app's defaults apply.
+      # optional: empty ones are not written on the server, so the app's defaults apply. The limits and the prompt
+      # version are not here: they are in config.yaml, part of the image.
       - name: Deploy the image
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -137,10 +240,6 @@ jobs:
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           DEVELOPER_EMAILS: ${{ secrets.DEVELOPER_EMAILS }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
-          NUMISTA_MONTHLY_LIMIT: ${{ vars.NUMISTA_MONTHLY_LIMIT }}
-          NUMISTA_SAFETY_RESERVE: ${{ vars.NUMISTA_SAFETY_RESERVE }}
-          NUMISTA_USER_DAILY_LIMIT: ${{ vars.NUMISTA_USER_DAILY_LIMIT }}
-          LLM_USER_DAILY_LIMIT: ${{ vars.LLM_USER_DAILY_LIMIT }}
           LANGSMITH_TRACING: ${{ vars.LANGSMITH_TRACING }}
           LANGSMITH_ENDPOINT: ${{ vars.LANGSMITH_ENDPOINT }}
           LANGSMITH_AGENT_ID: ${{ vars.LANGSMITH_AGENT_ID }}
@@ -154,8 +253,7 @@ jobs:
           {
             printf 'GHCR_USER=%s\nGHCR_TOKEN=%s\n' "${GITHUB_ACTOR}" "${GHCR_TOKEN}"
             for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OPENROUTER_API_KEY NUMISTA_API_KEY SMITHSONIAN_API_KEY TAVILY_API_KEY \
-                        DEVELOPER_EMAILS LANGSMITH_API_KEY NUMISTA_MONTHLY_LIMIT NUMISTA_SAFETY_RESERVE \
-                        NUMISTA_USER_DAILY_LIMIT LLM_USER_DAILY_LIMIT LANGSMITH_TRACING LANGSMITH_ENDPOINT \
+                        DEVELOPER_EMAILS LANGSMITH_API_KEY LANGSMITH_TRACING LANGSMITH_ENDPOINT \
                         LANGSMITH_AGENT_ID LANGSMITH_AGENT_ENVIRONMENT; do
               printf '%s=%s\n' "${name}" "${!name}"
             done
@@ -166,7 +264,7 @@ jobs:
       - name: Smoke test
         run: |
           set -euo pipefail
-          for attempt in 1 2 3 4 5 6; do
+          for _ in 1 2 3 4 5 6; do
             code="$(curl -sS -o /dev/null --max-time 20 --resolve "banknote.lozhkin.dev:443:${DEPLOY_HOST}" \
               -w '%{http_code}' https://banknote.lozhkin.dev/health || true)"
             echo "https://banknote.lozhkin.dev/health -> HTTP ${code}"

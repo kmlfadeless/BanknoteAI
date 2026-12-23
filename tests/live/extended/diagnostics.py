@@ -12,6 +12,7 @@ from openai import LengthFinishReasonError
 
 from app.agent import prompts
 from app.agent.llm import finish_details
+from app.services.usage import reported_details
 from tests.live import budget
 
 NAME = re.compile(r"[A-Za-z_][\w.]{0,80}")
@@ -74,7 +75,7 @@ class CallLog(BaseCallbackHandler):
             fields |= {"finish_reason": meta.get("finish_reason"),
                        "native_finish_reason": meta.get("native_finish_reason"),
                        "tokens_in": usage.get("input_tokens"), "tokens_out": usage.get("output_tokens"),
-                       "cost_usd": (meta.get("token_usage") or {}).get("cost")}
+                       "cost_usd": (meta.get("token_usage") or {}).get("cost"), **reported_details(message)}
         except (AttributeError, IndexError, TypeError):
             pass
         if fields.get("finish_reason") == "length" or fields.get("native_finish_reason") == "MAX_TOKENS":
@@ -90,7 +91,8 @@ class CallLog(BaseCallbackHandler):
                     finish_reason=details.get("finish_reason"),
                     native_finish_reason=details.get("native_finish_reason"),
                     tokens_in=details.get("prompt_tokens"), tokens_out=details.get("completion_tokens"),
-                    cost_usd=details.get("cost"))
+                    cost_usd=details.get("cost"), provider=details.get("provider"),
+                    tokens_cached=details.get("cached_tokens"), tokens_reasoning=details.get("reasoning_tokens"))
 
     def unrecovered(self):
         return unrecovered(self.calls)
@@ -102,7 +104,7 @@ def unrecovered(calls):
             and not c.get("recovered_by_retry")]
 
 
-STRUCTURED = {"ValidationError", "OutputParserException", "JSONDecodeError"}
+STRUCTURED = {"MalformedReply", "NoAnswer", "ValidationError", "OutputParserException", "JSONDecodeError"}
 
 
 def absorbed(calls, records):

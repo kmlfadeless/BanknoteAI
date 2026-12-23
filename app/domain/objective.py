@@ -35,7 +35,6 @@ class ConstraintStatus(StrEnum):
 
 # The fields the dialogue talks about. "theme" is what is shown on the item (an animal, a building, a person, ...).
 FIELDS = ("country", "denomination", "period", "theme", "colors", "currency", "catalog_number", "material")
-OPEN = (ConstraintStatus.UNSPECIFIED,)  # a field that may still be asked about
 SETTLED = (ConstraintStatus.UNKNOWN, ConstraintStatus.UNRESTRICTED)  # answered: never asked again
 SOFT = (ConstraintStatus.UNCERTAIN, ConstraintStatus.PREFERRED)  # a value kept as a hint, never a requirement
 

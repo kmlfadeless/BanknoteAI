@@ -3,16 +3,29 @@
 .idea
 .vscode
 .venv
+.venv-hooks
 venv
 __pycache__
 *.py[cod]
 .env
 .env.*
+config.local.yaml
 Dockerfile
 docker-compose.yml
 Makefile
 .github
-*.md
+
+# Documentation: nothing reads it at run time
+docs
+**/*.md
+
+# Saved reports of the live model tests
+tests/live/extended/reports
+
+# Local tool caches and counters
+.pytest_cache
+.ruff_cache
+.live-llm-budget.json*
 
 # Developer chat-log exports (diagnostic input only: never in the image)
 chat-*.json

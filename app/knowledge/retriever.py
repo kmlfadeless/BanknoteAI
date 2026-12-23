@@ -1,7 +1,7 @@
 """Hybrid local retrieval over our reference knowledge (agentic RAG: the agent calls it as a tool).
 
 Documents: the knowledge records (app/knowledge/data/issuers.json), the motif notes (motifs.json), the theme
-vocabulary (themes.json) and the 284 countries (countries.json). All of it
+vocabulary (themes.json) and the 285 countries (countries.json). All of it
 is our own data, so results may go to the model. Nothing here sends a request.
 
 Channels, merged by reciprocal rank fusion (RRF):
@@ -198,7 +198,7 @@ class Retriever:
         rankings = {
             "exact": self._exact(text, latin),
             "fuzzy": self._fuzzy(text, latin),
-            "bm25": self._ranked(self._bm25.scores(tokens(text) + ([t for t in latin.split()] if latin != text else []))),
+            "bm25": self._ranked(self._bm25.scores(tokens(text) + (latin.split() if latin != text else []))),
             "vector": self._ranked(self._vectors.scores(query), minimum=0.12),
         }
         fused: dict[int, float] = {}

@@ -46,6 +46,7 @@ Providers:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -59,12 +60,14 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from langchain_core.callbacks import dispatch_custom_event
 
+from app.domain import denomination
+
 log = logging.getLogger(__name__)
 
 PREFERENCE = "country"  # models.Preferences key: the customer's profile country
 DEFAULT = "DE"
-# Shop searches (provider requests) per customer and UTC day, across both providers: the default when
-# OFFERS_USER_DAILY_LIMIT is not set (config.py).
+# Shop searches (provider requests) per customer and UTC day, across both providers: only for an
+# allowance that names no limit of its own (tests). The app's limit is limits.shop_searches in config.yaml.
 DAILY_LIMIT = 100
 OUTCOMES = ("relevant_offers_found", "partial_matches_only", "no_relevant_offers", "provider_unavailable",
             "provider_quota_exhausted", "temporary_failure", "insufficient_identification", "already_searched",
@@ -146,8 +149,6 @@ CURRENCIES: tuple[dict, ...] = (
     {"aliases": ("yuan", "jiao", "renminbi"), "code": "CNY", "en": ("Yuan",), "de": ("Yuan",)},
     {"aliases": ("rupee", "rupees", "rupien"), "code": "INR", "en": ("Rupees",), "de": ("Rupien",)},
 )
-_MULTIPLIERS = ("thousand", "million", "millions", "billion", "billions", "trillion", "trillions", "tausend",
-                "millionen", "milliarden", "billionen", "trillionen")
 
 TIMEOUT = 12.0
 MAX_RESULTS = 8
@@ -179,11 +180,18 @@ _COIN_WORDS = re.compile(r"\bcoins?\b|münze|munze|moneta|mince|pièce|érme|mø
 _YEAR = re.compile(r"(?<!\d)(1[6-9]\d\d|20\d\d)(?!\d)")
 _REF = {"banknote": re.compile(r"\b(?:pick|p)\s*[#.\-]?\s*(?:p\s*[\-.]?\s*)?(\d{1,4})\s*\.?\s*([a-z]{0,2})\b", re.I),
         "coin": re.compile(r"\bkm\s*[#.\-]?\s*(\d{1,4})\s*\.?\s*([a-z]{0,2})\b", re.I)}
-_AMOUNT = r"\d{1,3}(?:[.,\u00a0\u202f]\d{3})*(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d{1,2})?(?!\d)"
+# A figure with thousands separators, one kind in one figure: "1.250", "1,250", "1'250", "1 250". Whether a plain space
+# separates thousands or two numbers ("P-119 250 UAH") is for the caller to decide.
+_GROUPED = "(?:" + "|".join(rf"\d{{1,3}}(?:{s}\d{{3}})+" for s in (r"\.", ",", "['’]", "[\u00a0\u202f]", " ")) + ")"
+# Never a part of a longer figure: no price is better than "250 Kč" for "1 250 Kč".
+_WHOLE = r"(?![.,'’]?\d)"
+_AMOUNT = rf"{_GROUPED}(?:[.,]\d{{1,2}})?{_WHOLE}|\d+(?:[.,]\d{{1,2}})?{_WHOLE}"
+_FIGURE = rf"(?:{_GROUPED}(?!\d)|\d+(?:[.,]\d+)?)"
+_BEFORE_REFERENCE = re.compile(r"(?:\b(?:pick|p|km|ref|lot)\b\.?|[#/-])\s*$", re.I)  # the figure after it is no amount
 # A symbol before the amount ("€ 12,50", "US$ 20"; not "Z$100", a face value), or a code after it ("12,50 EUR").
 _PRICE = re.compile(
     rf"(?:(?P<sym>US\$|[€£]|(?<![A-Za-z])\$)\s?(?P<a>{_AMOUNT})"
-    rf"|(?<![\w.,])(?P<b>{_AMOUNT})\s?(?P<sym2>€|EUR|US\$|USD|GBP|CHF|PLN|UAH|CZK|Kč|zł|SEK|DKK|NOK|HUF)(?![A-Za-z]))")
+    rf"|(?<![\w.,'’])(?P<b>{_AMOUNT})\s?(?P<sym2>€|EUR|US\$|USD|GBP|CHF|PLN|UAH|CZK|Kč|zł|SEK|DKK|NOK|HUF)(?![A-Za-z]))")
 # A shipping cost: "Versand: 4,90 €", "zzgl. Versand 4,90 €", "+ 7,50 EUR" (not a label such as "Worldwide shipping").
 _SHIPPING = re.compile(r"((versand|shipping|postage|porto|delivery|lieferung|doprava|wysyłka)\s*(kosten|costs?)?\s*[:]"
                        r"|zzgl\.?\s*\S*|zuzüglich\s*\S*|\+)\s*$", re.I)
@@ -206,7 +214,8 @@ def price_in(text: str, face_value: str = "", face_code: str = "") -> str | None
     """The one price a text states ("€ 12,50", "12.50 EUR", "450 Kč"), as written; "(starting bid)" when it says
     so. None without a price, with several different prices (a list, not one offer), or for a shipping cost only.
     The same price in two currencies side by side ("164,52 EUR 179.99 US$") counts once (the first). The item's own
-    face value in its own currency ("10 UAH" for a 10 hryvnia note) is not a price."""
+    face value in its own currency ("10 UAH" for a 10 hryvnia note) is not a price. An amount that can be read in two
+    ways ("100 250 Kč" for a 100 korun note) is none either."""
     text = text or ""
     if cut := _OTHER_ITEMS.search(text):
         text = text[:cut.start()]
@@ -215,14 +224,19 @@ def price_in(text: str, face_value: str = "", face_code: str = "") -> str | None
     for match in _PRICE.finditer(text):
         start, end = match.span()
         before = text[max(0, start - 30):start]
-        amount = (match.group("a") or match.group("b")).strip()
+        amount = match.group("a") or match.group("b")
+        if " " in amount:  # a plain space, not a no-break one: one figure, or two?
+            amount = _one_figure(amount, before, text[end:], face_value, bool(match.group("sym")))
+            if amount is None:
+                return None
+        amount = " ".join(amount.split())
         code = match.group("sym") or match.group("sym2")
         beside = start - last_end <= 3 and not text[last_end:start].strip()
         last_end = end
         if _SHIPPING.search(before) or _SHIPPING_AFTER.match(text, end) or beside:
             continue
         own = {"$", "US$", "USD"} if face_code == "$" else {face_code.upper()}
-        if face_value and amount == face_value and code.upper() in own:
+        if face_value and denomination.amounts(amount) == denomination.amounts(face_value) and code.upper() in own:
             continue
         value = f"{code}{amount}" if match.group("sym") else f"{amount} {code}"
         if value not in (f for f, _ in found):
@@ -233,6 +247,17 @@ def price_in(text: str, face_value: str = "", face_code: str = "") -> str | None
     return f"{value} (starting bid)" if bid else value
 
 
+def _one_figure(amount: str, before: str, after: str, face_value: str, symbol_first: bool) -> str | None:
+    """An amount whose figure may have plain spaces: "1 250" is one, but in "Pick 119 250 UAH" the first number is the
+    catalogue number's. None when the text does not tell ("Bankovka 100 250 Kč", "€ 20 100 pcs")."""
+    first, rest = amount.split(" ", 1)
+    if symbol_first:
+        return amount if re.search(r"[.,]\d\d?$", amount) or not re.match(r"\s*\w", after) else None
+    if _BEFORE_REFERENCE.search(before):
+        return rest
+    return None if face_value and denomination.amounts(first) == denomination.amounts(face_value) else amount
+
+
 def _norm(word: str) -> str:
     return " ".join((word or "").casefold().split())
 
@@ -241,6 +266,10 @@ def _ref_key(number: str) -> tuple[str, str] | None:
     """"P#119A", "P-119a", "Pick 119.A", "KM# 123" -> ("119", "a")."""
     match = re.search(r"(\d{1,4})\s*\.?\s*([A-Za-z]{0,2})\s*$", number or "")
     return (match.group(1), match.group(2).lower()) if match else None
+
+
+MAX_FEATURE_WORDS = 5
+_JOINING = frozenset("of the and de la le du des di da do der die das am von und y e et".split())
 
 
 @dataclass(frozen=True)
@@ -262,18 +291,49 @@ class ShopFacts:
         """Distinctive names in our own identification's name ("Arktikugol" in "Spitsbergen Arktikugol token 1993"):
         capitalised words that are not its issuer, face value, currency, year or the kind of item. A place or an
         organisation the item names, as our model wrote it; never catalog text."""
+        ordinary = self._ordinary_words()
+        out: list[str] = []
+        for word in re.findall(r"[^\W\d_]{4,}", self.name or ""):
+            if word[0].isupper() and word not in out and not ordinary(word):
+                out.append(word)
+        return out[:3]
+
+    def _ordinary_words(self) -> Callable[[str], bool]:
+        """Is a word of our name only its issuer, face value, currency or the kind of item?"""
         known = {w.casefold() for w in re.findall(r"[^\W\d_]+", f"{self.issuer} {self.denomination} "
                                                                     f"{self.currency} {self.unit}")}
         money = self.currency_pattern()
         stems = {k[:5] for k in known if len(k) >= 4}  # "Dollars" for "Dollar", "Hryven" for "hryven"
+        return lambda word: bool(word.casefold() in known or word.casefold()[:5] in stems
+                                 or (money and re.fullmatch(money + r"\w*", word, re.I))
+                                 or _NOTE_WORDS.search(word) or _COIN_WORDS.search(word))
+
+    def name_phrases(self) -> list[str]:
+        """The names of several words in our own identification's name, whole ("Brandenburger Tor", "Bank of England"):
+        capitalised words that stand together, with the small words between them; none of them its issuer, face value,
+        currency, year or the kind of item."""
+        ordinary = self._ordinary_words()
         out: list[str] = []
-        for word in re.findall(r"[^\W\d_]{4,}", self.name or ""):
-            if not word[0].isupper() or word.casefold() in known or word.casefold()[:5] in stems or word in out \
-                    or (money and re.fullmatch(money + r"\w*", word, re.I)) \
-                    or _NOTE_WORDS.search(word) or _COIN_WORDS.search(word):
-                continue
-            out.append(word)
+        for part in re.split(r"[^\w\s'’.-]|\d+", self.name or ""):
+            run: list[str] = []
+            for word in [*part.split(), ""]:  # "": the end of the part closes the run
+                name = bool(word) and word[0].isupper() and not ordinary(word)
+                if name or (run and word.casefold() in _JOINING):
+                    run.append(word)
+                    continue
+                while run and run[-1].casefold() in _JOINING:
+                    run.pop()
+                if 2 <= len(run) <= MAX_FEATURE_WORDS and " ".join(run) not in out:
+                    out.append(" ".join(run))
+                run = []
         return out[:3]
+
+    def query_features(self) -> list[str]:
+        """What the agent may choose a query's feature from: features(), a name of several words as one instead of its
+        single words."""
+        phrases = self.name_phrases()
+        parts = {w for p in phrases for w in p.split()}
+        return [*phrases, *(f for f in self.features() if f not in parts and f not in phrases)]
 
     def features(self) -> list[str]:
         """The identifying features the agent may put into a query (a name the item carries, a portrait, a motif, an
@@ -291,29 +351,40 @@ class ShopFacts:
         return out[:6]
 
     def feature_words(self, wanted: str) -> str:
-        """The agent's feature, if all its words come from one of features() (it may shorten one: "Ivan Mazepa" from
-        "Portrait of Ivan Mazepa"); "" otherwise."""
+        """The agent's feature, if all its words come from one of query_features() (it may shorten one: "Ivan Mazepa"
+        from "Portrait of Ivan Mazepa"); "" otherwise."""
         words = " ".join(str(wanted or "").split())
         folded = {w.casefold() for w in words.split()}
-        if not words or len(words) > 40 or len(folded) > 5:
+        if not words or len(words) > 40 or len(folded) > MAX_FEATURE_WORDS:
             return ""
-        for feature in self.features():
+        for feature in self.query_features():
             if folded <= {w.casefold().strip(".,") for w in feature.split()}:
                 return words
         return ""
 
     @property
     def value(self) -> str:
-        """The face value's number and multiplier: "10", "100 Trillion"."""
-        words = (self.denomination or "").split()
-        if not words or not re.fullmatch(r"\d+(?:[.,]\d+)?", words[0]):
-            return ""
-        return " ".join(words[:2] if len(words) > 1 and words[1].casefold() in _MULTIPLIERS else words[:1])
+        """The face value's number and multiplier: "10", "100 Trillion", "1000000" (written "1 000 000")."""
+        number, rest = self._stated()
+        return " ".join(["".join(number.split()), *denomination.number_words(rest)]) if number else ""
+
+    def _stated(self) -> tuple[str, str]:
+        """Our denomination as (figure, the words after it); no figure: ("", all of it)."""
+        text = (self.denomination or "").strip()
+        match = re.match(rf"{_FIGURE}(?![.,/]|\s*\d)", text)
+        return (match.group(), text[match.end():]) if match else ("", text)
+
+    def amounts(self) -> frozenset[float]:
+        """The number our face value means, to compare with a seller's spelling of it (both, if two are possible)."""
+        number, rest = self._stated()
+        return denomination.amounts(number, rest) if number else frozenset()
 
     @property
     def unit(self) -> str:
         """The denomination's currency word ("hryven"), when it has one."""
-        return " ".join((self.denomination or "").split()[len(self.value.split()):])
+        number, rest = self._stated()
+        words = rest.split() if number else (self.denomination or "").split()
+        return " ".join(words[len(denomination.number_words(rest)) if number else 0:])
 
     @property
     def usable(self) -> bool:
@@ -323,7 +394,7 @@ class ShopFacts:
         if self.value:
             return bool(self.issuer or self.currency or self.unit)
         features = self.features()
-        return bool(self.issuer) and (bool(self.years) and bool(features) or len(features) >= 2)
+        return bool(self.issuer) and ((bool(self.years) and bool(features)) or len(features) >= 2)
 
     def missing(self) -> str:
         """What a shop search would need, in the customer's words (empty when usable)."""
@@ -364,7 +435,7 @@ class ShopFacts:
     def year_range(self, of_type: bool = False) -> tuple[int, int] | None:
         years = [int(y) for y in _YEAR.findall(self.years or "")]
         if self.open_range and years:
-            years.append(max(max(years), date.today().year))
+            years.append(max(*years, date.today().year))
         if of_type:
             years += [int(y) for y in _YEAR.findall(self.type_years or "")]
         return (min(years), max(years)) if years else None
@@ -396,7 +467,8 @@ class ShopFacts:
     def query(self, country: Country, language: str = "local", spelling: str = "", with_year: bool | str = True,
               with_reference: bool = True, feature: str = "") -> str:
         """with_year: a year strategy (year_options), or True for the default one, False for none. feature: words of
-        one of features() (checked by feature_words)."""
+        one of query_features() (checked by feature_words). The face value with its currency ("0 Euro") and the
+        feature ("Brandenburger Tor") are phrases: they stay whole, whatever else says one of their words."""
         english = language == "english" or country.lang == "en"
         if not spelling or _norm(spelling) not in {_norm(w) for w in self.spellings(country)}:
             known = self.known_currency()
@@ -412,13 +484,26 @@ class ShopFacts:
                 reference = f"P-{key[0]}{key[1].upper()}" if english else f"Pick {key[0]}{key[1].upper()}"
             else:
                 reference = f"KM# {key[0]}{key[1]}"
-        words = [self.issuer, self.value, spelling, year, reference, self.feature_words(feature), noun, buy]
+        *currency, unit = spelling.split() or [""]  # "Demo Dollar": "Demo" may be said already, "50 Dollar" is one phrase
+        issuer, feature = self._issuer_words(), self.feature_words(feature)
         seen, out = set(), []
-        for word in " ".join(w for w in words if w).split():
-            if word.casefold() not in seen:
-                seen.add(word.casefold())
-                out.append(word)
+        for part, whole in ((issuer, False), (" ".join(currency), False), (f"{self.value} {unit}".strip(), True),
+                            (year, False), (reference, False), (feature, True), (noun, False), (buy, False)):
+            words = [w for w in part.split() if whole or w.casefold() not in seen]
+            seen |= {w.casefold() for w in words}
+            out += words
         return " ".join(out)[:200]
+
+    def _issuer_words(self) -> str:
+        """The issuer, without the face value and the kind of item when its name repeats them ("Zero euro souvenir
+        notes" of a 0 euro note: "souvenir")."""
+        value = {*self.value.casefold().split(), *(["zero"] if 0 in self.amounts() else [])}
+        words = self.issuer.split()
+        if not words or words[0].casefold() not in value:
+            return self.issuer
+        ordinary = value | {w.casefold() for w in f"{self.unit} {self.currency}".split()}
+        return " ".join(w for w in words if w.casefold() not in ordinary
+                        and not _NOTE_WORDS.search(w) and not _COIN_WORDS.search(w))
 
     def price_code(self) -> str:
         """The item's own currency as prices write it (its face value is not a price)."""
@@ -601,7 +686,7 @@ class OfferSearch:
         if failed:
             log.warning("tavily search: HTTP %s", response.status_code)
             return failed
-        _report_usage("tavily_search", "tavily", None)
+        _report_usage("tavily_search", "tavily", None, "Tavily")
         try:
             results = response.json().get("results") or []
         except (ValueError, AttributeError):
@@ -637,7 +722,7 @@ class OfferSearch:
         except (ValueError, AttributeError, IndexError):
             _report_usage("openrouter_web_search", self._model, None)
             return "temporary_failure"
-        _report_usage("openrouter_web_search", self._model, body.get("usage"))
+        _report_usage("openrouter_web_search", self._model, body.get("usage"), body.get("provider"))
         pages = []
         for note in message.get("annotations") or []:
             cited = note.get("url_citation") if isinstance(note, dict) and note.get("type") == "url_citation" else None
@@ -652,20 +737,22 @@ class OfferSearch:
             sent.append(1)
 
 
-def _report_usage(role: str, model: str, usage: dict | None) -> None:
+def _report_usage(role: str, model: str, usage: dict | None, provider: str | None = None) -> None:
     """A provider request made outside LangChain, for the message's usage (app/services/usage.py): OpenRouter's
     web search (model tokens and the plugin's charge, as OpenRouter reports its cost), a Tavily request (credits,
     no USD). Numbers only; outside a graph run nobody listens."""
     usage = usage if isinstance(usage, dict) else {}
     cost = usage.get("cost")
-    try:
+    cached, reasoning = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
+    with contextlib.suppress(Exception):  # no run to report to (a script, a test without callbacks)
         dispatch_custom_event("provider_usage", {
             "role": role, "model": model, "tokens_in": int(usage.get("prompt_tokens") or 0),
             "tokens_out": int(usage.get("completion_tokens") or 0),
+            "provider": provider if isinstance(provider, str) else None,  # None: unknown, like the two below
+            "tokens_cached": cached.get("cached_tokens") if isinstance(cached, dict) else None,
+            "tokens_reasoning": reasoning.get("reasoning_tokens") if isinstance(reasoning, dict) else None,
             "cost_usd": float(cost) if isinstance(cost, (int, float)) else None,
             "credits": 1 if role == "tavily_search" else 0})
-    except Exception:  # no run to report to (a script, a test without callbacks)
-        pass
 
 
 def query_key(provider: str, query: str, country_code: str) -> str:
@@ -689,7 +776,8 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
     """known: the semantic check's verdicts (by URL) from the same pages checked for another result, given only
     when the check was told the same about the item (judge_key): reused, only pages without one are checked. The
     check unavailable: what our title checks accept is shown as `same_type`, `checked` False (not confirmed as a
-    listing for sale, its design or its seller); a page the check ran on but left out is not shown."""
+    listing for sale, its design or its seller); a page the check ran on but left out is not shown, nor is one beyond
+    the first JUDGED, which it never saw."""
     candidates: list[Candidate] = []
     for title, url, snippet in pages:
         candidate = _candidate(title, url, snippet)
@@ -697,9 +785,9 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
             continue
         candidates.append(candidate)
         _check(candidate, facts)
-    open_ = [c for c in candidates if c.verdict != "rejected"][:JUDGED]
+    open_ = [c for c in candidates if c.verdict != "rejected"]
     known = dict(known or {})  # only verdicts given for the same judging inputs (judge_key): see the goals agent
-    todo = [c for c in open_ if c.url not in known]
+    todo = [c for c in open_[:JUDGED] if c.url not in known]
     judged = "reused" if open_ and not todo else "not_needed"
     if todo:
         judged = "unavailable"
@@ -713,11 +801,11 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
             else:
                 judged = "used"
                 known |= {c.url: answers[i] for i, c in enumerate(todo) if isinstance(answers.get(i), dict)}
-    for c in open_:  # a verdict, the check unavailable, or a page the check left out (not shown)
+    for c in open_:  # every one: a verdict, the check unavailable, or a page without a verdict (not shown)
         _apply_judgement(c, known.get(c.url), unavailable=judged == "unavailable" and c.url not in known)
     for c in candidates:
         if c.verdict == "relevant":
-            c.price = price_in(f"{c.title} {c.snippet}", facts.value.split()[0] if facts.value else "",
+            c.price = price_in(f"{c.title}\n{c.snippet}", facts.value.split()[0] if facts.value else "",
                                facts.price_code())
         if c.verdict != "rejected":
             seller_market(c)
@@ -828,11 +916,18 @@ def seller_market(c: Candidate) -> None:
 def _candidate(title, url, snippet) -> Candidate | None:
     if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return None
-    site = (urlparse(url).hostname or "").removeprefix("www.")
+    try:
+        site = (urlparse(url).hostname or "").removeprefix("www.")
+    except ValueError:  # "https://[bad/": no address, and no reason to lose the other pages
+        return None
     if not site:
         return None
-    title = " ".join(str(title or site).split())[:140]
-    return Candidate(title=title, url=url, site=site, snippet=" ".join(str(snippet or "").split())[:600])
+    return Candidate(title=_spaced(title or site)[:140], url=url, site=site, snippet=_spaced(snippet)[:600])
+
+
+def _spaced(text: object) -> str:
+    """One space between words; a no-break space inside a figure stays: it says that the figure is one ("1 250 Kč")."""
+    return " ".join(re.split(r"(?:(?!(?<=\d)[\u00a0\u202f](?=\d{3}))\s)+", str(text or ""))).strip()
 
 
 def _reject(candidate: Candidate, reason: str) -> None:
@@ -845,100 +940,135 @@ def _not_a_shop(site: str) -> bool:
 
 
 def _check(c: Candidate, facts: ShopFacts) -> None:
-    """The deterministic layer: obvious conflicts, and the positive evidence a relevant offer needs."""
-    if not c.url.startswith("https://"):
-        return _reject(c, "not_https")
-    if _not_a_shop(c.site):
-        return _reject(c, "reference_site")
-    parsed = urlparse(c.url)
-    if _LIST_PATH.search(parsed.path) or any(p in parse_qs(parsed.query) for p in _LIST_PARAMS):
-        return _reject(c, "search_or_category_page")
-    if _ARTICLE_PATH.search(parsed.path):
-        return _reject(c, "informational_page")
-    if REPLICA.search(c.title) or REPLICA.search(c.snippet[:200]):
-        return _reject(c, "replica_or_souvenir")
-    if COMPLETED.search(f"{c.title} {c.snippet}"):
-        return _reject(c, "completed_listing")
-    if facts.kind == "banknote" and _COIN_WORDS.search(c.title) and not _NOTE_WORDS.search(c.title):
-        return _reject(c, "wrong_item_type")
-    if facts.kind == "coin" and _NOTE_WORDS.search(c.title) and not _COIN_WORDS.search(c.title):
-        return _reject(c, "wrong_item_type")
-    # Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion").
+    """The deterministic layer: obvious conflicts, and the positive evidence a relevant offer needs. Each function
+    below judges one thing, notes what fits in `c.matches`, and names a conflict or a doubt by its reason code."""
+    if reason := _unusable_page(c) or _other_kind(c, facts):
+        return _reject(c, reason)
     value = facts.value.split()[0] if facts.value else ""
-    values = _face_values(c.title, facts.currency_pattern())
-    if value and values and value not in values:  # without our face value, a stated one is no conflict
+    if _value_conflicts(c, facts):
         return _reject(c, "other_denomination")
-    if value in values or (value and re.search(rf"(?<![\d.,]){re.escape(value)}(?![\d.,])", c.title)
-                           and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
-        c.matches.append("value")
     if _issuer_in(facts, f"{c.title} {c.snippet}"):
         c.matches.append("issuer")
-    # Year: the title's years against ours, then the type's (another date of the same type: a partial match);
-    # without ours, the title's years against the catalog entry's. Years elsewhere on the page (a shipping date, a
-    # copyright line) are never issue years, except where they fall in our own range (the snippet check below).
-    ours_years, type_years = facts.year_range(), facts.year_range(of_type=True)
-    years = [int(y) for y in _YEAR.findall(c.title)]
-    other_date = other_entry = False
-    entry = facts.entry_range()  # this catalog entry's own years: another entry of our identification differs
-    one_year = False  # the matched year is the one year of ours or of the entry (else only compatible)
-    if years and ours_years:
-        inside = [y for y in years if ours_years[0] <= y <= ours_years[1]]
-        if inside:
-            c.matches.append("year")
-            other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
-            one_year = ours_years[0] == ours_years[1] or bool(entry) and entry[0] == entry[1]
-        elif type_years and any(type_years[0] <= y <= type_years[1] for y in years):
-            other_date = True
-        else:
-            return _reject(c, "other_year")
-    elif years and entry:  # no year of ours: the catalog entry's years (local only) against the title's years
-        if any(entry[0] <= y <= entry[1] for y in years):
-            c.matches.append("year")
-            one_year = entry[0] == entry[1]
-        else:  # stated, and outside this entry's issue period: never this entry's offer (another entry may be)
-            other_entry = True
-    elif ours_years and (inside := [int(y) for y in _YEAR.findall(c.snippet)
-                                    if ours_years[0] <= int(y) <= ours_years[1]]):
-        c.matches.append("year")
-        other_entry = bool(entry) and not any(entry[0] <= y <= entry[1] for y in inside)
-        one_year = ours_years[0] == ours_years[1]
-    # Catalogue reference (see ref_match): exact is strong evidence; the bare number of the type ("119" for 119A)
-    # is weaker; another number, or another variety without our year, is a conflict when the title says so.
-    ours = facts.reference()
-    pattern = _REF.get(facts.kind)
-    variety_differs = False
-    if ours and pattern:
-        in_title = [ref_match(ours, (m.group(1), m.group(2).lower())) for m in pattern.finditer(c.title)]
-        if in_title and "exact" not in in_title and "number" not in in_title:
-            if "other_variety" not in in_title or "year" not in c.matches:
-                return _reject(c, "other_catalogue_number")
-            variety_differs = True
-        found = [ref_match(ours, (m.group(1), m.group(2).lower()))
-                 for m in pattern.finditer(f"{c.title} {c.snippet}")]
-        if "exact" in found:
-            c.matches.append("catalogue_reference")
-        elif "number" in found:
-            c.matches.append("catalogue_number_only")
+    year_doubt, one_year = _year_evidence(c, facts)
+    if year_doubt == "other_year":
+        return _reject(c, year_doubt)
+    number_doubt = _reference_evidence(c, facts)
+    if number_doubt == "other_catalogue_number":
+        return _reject(c, number_doubt)
     if value and "value" not in c.matches:
         return _reject(c, "no_matching_face_value")
     if not value and "issuer" not in c.matches:  # no face value of ours: the issuer must be on the page
         return _reject(c, "no_matching_issuer")
-    if other_date:
-        c.verdict, c.reason = "partial", "other_date_of_this_type"
-    elif other_entry:
-        c.verdict, c.reason = "partial", "year_of_another_catalog_entry"
-    elif variety_differs:
-        c.verdict, c.reason = "partial", "catalogue_variety_differs"
+    return _grade(c, year_doubt or number_doubt, exact=bool(value) and one_year, known_value=bool(value))
+
+
+def _unusable_page(c: Candidate) -> str:
+    """Why this page cannot be a genuine listing for sale, whatever the item ("" when it can)."""
+    parsed = urlparse(c.url)
+    if not c.url.startswith("https://"):
+        return "not_https"
+    if _not_a_shop(c.site):
+        return "reference_site"
+    if _LIST_PATH.search(parsed.path) or any(p in parse_qs(parsed.query) for p in _LIST_PARAMS):
+        return "search_or_category_page"
+    if _ARTICLE_PATH.search(parsed.path):
+        return "informational_page"
+    if REPLICA.search(c.title) or REPLICA.search(c.snippet[:200]):
+        return "replica_or_souvenir"
+    if COMPLETED.search(f"{c.title} {c.snippet}"):
+        return "completed_listing"
+    return ""
+
+
+def _other_kind(c: Candidate, facts: ShopFacts) -> str:
+    """A title that names only the other kind of item: a coin for our banknote, a banknote for our coin."""
+    ours, other = (_NOTE_WORDS, _COIN_WORDS) if facts.kind == "banknote" else (_COIN_WORDS, _NOTE_WORDS)
+    named = facts.kind in ("banknote", "coin") and other.search(c.title) and not ours.search(c.title)
+    return "wrong_item_type" if named else ""
+
+
+def _value_conflicts(c: Candidate, facts: ShopFacts) -> bool:
+    """Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion"), compared as
+    numbers: "100.000 Mark" is our 100000 Mark, "100 Dollars" is not our 100 Trillion. Without a face value of ours, a
+    stated one is no conflict."""
+    ours = facts.amounts()
+    if not ours:
+        return False
+    values = _face_values(c.title, facts.currency_pattern())
+    if values and not values & ours:
+        return True
+    if values or (any(ours & _readings(m, c.title) for m in _LONE_FIGURE.finditer(c.title))
+                  and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
+        c.matches.append("value")
+    return False
+
+
+def _year_evidence(c: Candidate, facts: ShopFacts) -> tuple[str, bool]:
+    """(the conflict or doubt, whether the matched year is the one year of ours or of the entry, else it is only
+    compatible). The title's years against ours, then the type's (another date of the same type: a partial match);
+    without ours, against the catalog entry's (local only). Years elsewhere on the page (a shipping date, a copyright
+    line) are never issue years, except where the title has none and they fall in our own range."""
+    ours, of_type = facts.year_range(), facts.year_range(of_type=True)
+    entry = facts.entry_range()  # this catalog entry's own years: another entry of our identification differs
+
+    def within(years: list[int], span: tuple[int, int] | None) -> list[int]:
+        return [y for y in years if span and span[0] <= y <= span[1]]
+
+    in_title = [int(y) for y in _YEAR.findall(c.title)]
+    if in_title and not ours:
+        if not entry:
+            return "", False
+        if not within(in_title, entry):  # never this entry's offer (another entry may be)
+            return "year_of_another_catalog_entry", False
+        c.matches.append("year")
+        return "", entry[0] == entry[1]
+    fitting = within(in_title or [int(y) for y in _YEAR.findall(c.snippet)], ours)
+    if not fitting:
+        if not in_title:
+            return "", False
+        return ("other_date_of_this_type" if within(in_title, of_type) else "other_year"), False
+    c.matches.append("year")
+    one_year = ours[0] == ours[1] or bool(in_title and entry and entry[0] == entry[1])
+    return ("year_of_another_catalog_entry" if entry and not within(fitting, entry) else ""), one_year
+
+
+def _reference_evidence(c: Candidate, facts: ShopFacts) -> str:
+    """The conflict or doubt in the catalogue number (see ref_match): exact is strong evidence; the bare number of the
+    type ("119" for 119A) is weaker; another number, or another variety without our year, is a conflict when the title
+    says so."""
+    ours, pattern = facts.reference(), _REF.get(facts.kind)
+    if not ours or not pattern:
+        return ""
+
+    def compared(text: str) -> list[str]:
+        return [ref_match(ours, (m.group(1), m.group(2).lower())) for m in pattern.finditer(text)]
+
+    in_title, doubt = compared(c.title), ""
+    if in_title and "exact" not in in_title and "number" not in in_title:
+        if "other_variety" not in in_title or "year" not in c.matches:
+            return "other_catalogue_number"
+        doubt = "catalogue_variety_differs"
+    found = compared(f"{c.title} {c.snippet}")
+    if "exact" in found:
+        c.matches.append("catalogue_reference")
+    elif "number" in found:
+        c.matches.append("catalogue_number_only")
+    return doubt
+
+
+def _grade(c: Candidate, doubt: str, exact: bool, known_value: bool) -> None:
+    """The verdict on a page without a conflict. exact: its year is the one year of our item. A year inside a range
+    of several years is compatible, not the exact variant (2013 in 2006-2015). Without a face value of ours (""
+    unknown; "0" is a known one) never exact, not even with our catalogue number."""
+    if doubt:
+        c.verdict, c.reason = "partial", doubt
     elif "year" in c.matches or "catalogue_reference" in c.matches:
-        # A year inside a range of several years is compatible, not the exact variant (2013 in 2006-2015).
-        # No face value of ours ("" unknown; "0" is a known one): never exact, not even with our catalogue number.
-        exact = bool(value) and ("catalogue_reference" in c.matches or one_year)
+        exact = exact or (known_value and "catalogue_reference" in c.matches)
         c.verdict, c.fit = "relevant", "exact_issue" if exact else "same_type"
     elif "catalogue_number_only" in c.matches:
         c.verdict, c.reason = "partial", "reference_less_specific"
     else:  # a missing fact is not a conflict: the semantic check may find it the same type (_apply_judgement)
         c.verdict, c.reason = "partial", "issue_not_stated"
-    return None
 
 
 def ref_match(ours: tuple[str, str], found: tuple[str, str]) -> str:
@@ -957,16 +1087,38 @@ def ref_match(ours: tuple[str, str], found: tuple[str, str]) -> str:
     return "other_variety"
 
 
-def _face_values(title: str, currency: str) -> set[str]:
-    """Numbers next to a currency word in a title (years are not face values)."""
+_LONE_FIGURE = re.compile(rf"(?<![\d.,/'’])(?P<number>{_FIGURE})(?![.,/]?\d)")
+
+
+def _readings(match: re.Match, title: str, beside_end: bool | None = None) -> set[float]:
+    """The values a figure in a title can mean, with the number words after it. With plain spaces it may be two numbers
+    ("Pick 45 100 Mark"): then also the part beside the currency word, which is at the figure's end (True), at its start
+    (False) or not known (None). A "000" never begins a number, so "100 000 Mark" is no "100" and no "0"."""
+    groups, rest = match.group("number").split(" "), title[match.end("number"):]
+    texts = [" ".join(groups)]
+    for i in range(1, len(groups)):
+        if groups[i] != "000":
+            texts += [" ".join(groups[i:])] if beside_end is not False else []
+            texts += [" ".join(groups[:i])] if not beside_end else []
+    return {value for text in texts for value in denomination.amounts(text, rest)}
+
+
+def _face_values(title: str, currency: str) -> set[float]:
+    """The values next to a currency word in a title (years are not face values)."""
     if not currency:
         return set()
-    found = set()
-    for match in re.finditer(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:[A-Za-zÀ-ž]+\s+)?" + currency, title, re.I):
-        found.add(match.group(1))
-    for match in re.finditer(currency + r"\w*\s?(\d+(?:[.,]\d+)?)(?![\d.,])", title, re.I):
-        found.add(match.group(1))
-    return {v for v in found if not _YEAR.fullmatch(v)}
+    found: set[float] = set()
+    before = rf"(?<![\d.,/'’])(?P<number>{_FIGURE})\s*(?P<words>(?:[^\W\d_]+\s+){{0,2}}?){currency}"
+    after = rf"{currency}[^\W\d]*\s?(?P<number>{_FIGURE})(?![.,/]?\d)"
+    for pattern, beside_end in ((before, True), (after, False)):
+        for match in re.finditer(pattern, title, re.I):
+            words = (match.groupdict().get("words") or "").split()
+            if len(words) == 2 and not denomination.number_words(words[0]):  # "45 Weimar Republic Mark": not its value
+                continue
+            if _YEAR.fullmatch(match.group("number")) and not denomination.number_words(title[match.end("number"):]):
+                continue
+            found |= _readings(match, title, beside_end)
+    return found
 
 
 def _issuer_in(facts: ShopFacts, text: str, currency: bool = False) -> bool:

@@ -1,0 +1,27 @@
+# Settings of the app that are not secret and not specific to one machine: the values production runs with. They are
+# part of the image, so a change is a commit and a deployment. Keys, addresses and switches are environment variables
+# (.env.example). Checked at the start by config.py: a missing, unknown or invalid setting stops the app.
+#
+# For local values create config.local.yaml (git-ignored, never in an image) with only the settings to change, e.g.
+#   limits:
+#     live_tests: {daily: 300}
+
+prompts:
+  version: 1.0.0  # app/prompts/v<version>.yaml (docs/prompts.md)
+
+limits:
+  # Requests to the Numista API; every attempt counts (docs/operations.md).
+  numista:
+    monthly: 2000         # the plan's requests per calendar month (UTC)
+    safety_reserve: 100   # never used by the app: it stops at monthly - safety_reserve
+    customer_daily: 300   # per customer and UTC day
+  # AI model calls per customer and UTC day (protects the OpenRouter key; one search is a few calls).
+  model_calls:
+    customer_daily: 150
+  # Shop searches per customer and UTC day (Tavily and OpenRouter web search requests together).
+  shop_searches:
+    customer_daily: 100
+  # Developers' live model tests (make test-llm): real, paid OpenRouter requests.
+  live_tests:
+    daily: 100            # per Europe/Berlin day
+    per_run: 50

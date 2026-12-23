@@ -33,6 +33,20 @@ def _service():
     return current_app.extensions.get("chat_service")
 
 
+@bp.before_app_request
+def _website_account():
+    """The website's session is only a signed cookie: it is good while its account exists. After "Remove my account" the
+    other browsers are signed out too, also when the customer has signed in again since (another account: `since`).
+    A session without `since` (from an older version) does not say which account it belongs to: signed out too. Only the
+    user goes, not the rest of the session: a sign-in may be under way in it."""
+    user, service = session.get("user"), _service()
+    if user is None or service is None or request.endpoint == "static" or request.headers.get("Authorization") is not None:
+        return
+    since = service.account_since(user["id"])
+    if since is None or user.get("since") != since:
+        session.pop("user")
+
+
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
@@ -117,8 +131,11 @@ def callback():
         "picture": info.get("picture"),
     }
     service = _service()
-    if pending and service is not None and time.time() - pending.get("at", 0) < APP_SIGN_IN_SECONDS:
-        code = service.sign_in_codes.issue(session["user"], pending["challenge"])
+    code = None
+    if service is not None:
+        in_time = pending and time.time() - pending.get("at", 0) < APP_SIGN_IN_SECONDS
+        session["user"]["since"], code = service.sign_in(session["user"], pending["challenge"] if in_time else None)
+    if code:
         response = make_response(render_template("app_signed_in.html", link=f"{APP_LINK}?code={code}"))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -133,11 +150,11 @@ def app_token():
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     body = request.get_json(silent=True) or {}
-    user = service.sign_in_codes.redeem(str(body.get("code") or ""), str(body.get("verifier") or ""))
-    if user is None:
+    signed_in = service.app_token_for_code(str(body.get("code") or ""), str(body.get("verifier") or ""))
+    if signed_in is None:
         return jsonify(error="The sign-in has expired. Please sign in again."), 400
-    service.remember_user(user["id"], user.get("name"), user.get("email"))
-    response = jsonify(token=service.app_tokens.issue(user), user={"name": user["name"], "email": user["email"]})
+    token, user = signed_in
+    response = jsonify(token=token, user={"name": user["name"], "email": user["email"]})
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -169,8 +186,7 @@ def app_google():
         user = _google_ids().verify(body.get("id_token"))
     except InvalidIdToken as error:
         return jsonify(error=str(error)), 400
-    service.remember_user(user["id"], user.get("name"), user.get("email"))
-    response = jsonify(token=service.app_tokens.issue(user), user={"name": user["name"], "email": user["email"]})
+    response = jsonify(token=service.sign_in_app(user), user={"name": user["name"], "email": user["email"]})
     response.headers["Cache-Control"] = "no-store"
     return response
 

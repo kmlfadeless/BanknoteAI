@@ -20,14 +20,10 @@ import re
 
 from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, Identification, SearchCriteria
+from app.domain.denomination import same_unit, stated_value, unit_of
 
 PHOTO_DESCRIPTION, PHOTOS_DESCRIPTION = "Read from the customer's photo.", "Read from the customer's photos."
 FACTS = ("country", "denomination", "currency", "unit", "pick", "km", "obverse", "reverse", "country_read")
-
-
-def value_digits(denomination: str | None) -> str:
-    match = re.search(r"\d[\d\s.,']*", denomination or "")
-    return re.sub(r"\D", "", match.group(0)) if match else ""
 
 
 def _places(country: str | None) -> set[str]:
@@ -35,15 +31,17 @@ def _places(country: str | None) -> set[str]:
 
 
 def compatible(value_a: str | None, country_a: str | None, value_b: str | None, country_b: str | None) -> bool:
-    """One item unless the two clearly disagree: another face value or another country. A place that is no country
-    we know ("Spitsbergen (Arktikugol)": a territory, an organization, a local use area) does not disagree with a
-    country: it may be where an item of that country was used (unknown, not a conflict)."""
-    value_a, value_b = value_digits(value_a), value_digits(value_b)
-    if value_a and value_b and value_a != value_b:
+    """One item unless the two clearly disagree: another face value (50 kopeks are not 50 rubles) or another country. A place that is no country
+    we know (an organization, a local use area) does not disagree with a country: it may be where an item of that country
+    was used (unknown, not a conflict). Nor does a territory with a country whose money was used there."""
+    amount_a, amount_b = stated_value(value_a), stated_value(value_b)
+    if amount_a is not None and amount_b is not None and amount_a != amount_b:
+        return False
+    if same_unit(unit_of(value_a), unit_of(value_b)) is False:
         return False
     places_a, places_b = _places(country_a), _places(country_b)
     if places_a and places_b:
-        return bool(places_a & places_b)
+        return countries.may_be_one_place(places_a, places_b)
     if (country_a and not places_a) or (country_b and not places_b):
         return True
     return not (country_a and country_b and country_a.lower() != country_b.lower())
@@ -73,7 +71,10 @@ def still_held(earlier: list[Identification], found: list[Identification]) -> li
 
 
 def same_claim(a: Identification, b: Identification) -> bool:
-    return compatible(a.denomination, a.country, b.denomination, b.country)
+    def value(one: Identification) -> str | None:  # "5" and its unit apart: "5 ruble"
+        known = one.denomination and one.unit and unit_of(one.denomination) is None
+        return f"{one.denomination} {one.unit}" if known else one.denomination
+    return compatible(value(a), a.country, value(b), b.country)
 
 
 def continues(held: list[dict] | None, seen: list[dict] | None, by_years: bool = False) -> bool:
@@ -184,9 +185,7 @@ def text_claim(held: Identification, update: CriteriaUpdate, criteria: SearchCri
     if update.catalog_number:
         state("pick" if kind == "banknote" else "km", "catalog_number", update.catalog_number)
     if (update.year_from or update.year_to) and criteria.year_from:
-        if criteria.approximate_years:
-            ignored.append("years")
-        elif "period" in unsure:
+        if criteria.approximate_years or "period" in unsure:
             ignored.append("years")
         else:
             facts |= {"year_from": criteria.year_from, "year_to": criteria.year_to or criteria.year_from}

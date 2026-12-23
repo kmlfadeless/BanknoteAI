@@ -5,8 +5,9 @@ import pytest
 import requests
 
 from app.agent import pictures as pictures_module
-from app.agent.pictures import CommonsPictures, pictures_for, queries, values_in
+from app.agent.pictures import CommonsPictures, fitting, front_and_back, queries, values_in
 from app.agent.schemas import CatalogIds, CurrencyOverview, Identification, ItemDetails, Picture, SearchCriteria
+from tests.conftest import Download
 from tests.test_chats import client, describe  # noqa: F401 (client: a fixture)
 from tests.test_overview import overview_chat
 
@@ -31,6 +32,10 @@ def note(title, value, years, country="Ukraine", currency="Karbovanets", pick=No
 def test_face_values_in_file_names(name, value):
     assert value in values_in(name)
     assert 93 not in values_in(name)  # a Pick number is not a value
+
+
+def pictures_for(item, found):
+    return front_and_back(fitting(item, found))
 
 
 def test_the_files_of_the_item_front_first_then_back():
@@ -276,12 +281,9 @@ def test_the_check_respects_a_refusal_and_pauses_instead_of_retrying():
         def __init__(self):
             self.headers, self.urls = {}, []
 
-        def get(self, url, timeout):
+        def get(self, url, timeout, stream):
             self.urls.append(url)
-
-            class Response:
-                status_code, headers, content = 403, {"cf-mitigated": "challenge"}, b""
-            return Response()
+            return Download(status=403, **{"cf-mitigated": "challenge"})
 
     session, now = Refusing(), [0.0]
     check = PictureCheck(session=session, clock=lambda: now[0])
@@ -413,14 +415,8 @@ def test_photo_check_sends_small_jpegs_and_a_failure_confirms_nothing():
         def __init__(self):
             self.headers = {}
 
-        def get(self, url, timeout):
-            class Response:
-                content = png.getvalue() if "ok" in url else b"<html>"
-                headers = {"Content-Type": "image/png" if "ok" in url else "text/html"}
-
-                def raise_for_status(self):
-                    pass
-            return Response()
+        def get(self, url, timeout, stream):
+            return Download(png.getvalue()) if "ok" in url else Download(b"<html>", "text/html")
 
     sent = []
 
@@ -457,3 +453,62 @@ def test_work_after_a_reply_adds_its_usage_but_no_message():
 
     total = add(add({}, {"model_calls": 3}), {"model_calls": 1, "after_reply": True})
     assert total["messages"] == 1 and total["model_calls"] == 4
+
+
+# --- Downloads are bounded while they arrive --------------------------------------------------------------------------
+def downloads(answer, monkeypatch=None):
+    """Both ways a picture is downloaded, on one answer: what each made of it."""
+    from types import SimpleNamespace
+
+    from app.agent.picture_check import PhotoCheck, PictureCheck
+    session = SimpleNamespace(headers={}, get=lambda url, timeout, stream: answer())
+    return PictureCheck(session=session)._download("https://u/a"), PhotoCheck(None, session=session)._reference("https://u/a")
+
+
+def test_a_picture_download_stops_at_its_limit_and_is_closed():
+    made = []
+
+    def endless():
+        made.append(Download(chunks=(b"x" * 65536 for _ in range(10**6))))  # 64 GB, and no Content-Length
+        return made[-1]
+    assert downloads(endless) == (None, None)
+    assert all(d.read <= 4_000_000 + 65536 and d.closed for d in made) and len(made) == 2
+
+
+@pytest.mark.parametrize("answer", [
+    {"content": b"x", "Content-Length": "4000001"}, {"content": b"<html>", "kind": "text/html"},
+    {"content": b"", "status": 404}])
+def test_what_is_not_a_picture_of_our_size_is_not_even_read(answer):
+    made = []
+    assert downloads(lambda: made.append(Download(**answer)) or made[-1]) == (None, None)
+    assert [d.read for d in made] == [0, 0] and all(d.closed for d in made)
+
+
+def test_a_picture_that_trickles_in_is_given_up(monkeypatch):
+    from app.agent import picture_check
+
+    now = [0.0]
+
+    def trickle():
+        for _ in range(100):
+            now[0] += 5  # each part within the read timeout
+            yield b"x"
+    monkeypatch.setattr(picture_check.time, "monotonic", lambda: now[0])
+    made = []
+    assert downloads(lambda: made.append(Download(chunks=trickle())) or made[-1]) == (None, None)
+    assert all(d.read <= 2 for d in made)
+
+
+def test_a_small_file_with_a_huge_picture_is_not_decoded():
+    import io
+
+    from PIL import Image
+
+    from app.agent.picture_check import design, signature
+
+    out = io.BytesIO()
+    Image.new("1", (4000, 3001)).save(out, "PNG")
+    assert len(out.getvalue()) < 10_000 and design(out.getvalue()) is None and design(out.getvalue(), True) is None
+    with pytest.raises(ValueError, match="too many pixels"):
+        signature(out.getvalue())
+    assert downloads(lambda: Download(out.getvalue()))[1] is None

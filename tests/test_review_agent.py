@@ -52,7 +52,9 @@ def test_nothing_found_the_model_chooses_one_more_search_and_the_turn_allows_it(
     state = chat.state()
     assert state["review"]["outcome"] == "search" and state["search_decision"]["code"] == "review_search_again"
     assert state["plans_done"] == [1, 0]  # the number guess, then the country page the review chose
-    assert any(r["id"] == "demo-bn-50" for r in state["results"])  # found by the second request
+    # The second request found only a 50: not the customer's 5, so our suggestion stays and the 50 is left out.
+    assert [r["source"] for r in state["results"]] == ["ai"]
+    assert {c["id"]: c.get("conflicts") for c in state["considered"]}["demo-bn-50"] == ["face value"]
     assert reply["messages"][-1].get("picker")
 
 
@@ -84,7 +86,8 @@ def test_near_misses_the_model_asks_first_and_the_answer_ranks_them_without_a_re
     steps = Steps(COUNTRY_PAGE, lambda brief: call("ask_before_showing", field="other_side", question=QUESTION))
     reply = start(chat, steps)
     [brief] = steps.briefs
-    assert brief["first_search_outcome"] == "weak" and brief["results"][0]["does_not_fit"] == ["face value"]
+    assert brief["first_search_outcome"] == "ai_only" and brief["results"][0]["our_suggestion_only"]
+    assert {"near_miss_not_listed": True, "does_not_fit": ["face value"]} in brief["results"]
     assert "N#" not in json.dumps(brief) and "Demo castle" not in json.dumps(brief)  # our own data only (D27)
     assert texts(reply) == [QUESTION] and not any(m.get("picker") for m in reply["messages"])
     assert reply["held"] and chat.service.view(chat.id)["held"]
@@ -131,3 +134,23 @@ def test_the_server_refuses_what_the_review_may_not_do():
         both.ask("other_side", "What is shown on the back?")  # both sides known
     with pytest.raises(ToolRefused):
         both.search_again(0)  # not offered now
+
+
+def test_calls_after_the_decision_do_not_run_and_cost_no_tool_budget():
+    from app.services import budget
+    from app.tools import build_registry
+    from app.tools.registry import ToolContext
+
+    reply = AIMessage("", tool_calls=[
+        {"name": "ask_before_showing", "args": {"field": "years", "question": "Which year is printed on it?"},
+         "id": "c0"},
+        {"name": "show_results", "args": {}, "id": "c1"}, {"name": "search_again", "args": {"option": 1}, "id": "c2"}])
+    registry, turn = build_registry(), budget.TurnBudget()
+    context = ToolContext("u", "c", "results", frozenset(registry.names()))
+    job = review_agent.ReviewJob("banknote", "weak", {}, {}, ["front"], [{"number": 1}], [{"option": 1}])
+    with budget.opened(turn):
+        run = review_agent.run(ScriptedToolModel(lambda messages: reply), registry, context, job)
+    assert run.outcome == job.decision["action"] == "ask"
+    assert [s["outcome"] for s in run.steps] == ["ok", "refused", "refused"]
+    assert turn.used == {"model_calls": 1, "tool_calls": 1}
+    assert [c["tool"] for c in context.calls] == ["ask_before_showing"]  # the others never reached the registry

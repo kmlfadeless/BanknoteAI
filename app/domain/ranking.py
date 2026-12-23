@@ -35,6 +35,7 @@ class Code(StrEnum):
     COUNTRY_EXCLUDED = "country_excluded"
     VALUE_MATCH = "value_match"
     VALUE_CONFLICT = "value_conflict"
+    UNIT_CONFLICT = "unit_conflict"  # the same amount in another currency: "100 Mark" against "100 Kronen"
     VALUE_UNKNOWN = "value_unknown"
     YEARS_MATCH = "years_match"
     YEARS_CONFLICT = "years_conflict"
@@ -88,6 +89,7 @@ class Customer:
     """What the customer said, reduced to what ranking needs (built from SearchCriteria by the caller)."""
 
     countries: list[str] = field(default_factory=list)
+    collection: str | None = None  # a kind of item asked for like an issuer (zero euro notes), whatever its country
     related: list[str] = field(default_factory=list)
     regions: list[str] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)
@@ -101,7 +103,7 @@ class Customer:
     # ALL appear ("steam locomotive" needs both words; "cow" or "cattle" or "bovine" are alternatives).
     themes: list[list[frozenset[str]]] = field(default_factory=list)
     excluded_themes: list[list[frozenset[str]]] = field(default_factory=list)
-    # Fields the customer is not sure of or only prefers ("country", "denomination", "period"): a match counts, a
+    # Fields the customer is not sure of or only prefers ("country", "denomination", "currency", "period"): a match counts, a
     # difference is no contradiction.
     soft: frozenset[str] = frozenset()
     detail_words: set[str] = field(default_factory=set)  # category, material, other details: a small positive signal
@@ -139,6 +141,11 @@ class Record:
     # Words of its catalog title and material: evidence that it shows a theme ("1000 Yen - Mount Fuji", a polymer
     # note), also in a summary. Positive only: a title that does not name a theme never contradicts it.
     title_words: frozenset[str] = frozenset()
+    collection: str | None = None  # what it belongs to beside its issuer (see Customer.collection)
+
+    def shown_words(self) -> set[str]:
+        """Every word that may show a theme: the side descriptions (full record), the title and the material."""
+        return set(self.title_words).union(*(self.sides or {}).values())
 
 
 @dataclass
@@ -188,132 +195,180 @@ def _overlaps(years: list[int], low: int | None, high: int | None) -> bool | Non
 
 def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], linked: int | None,
           prior_index: int, weights: Weights = WEIGHTS) -> Ranked:
-    evidence: list[Code] = []
-    points, conflicts = 0.0, 0
-    # Place.
-    if record.country and record.country in customer.excluded:
-        evidence.append(Code.COUNTRY_EXCLUDED)
-        conflicts += 2
-    elif record.country and record.country in customer.countries:
-        evidence.append(Code.COUNTRY_MATCH)
-        points += weights.country
-    elif record.country and (record.country in customer.related or set(customer.countries) & record.related_to):
-        evidence.append(Code.COUNTRY_RELATED)
-        points += weights.related_country
-    elif record.country and customer.regions and record.country_in_regions & set(customer.regions):
-        evidence.append(Code.REGION_MATCH)
-        points += weights.region
-    elif record.country and customer.countries and "country" not in customer.soft:
-        evidence.append(Code.COUNTRY_CONFLICT)
-        conflicts += 1
-    # Face value.
-    if customer.value is not None:
-        if record.value is None:
-            evidence.append(Code.VALUE_UNKNOWN)
-        elif record.value == customer.value and same_unit(customer.unit, record.unit, record=True) is not False:
-            evidence.append(Code.VALUE_MATCH)
-            points += weights.value
-        elif "denomination" not in customer.soft:
-            evidence.append(Code.VALUE_CONFLICT)
-            conflicts += 1
-    # Years.
+    """One record against everything we know. linked: the only hypothesis to compare it with (None: the best one)."""
+    tally = Tally()
+    place_evidence(tally, record, customer, weights)
+    value_evidence(tally, record, customer, weights)
+    years_evidence(tally, record, customer, weights)
+    word_evidence(tally, record, customer, weights)
+    side_evidence(tally, record, customer, weights)
+    theme_status = theme_evidence(tally, record, customer, weights)
+
+    index, agreement = best_hypothesis(record, customer, hypotheses, linked, weights)
+    tally.codes += agreement.codes
+    if agreement.points <= 0 and linked is None:
+        index = None  # nothing agrees: the record belongs to no hypothesis
+    if theme_status == "unverified" and index is not None and all(
+            shows(t, hypotheses[index].depicts) for t in customer.themes):
+        theme_status = "hypothesis"
+    if theme_status in OPEN_THEMES:
+        tally.note(OPEN_THEMES[theme_status])
+    return Ranked(item_id=record.item_id, customer_score=tally.points - weights.conflict * tally.conflicts,
+                  hypothesis_score=agreement.points, prior=-weights.prior_step * prior_index, evidence=tally.codes,
+                  conflicts=tally.conflicts, hypothesis=index, theme_status=theme_status)
+
+
+# --- The kinds of evidence, in the order `score` adds them up ---------------------------------------------------------
+OPEN_THEMES = {"unverified": Code.THEME_UNVERIFIED, "hypothesis": Code.THEME_HYPOTHESIS,
+               "not_found": Code.THEME_NOT_FOUND}
+
+
+@dataclass
+class Tally:
+    """The evidence found so far for one record."""
+
+    codes: list[Code] = field(default_factory=list)
+    points: float = 0.0
+    conflicts: int = 0
+
+    def match(self, code: Code, points: float) -> None:
+        self.codes.append(code)
+        self.points += points
+
+    def conflict(self, code: Code, count: int = 1) -> None:
+        self.codes.append(code)
+        self.conflicts += count
+
+    def note(self, code: Code) -> None:
+        """Worth knowing, but neither for nor against the record."""
+        self.codes.append(code)
+
+
+def place_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
+    """The closest of: ruled out, the country named, one related to it, its region, another country. A collection asked
+    for (zero euro notes) is matched first; a country named with it still counts."""
+    excluded = {record.country, record.collection} & set(customer.excluded)
+    if customer.collection and not excluded:
+        if record.collection != customer.collection:
+            tally.conflict(Code.COUNTRY_CONFLICT)
+            return
+        if not customer.countries or record.country in (None, customer.collection):
+            tally.match(Code.COUNTRY_MATCH, weights.country)
+            return
+    if not record.country and not excluded:
+        return
+    if excluded:
+        tally.conflict(Code.COUNTRY_EXCLUDED, 2)
+    elif record.country in customer.countries:
+        tally.match(Code.COUNTRY_MATCH, weights.country)
+    elif record.country in customer.related or set(customer.countries) & record.related_to:
+        tally.match(Code.COUNTRY_RELATED, weights.related_country)
+    elif record.country_in_regions & set(customer.regions):
+        tally.match(Code.REGION_MATCH, weights.region)
+    elif customer.countries and "country" not in customer.soft:
+        tally.conflict(Code.COUNTRY_CONFLICT)
+
+
+def value_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
+    if customer.value is None:
+        return
+    if record.value is None:
+        tally.note(Code.VALUE_UNKNOWN)
+        return
+    same_amount = record.value == customer.value
+    if same_amount and ("currency" in customer.soft or same_unit(customer.unit, record.unit, record=True) is not False):
+        tally.match(Code.VALUE_MATCH, weights.value)
+    elif "denomination" not in customer.soft:
+        tally.conflict(Code.UNIT_CONFLICT if same_amount else Code.VALUE_CONFLICT)
+
+
+def years_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
     overlap = _overlaps(record.years, customer.year_from, customer.year_to)
     if overlap is True:
-        evidence.append(Code.YEARS_MATCH)
-        points += weights.years
+        tally.match(Code.YEARS_MATCH, weights.years)
     elif overlap is False and "period" not in customer.soft:
-        evidence.append(Code.YEARS_CONFLICT)
-        conflicts += 1
+        tally.conflict(Code.YEARS_CONFLICT)
     elif customer.year_from or customer.year_to:
-        evidence.append(Code.YEARS_UNKNOWN)
-    # Currency.
+        tally.note(Code.YEARS_UNKNOWN)
+
+
+def word_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
+    """Small signals from words, where only a match counts: the currency; a category, material or other detail
+    (titles rarely say them, so absence is no conflict); a theme the customer would like."""
     if customer.currency_words and names_meet(customer.currency_words, record.currency_words):
-        evidence.append(Code.CURRENCY_MATCH)
-        points += weights.currency
-    # Category, material, other details: only a match counts (titles rarely say them; absence is no conflict).
+        tally.match(Code.CURRENCY_MATCH, weights.currency)
     if customer.detail_words and names_meet(customer.detail_words, record.currency_words):
-        evidence.append(Code.DETAIL_MATCH)
-        points += weights.currency
-    shown_words = set().union(*record.sides.values()) if record.sides is not None else set()
-    if customer.preferred_themes and (record.sides is not None or record.title_words):
-        if any(shows(t, shown_words | record.title_words) for t in customer.preferred_themes):
-            evidence.append(Code.PREFERENCE_MATCH)
-            points += weights.currency
-    # Sides: only with real side descriptions.
-    if customer.side_words:
-        if record.sides is None:
-            evidence.append(Code.SIDES_UNKNOWN)
+        tally.match(Code.DETAIL_MATCH, weights.currency)
+    if any(shows(t, record.shown_words()) for t in customer.preferred_themes):
+        tally.match(Code.PREFERENCE_MATCH, weights.currency)
+
+
+def side_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
+    """What the customer described on a side, compared with real side descriptions only. Found on the other side: it
+    still counts, with a note (customers mix up front and back)."""
+    if customer.side_words and record.sides is None:
+        tally.note(Code.SIDES_UNKNOWN)
+        return
+    for claimed, wanted in customer.side_words:
+        hits = [name for name, words in record.sides.items() if wanted & words]
+        if hits:
+            tally.match(Code.SIDE_FEATURE_MATCH, weights.side_feature)
+            if claimed in record.sides and claimed not in hits:
+                tally.note(Code.SIDE_MISMATCH)
+
+
+def theme_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> str:
+    """The status of the required themes: only the record's own side descriptions, title or material verify them. A
+    ruled-out theme counts only where a side description shows it."""
+    if record.sides is not None and any(
+            shows(t, set().union(*record.sides.values())) for t in customer.excluded_themes):
+        tally.conflict(Code.THEME_EXCLUDED)
+    if not customer.themes:
+        return "not_required"
+    if all(shows(t, record.shown_words()) for t in customer.themes):
+        tally.match(Code.THEME_VERIFIED, weights.side_feature)
+        return "verified"
+    return "unverified" if record.sides is None else "not_found"
+
+
+def hypothesis_evidence(record: Record, customer: Customer, hypothesis: Hypothesis, weights: Weights) -> Tally:
+    """Agreement with one of our model's candidates: only on fields the customer did not state (no signal counts
+    twice), and on the catalogue number, which only the record itself verifies."""
+    tally = Tally()
+    if record.verified_number and hypothesis.number:
+        if record.verified_number == hypothesis.number:
+            tally.match(Code.NUMBER_VERIFIED, weights.verified_number)
         else:
-            for claimed, wanted in customer.side_words:
-                hits = [name for name, words in record.sides.items() if wanted & words]
-                if hits:
-                    evidence.append(Code.SIDE_FEATURE_MATCH)
-                    points += weights.side_feature
-                    if claimed in record.sides and claimed not in hits:
-                        evidence.append(Code.SIDE_MISMATCH)
-    # Required themes: only the record's own side descriptions, title or material verify them.
-    theme_status = "not_required"
-    if customer.themes:
-        if all(shows(t, shown_words | record.title_words) for t in customer.themes):
-            theme_status = "verified"
-        else:
-            theme_status = "unverified" if record.sides is None else "not_found"
-    if customer.excluded_themes and record.sides is not None:
-        words = set().union(*record.sides.values())
-        if any(shows(t, words) for t in customer.excluded_themes):
-            evidence.append(Code.THEME_EXCLUDED)
-            conflicts += 1
-    if theme_status == "verified":
-        evidence.append(Code.THEME_VERIFIED)
-        points += weights.side_feature
-    # Hypotheses: only fields the customer did not state; the verified number always.
-    best_index, best_points, hypothesis_codes = None, 0.0, []
+            tally.note(Code.NUMBER_CONFLICT)
+    if not (customer.countries or customer.collection) and {record.country, record.collection} & set(
+            hypothesis.countries):
+        tally.match(Code.HYPOTHESIS_COUNTRY, weights.hypothesis_field)
+    if hypothesis.value is not None and record.value is not None:
+        # Equal amounts are not the same face value: 50 kopeks are not 50 rubles. An unknown unit is no
+        # contradiction. The customer's own amount is counted once (`value_evidence`), the hypothesis adds its unit.
+        unit = same_unit(hypothesis.unit, record.unit, hypothesis.unit_aliases, record=True)
+        if hypothesis.value != record.value or unit is False:
+            tally.match(Code.HYPOTHESIS_VALUE_CONFLICT, -weights.hypothesis_field)
+        elif customer.value is None or (customer.unit is None and unit):
+            tally.match(Code.HYPOTHESIS_VALUE, weights.hypothesis_field)
+    if not (customer.year_from or customer.year_to) and _overlaps(record.years, hypothesis.year_from,
+                                                                  hypothesis.year_to):
+        tally.match(Code.HYPOTHESIS_YEARS, weights.hypothesis_field)
+    return tally
+
+
+def best_hypothesis(record: Record, customer: Customer, hypotheses: list[Hypothesis], linked: int | None,
+                    weights: Weights) -> tuple[int | None, Tally]:
+    """The hypothesis the record agrees with best (the model's first among equals), or how it agrees with the linked
+    one."""
+    best, agreement = None, Tally()
     for index, hypothesis in enumerate(hypotheses):
         if linked is not None and index != linked:
             continue
-        h_points, h_codes = 0.0, []
-        if record.verified_number and hypothesis.number:
-            if record.verified_number == hypothesis.number:
-                h_points += weights.verified_number
-                h_codes.append(Code.NUMBER_VERIFIED)
-            else:
-                h_codes.append(Code.NUMBER_CONFLICT)
-        if not customer.countries and record.country and record.country in hypothesis.countries:
-            h_points += weights.hypothesis_field
-            h_codes.append(Code.HYPOTHESIS_COUNTRY)
-        if hypothesis.value is not None and record.value is not None:
-            # Equal amounts are not the same face value: 50 kopeks are not 50 rubles. An unknown unit is no
-            # contradiction. The customer's own amount is counted once (above), the hypothesis adds its unit.
-            unit = same_unit(hypothesis.unit, record.unit, hypothesis.unit_aliases, record=True)
-            if hypothesis.value != record.value or unit is False:
-                h_codes.append(Code.HYPOTHESIS_VALUE_CONFLICT)
-                h_points -= weights.hypothesis_field
-            elif customer.value is None or (customer.unit is None and unit):
-                h_points += weights.hypothesis_field
-                h_codes.append(Code.HYPOTHESIS_VALUE)
-        if not (customer.year_from or customer.year_to) and _overlaps(record.years, hypothesis.year_from,
-                                                                      hypothesis.year_to):
-            h_points += weights.hypothesis_field
-            h_codes.append(Code.HYPOTHESIS_YEARS)
-        if best_index is None or h_points > best_points:
-            best_index, best_points = index, h_points
-            hypothesis_codes = h_codes
-    if best_index is not None:
-        evidence += hypothesis_codes
-    linked_index = best_index if best_points > 0 or (linked is not None and best_index == linked) else None
-    if theme_status == "unverified" and linked_index is not None and all(
-            shows(t, hypotheses[linked_index].depicts) for t in customer.themes):
-        theme_status = "hypothesis"
-    if theme_status == "unverified":
-        evidence.append(Code.THEME_UNVERIFIED)
-    elif theme_status == "hypothesis":
-        evidence.append(Code.THEME_HYPOTHESIS)
-    elif theme_status == "not_found":
-        evidence.append(Code.THEME_NOT_FOUND)
-    prior = -weights.prior_step * prior_index
-    return Ranked(item_id=record.item_id, customer_score=points - weights.conflict * conflicts,
-                  hypothesis_score=best_points if best_index is not None else 0.0, prior=prior, evidence=evidence,
-                  conflicts=conflicts, hypothesis=linked_index, theme_status=theme_status)
+        found = hypothesis_evidence(record, customer, hypothesis, weights)
+        if best is None or found.points > agreement.points:
+            best, agreement = index, found
+    return best, agreement
 
 
 def rank(scored: list[Ranked], weights: Weights = WEIGHTS) -> tuple[list[Ranked], str]:

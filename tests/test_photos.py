@@ -4,14 +4,19 @@ image bytes made here, a fake vision analyzer and a fake vision model. No networ
 import base64
 import io
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
-from app.agent import vision
+from app.agent import picture_check, vision
 from app.agent.service import ChatStateError
 from app.agent.vision import PhotoReading
 from app.domain.images import MAX_BYTES
+from app.services.photos import thumbnail
+from tests.conftest import Download
 from tests.test_chats import client  # noqa: F401 (a fixture)
 
 
@@ -49,6 +54,49 @@ def test_a_photo_is_shrunk_and_re_encoded_without_its_metadata():
     assert not prepared.getexif()  # no camera, no location
 
 
+SECRET = b"home: 50.45N 30.52E"
+
+
+def with_metadata(fmt) -> bytes:
+    """A picture with every kind of metadata its format can carry, SECRET in each."""
+    image, out, text = Image.new("RGB", (600, 400), "red"), io.BytesIO(), SECRET.decode()
+    exif = Image.Exif()
+    exif[0x010F] = text
+    options = {"exif": exif, "icc_profile": SECRET}
+    if fmt == "PNG":
+        options["pnginfo"] = PngImagePlugin.PngInfo()
+        for key in ("comment", "Comment", "Software"):
+            options["pnginfo"].add_text(key, text)
+        options["pnginfo"].add_itxt("XML:com.adobe.xmp", text)
+    else:
+        options["xmp"] = SECRET
+    if fmt == "JPEG":
+        options["comment"] = SECRET
+    image.save(out, fmt, **options)
+    assert SECRET in out.getvalue()
+    return out.getvalue()
+
+
+def segments(jpeg: bytes) -> set[int]:
+    """The markers before the picture data that can carry metadata: APP1-APP15 and COM."""
+    found, at = set(), 2
+    while jpeg[at + 1] != 0xDA:
+        found.add(jpeg[at + 1])
+        at += 2 + int.from_bytes(jpeg[at + 2:at + 4], "big")
+    return found & {*range(0xE1, 0xF0), 0xFE}
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_no_metadata_of_any_kind_is_left_in_a_re_encoded_picture(fmt):
+    data = with_metadata(fmt)
+    session = SimpleNamespace(get=lambda url, timeout, stream: Download(data))
+    check = picture_check.PhotoCheck.__new__(picture_check.PhotoCheck)
+    check._session, check._timeout = session, 1
+    for jpeg in (base64.b64decode(vision.prepare(data)), thumbnail(data),  # also of a photo saved before the fix
+                 base64.b64decode(check._reference("https://x/1"))):
+        assert SECRET not in jpeg and not segments(jpeg) and Image.open(io.BytesIO(jpeg)).size[0] <= 600
+
+
 @pytest.mark.parametrize("data, message", [
     (b"", "empty"), (b"not a picture at all", "could not be read"), (b"x" * (MAX_BYTES + 1), "8 MB"),
     (photo(fmt="GIF"), "JPEG, PNG or WebP")])
@@ -62,6 +110,79 @@ def test_a_huge_picture_is_refused_before_its_pixels_are_decoded():
     Image.new("1", (5000, 5000)).save(out, "PNG")  # 25 megapixels, a few kilobytes
     with pytest.raises(vision.PhotoRejected, match="24 megapixels"):
         vision.prepare(out.getvalue())
+
+
+@pytest.mark.parametrize("fmt, mode, message", [
+    ("WEBP", "RGB", "WebP or CMYK"), ("JPEG", "CMYK", "WebP or CMYK"), ("JPEG", "RGB", None), ("PNG", "L", None)])
+def test_the_kinds_that_take_the_most_memory_have_a_lower_limit(fmt, mode, message):
+    out = io.BytesIO()
+    Image.new(mode, (4001, 3000)).save(out, fmt)
+    if message is None:
+        assert decoded(vision.prepare(out.getvalue())).size == (1280, 960)
+        return
+    with pytest.raises(vision.PhotoRejected, match=message):
+        vision.prepare(out.getvalue())
+
+
+@pytest.mark.parametrize("size", [(5900, 4060), (4060, 5900), (4000, 1800), (1290, 400), (600, 400)])
+def test_a_jpeg_is_never_decoded_at_its_full_size_when_a_smaller_scale_will_do(size):
+    from app.domain.images import shrink
+
+    with Image.open(io.BytesIO(photo(size=size))) as image:
+        asked, load = [], image.load
+        image.load = lambda: asked.append(image.size) or load()
+        shrink(image, 1280)
+        assert max(image.size) == min(1280, max(size))
+    assert not asked or max(asked[0]) < 4 * 1280
+
+
+def test_an_upload_reaches_only_the_accepted_decoders(monkeypatch):
+    asked = []
+    real = Image.open
+    monkeypatch.setattr(Image, "open", lambda fp, mode="r", formats=None: asked.append(formats) or real(fp, mode, formats))
+    for fmt in ("TIFF", "BMP", "GIF", "PPM"):
+        with pytest.raises(vision.PhotoRejected, match="JPEG, PNG or WebP"):
+            vision.prepare(photo(fmt=fmt))
+    assert asked == [("JPEG", "PNG", "WEBP")] * 4  # Pillow never tries its other parsers on a customer's file
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_a_photo_taken_sideways_is_turned_upright_after_it_was_shrunk(fmt):
+    image = Image.new("RGB", (3000, 2000), "red")
+    image.paste("blue", (0, 0, 3000, 1000))  # the camera's top half
+    info, out = Image.Exif(), io.BytesIO()
+    info[0x112] = 6  # turn a quarter to the right to see it upright
+    image.save(out, fmt, exif=info)
+    upright = decoded(vision.prepare(out.getvalue())).convert("RGB")
+    assert upright.size == (853, 1280)
+    left, right = upright.getpixel((100, 640)), upright.getpixel((750, 640))
+    assert left[0] > 200 > left[2] and right[2] > 200 > right[0]
+
+
+@pytest.mark.parametrize("error", [TypeError, SyntaxError, KeyError, ZeroDivisionError, OSError])
+def test_a_photo_with_damaged_metadata_is_refused_and_never_an_error(monkeypatch, error):
+    from PIL import ImageOps
+
+    def broken(image):
+        raise error("odd tag")
+    monkeypatch.setattr(ImageOps, "exif_transpose", broken)
+    with pytest.raises(vision.PhotoRejected, match="could not be read"):
+        vision.prepare(photo())
+
+
+def test_photos_are_decoded_one_at_a_time_across_customers(monkeypatch):
+    now, most, real = [0], [0], vision.reduced_jpeg
+
+    def slow(*args, **kwargs):
+        now[0] += 1
+        most[0] = max(most[0], now[0])
+        time.sleep(0.02)
+        now[0] -= 1
+        return real(*args, **kwargs)
+    monkeypatch.setattr(vision, "reduced_jpeg", slow)
+    with ThreadPoolExecutor(6) as pool:
+        assert len(list(pool.map(vision.prepare, [photo(size=(200, 100))] * 12))) == 12
+    assert most == [1]
 
 
 # --- The vision call ------------------------------------------------------------------------------------------------
@@ -200,6 +321,31 @@ def test_the_upload_step_refuses_what_it_cannot_take(chat):
             chat.service.submit_photos("user-1", chat.id, photos)
 
 
+def test_a_photo_is_decoded_only_for_an_action_that_may_run(chat, monkeypatch):
+    decoded_photos, prepare = [], vision.prepare
+    monkeypatch.setattr(vision, "prepare", lambda data: decoded_photos.append(1) or prepare(data))
+    chat.start(era="unknown")
+    chat.service.image_analyzer = FakeAnalyzer(red=FRONT)
+    with pytest.raises(ChatStateError, match="By photo"):  # not the upload step
+        chat.service.submit_photos("user-1", chat.id, [photo()])
+    with pytest.raises(ChatStateError, match="does not exist"):  # another customer's chat
+        chat.service.submit_photos("user-2", chat.id, [photo()])
+    chat.service._running["user-1"] = 99  # too many actions at once
+    with pytest.raises(ChatStateError):
+        chat.service.submit_photos("user-1", chat.id, [photo()])
+    chat.service._running.clear()
+    assert not decoded_photos
+
+
+def test_a_refused_photo_costs_nothing_and_the_step_goes_on(chat):
+    upload_step(chat, red=FRONT)
+    before = chat.service.usage_of(chat.id)
+    with pytest.raises(ChatStateError, match="could not be read"):
+        chat.service.submit_photos("user-1", chat.id, [photo("red"), b"<html>"])
+    assert chat.service.usage_of(chat.id) == before and chat.state()["phase"] == "await_photos"
+    assert chat.service.submit_photos("user-1", chat.id, [photo("red")])["phase"] == "results"
+
+
 def test_photos_are_refused_out_of_turn_and_when_switched_off(chat):
     chat.start(era="unknown")
     with pytest.raises(ChatStateError, match="not available"):  # the disabled analyzer: no "By photo"
@@ -301,3 +447,33 @@ def test_my_photos_is_in_the_menu_only_with_a_saved_photo_and_each_can_be_remove
     assert client.post(f"/api/photos/{ids[1]}/remove").get_json() == {"left": 0}
     assert "My photos" not in client.get("/help").get_data(as_text=True)
     assert "No saved photos" in client.get("/photos").get_data(as_text=True)
+
+
+def test_uploads_never_use_the_small_tmp_and_a_request_has_a_size_limit(chat, client, monkeypatch):
+    """/tmp is 64 MB of memory in production: Werkzeug's temporary files filled it during simultaneous uploads."""
+    import tempfile
+
+    def no_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    for name in ("TemporaryFile", "SpooledTemporaryFile", "NamedTemporaryFile"):
+        monkeypatch.setattr(tempfile, name, no_disk)
+    monkeypatch.setattr("werkzeug.formparser.SpooledTemporaryFile", no_disk)
+    taken = []
+    monkeypatch.setattr(chat.service, "submit_photos", lambda user, chat_id, photos: taken.extend(photos) or {})
+    large = b"x" * (3 * 1024 * 1024)
+    url = f"/api/chat/{chat.id}/photo"
+    sent = client.post(url, data={"photos": [(io.BytesIO(large), "a.jpg"), (io.BytesIO(large), "b.jpg")]})
+    assert sent.status_code == 200 and taken == [large, large]
+    assert client.application.config["MAX_CONTENT_LENGTH"] == 2 * MAX_BYTES + 256 * 1024
+    too_much = client.post(url, data={"photos": [(io.BytesIO(b"x" * (2 * MAX_BYTES + 300 * 1024)), "a.jpg")]})
+    assert too_much.status_code == 413 and "8 MB" in too_much.get_json()["error"]
+
+
+def test_the_photos_kept_for_the_comparison_have_a_total_size(monkeypatch):
+    monkeypatch.setattr(vision.RecentPhotos, "MAX_TOTAL", 100)
+    kept = vision.RecentPhotos()
+    for number in range(4):
+        kept.keep(f"c{number}", ["x" * 40])
+    assert [len(kept.of(f"c{number}")) for number in range(4)] == [0, 0, 1, 1]
+    kept.keep("large", ["x" * 500])  # the newest chat keeps its photos
+    assert kept.purge() == 1 and kept.of("large")

@@ -2,7 +2,11 @@
 the /api/ calls. Google is replaced by a stub: nothing leaves the machine."""
 
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from flask import redirect
@@ -11,6 +15,7 @@ from app import create_app
 from app.auth import oauth
 from app.services.app_tokens import InMemoryAppTokens, SignInCodes, challenge_of
 from config import Config
+from tests.conftest import sign_in
 
 VERIFIER = "v" * 43 + "-._~abc"
 CHALLENGE = challenge_of(VERIFIER)
@@ -61,7 +66,7 @@ def test_the_app_signs_in_through_the_browser_and_calls_the_api_with_its_token(a
     assert phone.get(f"/api/chat/{chat.id}/usage", headers=bearer(token)).status_code == 200
     other = chat.service.new_chat("user-2")
     assert phone.get(f"/api/chat/{other}/usage", headers=bearer(token)).status_code == 404
-    assert phone.get(f"/api/chat/{chat.id}/usage").status_code == 302  # without the token: not signed in
+    assert phone.get(f"/api/chat/{chat.id}/usage").status_code == 401  # without the token: not signed in
 
 
 def test_a_code_works_once_and_only_with_its_verifier(app):
@@ -86,8 +91,7 @@ def test_a_bad_or_missing_token_is_refused_and_a_token_reaches_only_the_api(app)
 
 def test_the_token_does_not_use_or_change_the_browser_session(app):
     browser = app.test_client()
-    with browser.session_transaction() as session:
-        session["user"] = {"id": "user-2", "email": "bob@example.org", "name": "Bob"}
+    sign_in(browser, {"id": "user-2", "email": "bob@example.org", "name": "Bob"})
     token = app_token(app)
     response = browser.get("/api/app/me", headers=bearer(token))
     assert response.get_json()["user"]["name"] == "Ann" and "Set-Cookie" not in response.headers
@@ -176,3 +180,96 @@ def test_the_app_starts_a_chat_and_cannot_read_another_customers_chat(app, chat)
     assert phone.get(f"/api/chat/{new}", headers=bearer(token)).get_json()["phase"] == "choose_kind"
     other = chat.service.new_chat("user-2")
     assert phone.get(f"/api/chat/{other}", headers=bearer(token)).status_code == 404
+
+
+# --- An account removed during a sign-in --------------------------------------------------------------------------------
+def redeem(app, code):
+    return app.test_client().post("/api/app/token", json={"code": code, "verifier": VERIFIER})
+
+
+def test_a_code_from_before_the_removal_does_not_bring_the_account_back(app, chat):
+    code = browser_sign_in(app)
+    chat.service.remove_account("user-1")
+    assert not chat.service.sign_in_codes._codes  # the name and the email went with the account
+    answer = redeem(app, code)
+    assert answer.status_code == 400 and answer.get_json() == {"error": "The sign-in has expired. Please sign in again."}
+    assert chat.service.account_since("user-1") is None
+
+
+def test_a_code_of_the_removed_account_does_not_open_the_new_one(app, chat):
+    old = browser_sign_in(app)
+    kept = dict(chat.service.sign_in_codes._codes)
+    chat.service.remove_account("user-1")
+    new = browser_sign_in(app)  # signed in again: a new account
+    chat.service.sign_in_codes._codes.update(kept)  # even if the code were still there, its account is another one
+    since = chat.service.account_since("user-1")
+    assert redeem(app, old).status_code == 400 and redeem(app, new).status_code == 200
+    assert chat.service.account_since("user-1") == since
+
+
+def test_another_customers_code_survives_a_removal(app, chat):
+    code = browser_sign_in(app)
+    chat.service.remove_account("user-2")
+    assert redeem(app, code).status_code == 200
+
+
+def sign_in_by(way, app, monkeypatch):
+    """A request that ends a sign-in in the app: with the browser's code, or with Google's ID token."""
+    if way == "code":
+        code = browser_sign_in(app)
+        return lambda: redeem(app, code)
+    account = {"id": "user-1", "email": "ann@example.org", "name": "Ann"}
+    monkeypatch.setattr("app.auth._google_ids", lambda: SimpleNamespace(verify=lambda token: dict(account)))
+    return lambda: app.test_client().post("/api/app/google", json={"id_token": "x"})
+
+
+def test_a_code_redeemed_while_the_account_is_being_removed_is_refused(app, chat, monkeypatch):
+    request = sign_in_by("code", app, monkeypatch)
+    erasing, go, clear = threading.Event(), threading.Event(), chat.service.clear_account
+
+    def slow(user_id):
+        clear(user_id)
+        erasing.set()
+        go.wait(5)
+    monkeypatch.setattr(chat.service, "clear_account", slow)
+    with ThreadPoolExecutor(2) as threads:
+        removal = threads.submit(chat.service.remove_account, "user-1")
+        assert erasing.wait(5)
+        answer = threads.submit(request)
+        time.sleep(0.1)  # the redemption reaches the account's lock
+        go.set()
+        removal.result(5)
+        assert answer.result(5).status_code == 400
+    assert chat.service.account_since("user-1") is None and not chat.service.app_tokens._tokens
+
+
+@pytest.mark.parametrize("way", ["code", "one tap"])
+def test_a_removal_during_a_sign_in_ends_its_token_too(app, chat, monkeypatch, way):
+    request = sign_in_by(way, app, monkeypatch)
+    issuing, go, issue = threading.Event(), threading.Event(), chat.service.app_tokens.issue
+
+    def slow(user):
+        issuing.set()
+        go.wait(5)
+        return issue(user)
+    monkeypatch.setattr(chat.service.app_tokens, "issue", slow)
+    with ThreadPoolExecutor(2) as threads:
+        answer = threads.submit(request)
+        assert issuing.wait(5)
+        removal = threads.submit(chat.service.remove_account, "user-1")
+        time.sleep(0.1)  # the removal waits for the account's lock
+        go.set()
+        token = answer.result(5).get_json()["token"]
+        removal.result(5)
+    assert chat.service.account_since("user-1") is None and not chat.service.app_tokens._tokens
+    chat.service.remember_user("user-1", "Ann", "ann@example.org")  # a new account: the token is not for it
+    assert app.test_client().get("/api/app/me", headers=bearer(token)).status_code == 401
+
+
+def test_a_sign_in_under_way_survives_the_end_of_an_old_session(app):
+    """The browser still has an old session when it returns from Google: only its account goes, not the app's sign-in."""
+    browser = app.test_client()
+    browser.get(f"/app/login?challenge={CHALLENGE}")
+    with browser.session_transaction() as session:
+        session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann"}
+    assert "banknoteai://signed-in" in browser.get("/auth/google/callback").get_data(as_text=True)

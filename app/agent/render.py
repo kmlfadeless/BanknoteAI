@@ -25,6 +25,12 @@ OFFERS_KEY = "offers"
 MODEL_TEXT_KEY = "model_text"  # a reply that names a catalog record: the same reply without its N# (for the model)
 
 
+def say(text: str, model_text: str | None = None) -> dict:
+    """One reply. model_text: the same reply without a catalog record's N# (what an external model may see)."""
+    extra = {MODEL_TEXT_KEY: model_text} if model_text is not None else {}
+    return {"messages": [AIMessage(text, id=str(uuid.uuid4()), additional_kwargs=extra)]}
+
+
 AI_SOURCE = "Source: our AI's suggestion, not verified in the catalog"
 
 
@@ -67,7 +73,7 @@ def status_label(ref: ResultRef) -> str:
         parts.append("something you described does not fit")
     elif ref.verification == "unverified":
         parts.append("not verified")
-    theme = {"verified": "theme shown in the catalog description",
+    theme = {"verified": "theme named or described in the catalog",
              "reference": "theme from our sourced notes, not checked in the catalog",
              "hypothesis": "theme not verified (our AI's assumption)",
              "unverified": "theme not verified", "not_found": "theme not mentioned in the catalog description"}

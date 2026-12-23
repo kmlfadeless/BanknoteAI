@@ -30,8 +30,8 @@ def counter(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "EXHAUSTED", None)
     monkeypatch.setattr(budget, "RUN", {"requests": 0, "errors": 0, "cost_usd": 0.0, "cost_unknown_calls": 0,
                                         "by_stage": {}})
-    monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", "100")
-    monkeypatch.setenv("LIVE_LLM_RUN_LIMIT", "50")
+    monkeypatch.setattr(budget, "daily_limit", lambda: 100)
+    monkeypatch.setattr(budget, "run_limit", lambda: 50)
     clock = Clock("2026-12-18T13:00:00")
     monkeypatch.setattr(budget, "now", clock)
     return path
@@ -54,7 +54,7 @@ def saved(path):
 
 # --- Limits ---------------------------------------------------------------------------------------------------------------
 def test_the_run_limit_stops_a_run_and_a_new_run_continues_within_the_day(counter, monkeypatch):
-    monkeypatch.setenv("LIVE_LLM_RUN_LIMIT", "2")
+    monkeypatch.setattr(budget, "run_limit", lambda: 2)
     start(), start()
     with pytest.raises(budget.LiveBudgetExhausted, match="per-run"):
         start()
@@ -67,7 +67,7 @@ def test_the_run_limit_stops_a_run_and_a_new_run_continues_within_the_day(counte
 
 
 def test_the_daily_limit_holds_across_runs(counter, monkeypatch):
-    monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", "3")
+    monkeypatch.setattr(budget, "daily_limit", lambda: 3)
     start(), start()
     new_run(monkeypatch)
     start()
@@ -77,7 +77,7 @@ def test_the_daily_limit_holds_across_runs(counter, monkeypatch):
 
 
 def test_the_day_renews_at_midnight_in_berlin_not_utc(counter, monkeypatch):
-    monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", "1")
+    monkeypatch.setattr(budget, "daily_limit", lambda: 1)
     budget.now.at = datetime.fromisoformat("2026-12-18T23:30:00").replace(tzinfo=budget.BERLIN)
     start()
     new_run(monkeypatch)
@@ -92,17 +92,15 @@ def test_the_day_renews_at_midnight_in_berlin_not_utc(counter, monkeypatch):
     assert data["days"] == {"2026-12-18": 1} and data["lifetime"]["requests"] == 2  # history kept
 
 
-@pytest.mark.parametrize("value", ["many", "-1", "1.5"])
-def test_invalid_limits_fail_closed(counter, monkeypatch, value):
-    monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", value)
-    with pytest.raises(budget.LiveBudgetUnavailable):
-        start()
-    assert not counter.exists()
+def test_the_limits_come_from_the_configuration():
+    limits = budget.SETTINGS.limits.live_tests
+    assert (budget.daily_limit(), budget.run_limit()) == (limits.daily, limits.per_run) == (100, 50)
+    # An invalid limit stops the import of config.py, so no request is sent: tests/test_config.py.
 
 
 # --- Manual reset -------------------------------------------------------------------------------------------------------
 def test_a_manual_reset_needs_confirmation_keeps_lifetime_and_is_recorded(counter, monkeypatch):
-    monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", "2")
+    monkeypatch.setattr(budget, "daily_limit", lambda: 2)
     start(), start()
     with pytest.raises(PermissionError):
         budget.reset_today("")
@@ -151,7 +149,7 @@ def test_a_version_1_counter_is_migrated_without_losing_history(counter, monkeyp
            "calls": [["identification", 9, 8, 0, 0]]}
     counter.write_text(json.dumps(old))
     with pytest.raises(budget.LiveBudgetExhausted):  # undated old requests count as today's: the safe side
-        monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", "50")
+        monkeypatch.setattr(budget, "daily_limit", lambda: 50)
         start()
     data = saved(counter)
     assert data["version"] == 2 and data["lifetime"]["requests"] == 50 and data["lifetime"]["errors"] == 1
@@ -180,8 +178,8 @@ def test_a_held_lock_fails_closed(counter):
 
 
 def test_concurrent_runs_never_exceed_the_daily_limit(counter, monkeypatch):
-    monkeypatch.setenv("LIVE_LLM_DAILY_LIMIT", "20")
-    monkeypatch.setenv("LIVE_LLM_RUN_LIMIT", "1000")
+    monkeypatch.setattr(budget, "daily_limit", lambda: 20)
+    monkeypatch.setattr(budget, "run_limit", lambda: 1000)
     monkeypatch.setattr(budget, "LOCK_WAIT", 10.0)
     granted, refused = [], []
 
@@ -210,9 +208,8 @@ LIVE_CONFTEST = (Path(__file__).parent / "live" / "conftest.py").read_text(encod
 
 def run_live_suite(pytester, monkeypatch, tests):
     monkeypatch.setenv("LIVE_BUDGET_FILE", str(pytester.path / "budget.json"))
-    monkeypatch.setenv("LIVE_LLM_RUN_LIMIT", "1")
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parents[1]))
-    pytester.makeconftest(LIVE_CONFTEST)
+    pytester.makeconftest(LIVE_CONFTEST + "\nbudget.run_limit = lambda: 1\n")
     pytester.makepyfile(test_suite=tests)
     return pytester.runpytest_subprocess("-p", "no:cacheprovider")
 

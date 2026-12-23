@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 MASK = "[REDACTED]"
@@ -162,11 +164,31 @@ def install_logging(logger_names: tuple[str, ...] = ("", "gunicorn.error", "guni
 
 # --- LangSmith ------------------------------------------------------------------------------------------------------
 def install_tracing() -> bool:
-    """When LangSmith tracing is on: the shared client redacts every traced input, output and metadata before
-    sending. Must run before the first traced call (app start). Returns whether tracing is on."""
+    """When LangSmith tracing is on: the shared client redacts every traced input, output, metadata and error (its
+    message and traceback) before sending. Must run before the first traced call (app start). Returns whether tracing is on."""
     if os.environ.get("LANGSMITH_TRACING", os.environ.get("LANGCHAIN_TRACING_V2", "")).lower() != "true":
         return False
     from langsmith import run_trees
 
-    run_trees.get_cached_client(hide_inputs=redact_obj, hide_outputs=redact_obj, hide_metadata=redact_obj)
+    run_trees.get_cached_client(hide_inputs=redact_obj, hide_outputs=redact_obj, hide_metadata=redact_obj,
+                                 anonymizer=redact_obj)  # the only setting that covers a run's error
     return True
+
+
+@contextmanager
+def metadata_run(name: str, inputs: dict, metadata: dict | None = None) -> Iterator[Any]:
+    """A LangSmith run that only says a step happened: counts in, counts out (`add_outputs`), its time and, when it fails,
+    the type of the error. Its message and traceback may quote what the step must not trace (a photo's reading, catalog
+    names). What runs inside is not traced at all."""
+    from langsmith import trace, tracing_context
+
+    failed = None
+    with trace(name, run_type="chain", inputs=inputs, tags=["metadata_only"], metadata=metadata or {}) as span:
+        try:
+            with tracing_context(enabled=False):
+                yield span
+        except Exception as error:
+            failed = error
+            span.end(error=type(error).__name__)
+    if failed is not None:
+        raise failed

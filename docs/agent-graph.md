@@ -2,7 +2,7 @@
 
 The chat that helps a customer find a banknote or a coin. Code: `app/agent/`.
 
-**Status:** the whole dialogue works end to end with the real services: models through OpenRouter, the Numista
+The services behind it: models through OpenRouter, the Numista
 API (made-up "Demo Republic" items when `NUMISTA_API_KEY` is not set), PostgreSQL, and search by photo (the vision
 model reads one or two photos, [images.md](images.md)). The app works in **English only**.
 
@@ -17,6 +17,26 @@ agent), `review_search` (review agent), `rank_results` (ranking agent), `pursue_
 structured model call. Every other node is program logic. The graph has 47 nodes: 26 steps and 21 reply nodes, each
 of which ends the run (`END`). The diagrams follow `build_graph` in `app/agent/graph.py`; LangGraph draws the same
 nodes and edges with `graph.get_graph().draw_mermaid()`, without the conditions.
+
+| Module in `app/agent/` | Content |
+|---|---|
+| `graph.py` | `build_graph`: the nodes, the edges, and the services given to the functions that need them |
+| `routing.py` | the `route_*` functions: a state in, the next node's name out |
+| `nodes/start.py` | the greeting and the buttons before a description |
+| `nodes/messages.py` | reading a message or photos and applying it to the criteria and the objective |
+| `nodes/clarify.py` | questions, and saying that a search could not start |
+| `nodes/search.py` | hypotheses, the lookup, its review, names, ranking, pictures |
+| `nodes/results.py` | the list, what the customer does with it, and the replies when there is none |
+| `nodes/currency.py` | the overview of a currency |
+| `nodes/answers.py` | the goals agent and the question agent |
+| `dependencies.py` | `Dependencies` (the services), the customer's tools of a run, whether goals can be pursued |
+| `state_view.py` | reading the state: criteria, analysis, the list on screen, the policy's decision |
+
+A node or route is a plain function of the state. One that needs a service takes `deps` as its first argument, which
+`build_graph` fills in; one that needs the user or the chat takes LangGraph's `runtime`. Nodes do not import each
+other, the routing or the graph. A new node needs its function in one of these modules, its name in `build_graph`, and
+an edge. Node names are saved with the chats, so a renamed node breaks runs in progress and the usage history
+(`tests/test_graph_wiring.py` pins them).
 
 ### 1. Where a run starts (`route_start`)
 
@@ -180,7 +200,17 @@ a typed `InputAnalysis`: new or corrected values, `place` (the issuer only), `bo
 `excluded_features`, `answers_last_question`, `category` (a special kind of item, never a place), the period as years
 or an era, and the proposed mode. It reports only what the message changes: anything it leaves out stays. A message
 that selects, asks, compares or asks for more AND states details keeps them (`note_details`), without reading a
-place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) validates and applies it:
+place from a question. Local code validates and applies it (`messages.apply_message`), each rule a function of its own:
+
+1. the facts (`messages.merged_facts`): the merged values, the period (`with_period`), the place (`named_places`,
+   `with_places`), the zero euro issuer (`with_zero_euro_issuer`);
+2. the objective (`dialogue.apply_turn`): a trait the reading left out and what it means for the mode
+   (`add_local_traits`, `examples_wanted`), new and restated values (`note_values`), themes (`remove_themes`,
+   `add_themes`, `exclude_themes`), fields that do not matter or are unknown (`answered_fields`, `relax_fields`,
+   `withdraw_fields`), hedges (`soften_hedged`), and the mode (`traits_as_themes`, `switch_mode`);
+3. the next step (`dialogue.decide`).
+
+The order is part of the rules: a value wins over "any" in the same message, and the mode is chosen last. In detail:
 - countries come from the local country finder on the analyzer's `place` (a misspelling corrected locally); when the
   reading names no place, no purchase place and no exclusion, the finder also reads the customer's own words;
 - the customer's place wording is kept next to the codes (`place_words`: historical context for our model); a region
@@ -205,15 +235,18 @@ place from a question. Local code (`merge_criteria`, `dialogue.apply_turn`) vali
   category as required themes (code `material_narrows_overview`);
 - a design clue about the customer's own note after a currency overview ("Mine has Mount Fuji on it"), not a
   hedged or preferred one, switches to identification;
-- "Only Germany" about zero euro souvenir notes keeps their issuer first (`zero_euro`, then the country): the
-  catalog lists all of them under one issuer, so the overview keeps the notes whose title or design names the
-  country. A face value of 0 euro always makes `zero_euro` the issuer, never the Eurozone (`eu`), so the model's
-  zero euro suggestions are no country conflict; Numista has no issuer of that name, so its browse and its search
-  are the same one request as a text search ("0 euro"), never the page of a country named next to it ("about
-  Ukraine": the notes that name Ukraine are kept locally).
-- when identifying one item, a record the catalog returned for the customer's words that contradicts their facts
-  (a 1 ruble coin for "1 kopeika") is only considered, not presented, while another record fits without a
-  contradiction (`presentation.select`); with nothing that fits, such near misses are still shown.
+- "Only Germany" about zero euro souvenir notes keeps our code for them first (`zero_euro`, then the country). A
+  face value of 0 euro always makes it `zero_euro`, never the Eurozone (`eu`). Numista has no such issuer and does
+  not list these notes among the banknotes: they are exonumia of the type "Souvenir banknotes › Zero-euro
+  banknotes", filed under the country they are about. So the one request asks for that object type (found by name in
+  the cached `/object_types` list), with the country as issuer when it is known, and with the landmark in the
+  title, because thousands of them share one face value (`numista._zero_euro_notes`, `lookup._landmark`). When the
+  list does not name the type, the exonumia are searched for "0 euro" and only titles that begin with it are kept.
+  A record counts under both its country and `zero_euro` (`catalog.issuer_codes`, `ranking.Record.collection`);
+- a record that contradicts a fact the customer gave (a 1 ruble coin for "1 kopeika") is never presented, linked to
+  a suggestion or saved as a match (`presentation.select`), also when nothing else was found: our model's own
+  suggestion keeps its place, and "show the others" lists the record with what does not fit. The one exception is
+  the customer's own catalogue number: its record is shown with what does not fit, and saved only on request.
 - an overview searches an uncertain single year ("approximately 2015") with five years either side; when none of
   the catalog page's titles names the currency in our model's words and the customer named no currency, the page
   of their country and years is kept (sorted by face value) instead of being thrown away.
@@ -225,7 +258,19 @@ unspecified, unknown, unrestricted ("any"), required, preferred, excluded or unc
 value replaces an earlier status ("Actually Belarusian"); "forget the cow" removes a theme; "but not electric trains"
 excludes one (directional matching: "electric trains" is not "trains"). Uncertain and preferred values stay as hints
 (`SearchObjective.soft_fields`): the ranking counts a match but never a difference as a contradiction. "Actually I
-don't know the year" withdraws the value (unknown). Rejected items stay out of later searches; one comes back only
+don't know the year" withdraws the value (unknown).
+
+**A corrected country** ("a German 100 Mark note", then "sorry, I meant Austria") also reassesses the currency
+(`dialogue.reassess_currency`): it belonged to the country that was wrong, so it stays only as an uncertain hint, apart
+from the amount. The amount, the years and the design stay required, and the reply says once what became of the currency.
+- The analyzer is told what is known and may repeat it, so a currency counts as stated again only when the customer's own
+  words name it. Then it is required, whatever we know about the country.
+- Unchanged when the country is only made more exact (Germany, then the Weimar Republic) or when both can be right
+  (Russia, then Spitsbergen). An overview drops the currency: it names none of the other country's money.
+- A stated currency that contradicts a record of the same amount is named as the conflict ("currency", not "face value").
+  With nothing to list, the reply adds which currency our model knows for that country, marked as not verified.
+
+Rejected items stay out of later searches; one comes back only
 when a fact it was rejected under is later corrected, and the list says so. A whole currency overview rejected at
 once ("none of these") was rejected without its designs (summaries have none): a record whose own title or sides
 show a design clue named later comes back, the others stay out. The questions asked are recorded, so the
@@ -246,6 +291,10 @@ same field is never asked twice in one mode. Older chats get an objective built 
 `MAX_CLARIFICATION_ROUNDS` (3) is only a safety limit.
 
 ### The search step (`app/services/search_flow.py`, `app/agent/search_agent.py`)
+
+`run_search` is one search turn: plan (`planning_criteria`, `new_plans`), choose (a rule, or the search agent in
+`_agent_decision`), at most one request, then remember it (`_remember_page`, `_kept_hits`). What becomes of the records
+is in `app/services/search_results.py`: `rank_and_present` makes the list, `rank_with_agent` lets the model order it.
 
 At most one catalog lookup per turn. Outcomes:
 - **searched**: the model chose a plan.
@@ -278,7 +327,13 @@ At most one catalog lookup per turn. Outcomes:
   face value and currency in the catalog's title search (still one request) and are part of the request's key.
 
 An equivalent request already made in the chat (same plan, same title words, and for a text search the same
-criteria) is not sent again.
+criteria) is not sent again. A catalogue number the agent adds itself is recorded like a planned one, and years do
+not count for a number lookup, because they are not sent. The key (`lookup.request_key`) is taken from the request as
+it is sent, so title words an agent chose are checked too, in the search step and in the review step.
+A reused page is presented like a new one: whether its records answer the customer's own catalogue number
+(`customer_number`, always shown) follows from what they say now (`lookup.from_customer`), never from a number our model
+inferred, and holds for the records of that lookup only, not for others ranked with them. The whole page stays in
+short-term memory, also records the customer rejected (they are left out of the results, not of the page).
 Its page is ranked again from short-term memory while it is there. A successful empty answer is a result too: an
 empty page is remembered for the whole chat (`search_flow.page_update`, `cached_page`), so neither the search,
 the "Check in catalog" button nor a repeated currency overview (keyed by its countries and years) asks again. A
@@ -287,7 +342,7 @@ details and the preload do not ask for it again. Failures (no answer) are never 
 `search_decision` records who decided (`model` or `deterministic`), the outcome, the code and whether a fallback
 rule was used.
 
-### AI suggestions and catalog matches: one result list (`search_flow.ai_suggestions`, `verify_candidate`)
+### AI suggestions and catalog matches: one result list (`search_results.ai_suggestions`, `verify_candidate`)
 
 Our model's hypotheses are results in their own right. A `ResultRef` has a `source`:
 
@@ -300,10 +355,16 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 | More details | the catalog record (one request the first time), printing figures | our model's own text, marked "(our AI)"; no request, no figures |
 
 - **Discovery** (thematic search): the list is filled up to five cards with hypotheses no presented record covers,
-  in the model's order of relevance. A suggestion must claim the theme asked for.
+  in the model's order of relevance. A suggestion must claim the theme asked for: by the words of its design, by our
+  vocabulary's relations (`themes.Expansion.kinds`: a lion is an animal, an eagle a bird; never the other way round),
+  or by our model's own statement of which requested and ruled-out themes the item shows (`shows_themes`,
+  `shows_excluded` of `ThematicIdentification`, asked for only in a search by theme). A theme no vocabulary could
+  list ("famous scientists") works through that statement. It is part of the hypothesis: the card still says that
+  the theme is our AI's assumption, only a record's own words verify it, a statement our vocabulary contradicts (an
+  electric train for "steam locomotive") does not count, and a ruled-out theme shown either way excludes the item.
 - **Identification**: suggestions are shown only when no catalog record is presented. A list of suggestions only
   confirms nothing, so the dialogue keeps collecting facts as before a list (`graph.catalog_listed`).
-- **Excluded**: a suggestion the customer's own facts contradict (`search_flow.candidate_conflicts`): a ruled-out
+- **Excluded**: a suggestion the customer's own facts contradict (`search_results.candidate_conflicts`): a ruled-out
   country or design; another issuer, where a current country the customer named admits its predecessors but a
   historical issuer they named never admits a successor or sibling (`allowed_issuers`: an East German note is not
   a modern German one); outside the regions; another face value, unit or currency; outside the period; another
@@ -317,8 +378,9 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
   targeted lookup for that suggestion, its own catalogue number if the model gave one, else its country's page for
   its years; never a text search, never the other suggestions. An equivalent request made earlier in the chat
   costs nothing while its page is in short-term memory. The card is updated in place: same id, same number, the
-  matched record's N# and link, `checked` and `conflicts`, or "not found in the catalog". A record already listed
-  is not added twice. The saved row is updated, not duplicated. One check per suggestion.
+  matched record's N# and link, `checked` and `conflicts`, or "not found in the catalog". A record that contradicts
+  the suggestion or the customer's facts is never linked: the suggestion stays unverified and the reply says why. A
+  record already listed is not added twice. The saved row is updated, not duplicated. One check per suggestion.
 - **Saving**: an AI suggestion can be saved like any result. Its row keeps its status (`search_results.status`) and
   an empty N#. Found shows "Source: our AI's suggestion, not verified in the catalog", and removes it by its id.
 - **Pictures**: Commons files whose names fit the suggestion's claim (value, years, currency or country), with
@@ -372,10 +434,11 @@ kapeek are not 50 rubles. A hypothesis carries its unit (`Identification.unit`) 
 number. A small table of common units and their spellings decides when both units are in it (a model alias never
 overrides it: kopek vs ruble, cent vs dollar, pfennig vs mark, paisa vs rupee are incompatible). Units outside the
 table match only by close spelling ("kapeek" / "kapeyek"); a missing or unknown unit is missing evidence, never a
-contradiction. The comparator (linking) and the ranking use the same rule (`compare_denominations` / `same_unit`), so
+contradiction. Number words count as their language does ("10 Milliarden Mark" is 1e10, "5 crore" 5e7). "1 Billion Mark"
+can be 1e9 or 1e12: unknown, except in a record of a German-speaking issuer. The comparator (linking) and the ranking use the same rule (`compare_denominations` / `same_unit`), so
 a record the comparator rejects is never ranked as a match of that hypothesis.
 
-**More details re-evaluates the record** (`search_flow.recheck`). Opening an item's details fetches its full record
+**More details re-evaluates the record** (`search_results.recheck`). Opening an item's details fetches its full record
 (one request, the first time) and ranks it again with the same ranking: the customer's criteria and themes, the
 hypothesis it was linked to. The transient match in short-term memory is updated; the list, its numbers and its
 revision stay as published; no search, no model call. The customer gets a short note in our words when it matters:
@@ -421,9 +484,20 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |
 | The list is the answer | identification: `present_results` saves the list to Found as possible matches; thematic: nothing until **Save to Found**; `present_overview` saves the page, visible in Found, and says when it is one page only; **Show the others** saves its items without showing them in Found until the customer chooses or saves them; every item's details are folded under **More details** |
 | "This one is mine" | the **Confirm match** button (`POST /api/chat/<id>/mine`, not shown in a currency overview: the customer asked about the whole collection) or the analyzer's `select` → `mark_mine`: Found keeps only the item(s) named, the list stays. Changing it later works the same way |
+| "I'm interested in the 1000 yen one" | `select` without a number: the listed items are compared locally with the country, face value, currency and years the message names (`app/services/selection.py`; no model, no request). One fits: it is chosen. Several: the question names only those numbers, and a further detail narrows them. Every fact required before stays required: when the newest detail fits only items that contradict one ("the 1000 yen one", then "the 2010 one" of a 5000 yen note), none is chosen, Found stays as it is, and the reply names both sides. The answer decides: a corrected detail replaces its earlier value, a repeated one withdraws the other, a number settles it. None fits the message at all: a new search. Design clues are not compared, since most summaries have none: the question is then about the whole list |
 | A question about an item | intent `question` → `answer_question` with the items named (number, name, year) or all of them; Found is unchanged. If unclear, the agent asks which number |
 | Not happy with the result | more details → search again; "not it" / "not number 2" → those items are left out of later searches |
 | No misprints / printing defects | `WELCOME` text, and `defect_notice` whenever a message mentions them |
+
+### A list is a draft until it is shown
+
+A search writes its results to `draft`; `results` is always the list on the customer's screen. The draft replaces it when
+it is published. When the review step asks a question first, or the run fails, the old list and its buttons stay valid.
+
+Every action takes the chat's lock (`ChatService`) and checks inside it that the chat still belongs to the customer, that
+the list revision the button names is the published one, and that the item, plan or held result is still there. So an
+action of another browser tab, or a chat deleted meanwhile, is noticed however long the wait was: the customer reads that
+the list has changed, and nothing is saved.
 
 ### Numbers always mean the same item
 
@@ -465,12 +539,15 @@ Countries are resolved by local code: the analyzer gives the place in the custom
 `bought_in` and `not_place`), and the tool `find_country` turns it into country codes; the customer's own words are
 read by the finder too when the analyzer names no place.
 
-- **Coverage:** 284 entries with 991 aliases (`app/knowledge/data/countries.json`).
+- **Coverage:** 285 entries with 998 aliases (`app/knowledge/data/countries.json`).
   - existing countries
   - countries that no longer exist: Soviet Union, Yugoslavia, Czechoslovakia, East Germany, Russian Empire, ...
   - states that are not or only partly recognised but issue money that is really used: Transnistria, Somaliland,
     Abkhazia, Northern Cyprus, Taiwan, Kosovo, ...
   - fantasy and souvenir issuers, which are not legal tender: Sealand, zero euro souvenir notes, ...
+  - a territory with issues of its own that is no country: Spitsbergen (also "Spitzbergen", "Svalbard", "Arktikugol").
+    Numista files its coal company tokens under an issuer with the code `spitzbergen`; the issuer is found by its name, in
+    either spelling. "Russian" or "Norwegian" for such an item is no contradiction (`countries.may_be_one_place`).
 - **Keyword variants:** each entry has names, short names, adjectives, abbreviations and what is written on the
   money. "Soviet", "USSR", "U.S.S.R.", "CCCP" and "СССР" all mean the Soviet Union. Words that are also common words
   ("turkey", "chad", "us") count only when written as a name ("Turkey", "US").
@@ -483,7 +560,8 @@ read by the finder too when the analyzer names no place.
   filter, and the results are filtered by region locally.
 - **Order:** the analyzer's `place` is resolved first; only when the reading names no place, no purchase place and
   no exclusion are the customer's own words scanned. A misspelt country ("Ukrane") is corrected by a close match of
-  one word (`countries.fuzzy_country`, similarity 0.85 or more, one country only). A place the finder does not know
+  one word (`countries.fuzzy_country`, similarity 0.85 or more, one country only), only where a place is said: the
+  analyzer's `place`, a one-word message, or a word after "from". A place the finder does not know
   (a fantasy name) is kept as the customer said it (`place_text`).
 
 Numista's issuer list (about 12 000 issuers, including cities and notgeld) is matched to these entries by local
@@ -589,14 +667,14 @@ that can be saved (Found) come from Wikimedia Commons (free licences), with thei
   on real karbovanets pictures (no other value passed; 22 of 34 same-item pairs did); or the same printed design by
   feature matching (25 or more matched points, `COMMONS_SAME_DESIGN`, OpenCV ORB at the pictures' own size: this
   pairing was not part of the photo-comparison measurements, whose 60 / 15 thresholds apply only to the customer's
-  photo, see [tools.md](tools.md#photo-comparison-measurements-21-dec-2026)).
+  photo, see [tools.md](tools.md#photo-comparison-how-the-thresholds-were-chosen)).
 - In a search by photo, fitting Commons pictures the catalog's picture could not confirm (none, or not
   downloadable) are compared with the customer's photos by our vision model: one call (`SameNote`), at most 6
   pictures of 640 px, never catalog data (`picture_check.PhotoCheck`); those that show the photographed item are
   shown as checked.
 - At most the front and the back. Shown: Commons pictures first; otherwise Numista's while the memory has them.
   Found: Commons or the "no image" icon.
-- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error` (often, 20 Dec 2026): tried twice
+- Commons answers a busy search with HTTP 200 and `cirrussearch-too-busy-error` (often): tried twice
   more (after 1 s and 2.5 s), then the files whose names begin like the query ("10 hryvnia", "10-Hryvnia": a lookup
   by name, `list=allimages`, which does not use the search engine); else no pictures (never a failed search). The User-Agent names the app and its public contact
   (`COMMONS_USER_AGENT` in config.py).
@@ -619,6 +697,14 @@ one", stays an identification). No period question:
    pictures follow after the reply. The list is saved to Found as the chat's outcome, without **Confirm match**
    buttons (the customer asked about the whole currency). A full or partial page says that it is one catalog page,
    not the whole collection.
+
+**Several currencies** ("What currencies has Ukraine used since independence?", "from the karbovanets to the
+hryvnia"): the model gets the customer's question and may then name the further currencies, transitional ones too, each
+with its own years (`CurrencyOverview.others`, at most 5; a required answer, `[]` for a question about one currency: the
+live model left the field out while it was optional). Still one catalog
+request, for the years of all of them. The reply lists the currencies in the order they were used, marked as our AI's
+knowledge, and the examples are shared out over them in the same order. A currency the page shows nothing of is named
+as missing (`currencies_missing`), and without any items the list of currencies is still the answer.
 
 ## Lookup: our model proposes, the catalog confirms (`app/agent/lookup.py`)
 
@@ -683,10 +769,11 @@ Saved after every step (PostgreSQL), so it holds no Numista data. The main field
 | `search_decision`, `agent_question`, `review`, `review_next`, `follow_up_done` | the search and review agents' decisions (who decided, outcome, code) |
 | `held_hits`, `held_identifications`, `clarification` | results kept while the review agent's question is open, and what the answer added or replaced |
 | `results`, `result_revision`, `published_revision` | `ResultRef` per result, in the order shown; the list revision card actions must name |
+| `draft` | the new list while it is ranked and reviewed; empty once published |
 | `ranking`, `goals`, `history`, `shop`, `shop_searched` | the ranking and goals agents' reports; history texts and kept shop offers |
 | `selected_item_ids` / `rejected_item_ids`, `rejected_under` | items marked "mine" / "not it" (left out of later searches, with the facts they were rejected under) |
-| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it |
-| `analysis`, `search_failed`, `search_error` | this turn only |
+| button inputs (`mine_number`, `not_mine_number`, `goal_request`, `verify_number`, `more_search`, `show_held`, `period_choice`, `method_choice`, `photo_readings`) | the input of that run only, cleared by the node that handles it and at the start of every run (a failed run may leave one) |
+| `analysis`, `search_failed`, `search_error` | this turn only (`analysis` is empty when the message could not be read) |
 
 User and chat id (and the enabled tools) come as run context (`ChatContext`), not as state.
 
@@ -762,16 +849,18 @@ and what code decides is in [agents.md](agents.md). The graph calls its own tool
 `answer_question` runs a LangChain `create_agent` (`app/agent/qa_agent.py`) with the middleware in
 `app/agent/middleware.py`. A general numismatic question while describing ("what does uncirculated mean?") is
 routed here too, with the conversation as it is (the question is not turned into a catalog search); details it
-states are kept first (`note_details`). Its context holds only our own data: list numbers, N#, our identification, the items
-the question is about, and a kept question.
+states are kept first (`note_details`). Its context holds only our own data: list numbers, whether there is a catalog
+record, our identification, the items the question is about, a kept question and, for every item, how certain it is
+(`evaluation.certainty`: an unverified AI suggestion, partly checked, contradicted). The certainty is in the short index
+too, so an answer without a tool call has it, and it asks the model to say so instead of stating a suggestion as a fact.
 
 | Hook | What it does |
 |---|---|
 | `before_model` | no items in the chat → answers "nothing found" and ends without calling the model (`jump_to: end`); not for a general question asked before any list (`QAContext.general`) |
-| `wrap_model_call` | system prompt with our facts of this chat's items, the chosen ones, the item(s) asked about and a kept question; only the last 20 messages; logs the time |
+| `wrap_model_call` | system prompt with our instructions only; then a user message with JSON data: the titles and certainty of this chat's items, the chosen ones, the item(s) asked about and a kept question; then the last 20 messages; logs the time |
 | `after_model` | an empty answer is replaced by a fallback message |
-| `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool becomes an error message the model can handle; logs the time |
-| `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls and 6 tool calls per answer |
+| `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool, invalid arguments or an error of LangChain's tool node become a fixed code and text, never the exception; logs the time, only with tool names we know |
+| `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls (then the graph's fixed reply) and 6 tool calls per answer |
 
 ## Model calls per message
 
@@ -842,10 +931,4 @@ From the command line: `docker compose exec web python -m app.agent.devlog <chat
 - All results shown are kept (our own data only); the Found list shows the visible ones.
 - No local LLM: the production server has no GPU. Comparison and country detection stay plain code.
 - PostgreSQL, not a vector database: everything stored is structured and per customer and chat.
-- Thresholds for now: 3 clarifying rounds, at most 8 results shown, minimum specificity 4.
-
-## Next
-
-- Database backups on the production server (PostgreSQL runs there; it has no backups yet).
-- Rating of answers and an evaluation report (Ragas or DeepEval): see
-  [features-and-limitations.md](features-and-limitations.md).
+- Thresholds: 3 clarifying rounds, at most 8 results shown, minimum specificity 4.

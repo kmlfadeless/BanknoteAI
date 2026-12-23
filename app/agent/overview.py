@@ -12,11 +12,13 @@ import math
 import re
 
 from app.agent import countries
-from app.domain.denomination import face_value, fold, item_value, names_meet, same_unit, unit_of, unit_of_record
+from app.domain.denomination import fold, item_value, names_meet, same_unit, stated_value, unit_of, unit_of_record
 from app.domain.ranking import shows
+from app.agent.catalog import years_overlap
 from app.agent.schemas import ItemDetails
 from app.knowledge.themes import stems
 
+THIS_AND_LATER = 9999  # the last year of a currency still in use
 PAGE_SIZE = 50  # Numista's largest page: one request
 
 
@@ -37,7 +39,7 @@ def of_currency(items: list[ItemDetails], names: list[str]) -> list[ItemDetails]
 def of_value(items: list[ItemDetails], denomination: str) -> list[ItemDetails]:
     """The items of the face value the customer named: the same amount, and not a unit that differs (50 kopeks are
     not 50 rubles; an unknown unit is no contradiction)."""
-    value, unit = face_value(denomination), unit_of(denomination)
+    value, unit = stated_value(denomination), unit_of(denomination)
     return [item for item in items if item_value(item.denomination, item.title) == value
             and same_unit(unit, unit_of_record(item.denomination, item.title), record=True) is not False]
 
@@ -47,14 +49,14 @@ def _shown(item: ItemDetails) -> str:
 
 
 def naming_places(items: list[ItemDetails], codes: list[str]) -> list[ItemDetails]:
-    """The items whose title or design names one of these countries (any of its names in our country list): for an
-    issuer that is not a country (zero euro souvenir notes of Germany)."""
+    """The items of these countries, where the country is not what was searched for (zero euro souvenir notes of
+    Germany): by their issuer, or by a title or design that names it (any of its names in our country list)."""
     def letters(text: str) -> set[str]:
         return set(re.findall(r"[^\W\d_]+", fold(text)))
 
     names = [letters(alias) for code in codes if (entry := countries.country(code))
              for alias in [entry.name, *entry.aliases]]
-    return [item for item in items if any(name and name <= letters(_shown(item)) for name in names)]
+    return [item for item in items if countries.identify_issuer(item.country) in codes or any(name and name <= letters(_shown(item)) for name in names)]
 
 
 def preferred_first(items: list[ItemDetails], preferred: list[list[frozenset[str]]]) -> tuple[list, list]:
@@ -73,6 +75,31 @@ def by_face_value(items: list[ItemDetails]) -> list[ItemDetails]:
         value = item_value(item.denomination, item.title)
         return (value if value is not None else math.inf, item.years)
     return sorted(items, key=key)
+
+
+def by_currency(items: list[ItemDetails], currencies: list) -> list[list[ItemDetails]]:
+    """The items of each of several currencies of one place (CurrencyOverview.currencies), by face value. An item goes to
+    the currency its title names; of two with a similar name ("Mark", "Deutsche Mark") to the one of its years."""
+    groups: list[list[ItemDetails]] = [[] for _ in currencies]
+    named = [{i.id for i in of_currency(items, c.names())} for c in currencies]
+    for item in items:
+        fitting = [n for n, ids in enumerate(named) if item.id in ids]
+        if fitting:
+            in_time = [n for n in fitting if years_overlap(
+                item.years, currencies[n].year_from, currencies[n].year_to or THIS_AND_LATER)]
+            groups[(in_time or fitting)[0]].append(item)
+    return [by_face_value(group) for group in groups]
+
+
+def representatives_of_each(groups: list[list[ItemDetails]], count: int) -> list[ItemDetails]:
+    """count examples shared out over the currencies, in their order: one of each that has any, then one more of each in
+    turn while there is room."""
+    share = [0] * len(groups)
+    while sum(share) < count and any(share[n] < len(group) for n, group in enumerate(groups)):
+        for n, group in enumerate(groups):
+            if share[n] < len(group) and sum(share) < count:
+                share[n] += 1
+    return [item for group, n in zip(groups, share, strict=True) for item in representatives(group, n)]
 
 
 def representatives(items: list[ItemDetails], count: int) -> list[ItemDetails]:

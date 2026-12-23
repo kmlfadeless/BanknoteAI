@@ -2,14 +2,15 @@
 
 Covers existing countries, countries that no longer exist (Soviet Union, Yugoslavia, ...), states that are not or only
 partly recognised but issue money that is really used (Transnistria, Somaliland, ...) and fantasy / souvenir issuers
-(not legal tender). Every entry has keyword variants: names, short names, adjectives, abbreviations and the names
+(not legal tender), and places with issues of their own that are no country (Spitsbergen, status "territory": what is
+used there may as well be called an issue of a country it lists as related). Every entry has keyword variants: names, short names, adjectives, abbreviations and the names
 written on the money ("USSR", "soviet", "CCCP", "СССР" all mean the Soviet Union).
 
 Related countries: people often name a predecessor or successor ("a Russian note" may be Soviet or from the Russian
 Empire). An existing country lists its predecessors, an old one its successors; they are searched too, but only
 when their years fit the customer's years.
 
-The data (284 entries) lives in app/knowledge/data/countries.json, validated by app/knowledge/validate.py.
+The data (285 entries) lives in app/knowledge/data/countries.json, validated by app/knowledge/validate.py.
 `find_places(text)` resolves the place words the analyzer read (or, as a safeguard, the message itself) to our codes;
 a place it does not know is kept in the customer's words (`SearchCriteria.place_text`).
 """
@@ -18,12 +19,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from functools import lru_cache
 from typing import Literal
 
-Status = Literal["current", "historical", "unrecognized", "fantasy"]
+Status = Literal["current", "historical", "unrecognized", "fantasy", "territory"]
+ZERO_EURO = "zero_euro"  # our code of the zero euro souvenir notes: one catalog issuer for the notes of all countries
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,16 @@ def countries() -> dict[str, Country]:
 
 def country(code: str) -> Country | None:
     return countries().get(code)
+
+
+# Issuers whose money names its value in German, where a Billion is a million millions (app/domain/denomination.py).
+_GERMAN = {"de", "at", "li", "weimar_republic", "german_empire", "third_reich", "allied_occupation_germany",
+           "east_germany", "west_germany", "free_city_of_danzig", "austrian_empire"}
+
+
+def long_scale(issuer: str) -> bool | None:
+    """True: a record of this issuer is titled in German; None: not known."""
+    return True if identify_issuer(issuer) in _GERMAN else None
 
 
 def name_of(code: str) -> str:
@@ -160,6 +173,17 @@ def related_for(codes: list[str], year_from: int | None = None, year_to: int | N
     return related
 
 
+def may_be_one_place(ours: Iterable[str], theirs: Iterable[str]) -> bool:
+    """Can two readings of where an item is from both be right? The same country, or a territory and a country whose money
+    was used there: a coal company's token of Spitsbergen may as well be called Russian. Two countries disagree."""
+    ours, theirs = set(ours), set(theirs)
+
+    def used_in(places: set[str], others: set[str]) -> bool:
+        entries = [entry for code in places if (entry := country(code)) and entry.status == "territory"]
+        return any(others & set(entry.related) for entry in entries)
+    return bool(ours & theirs) or used_in(ours, theirs) or used_in(theirs, ours)
+
+
 def in_regions(code: str, regions: list[str]) -> bool:
     entry = country(code)
     return bool(entry and set(entry.regions) & set(regions))
@@ -220,7 +244,7 @@ def fuzzy_country(text: str) -> str | None:
     it is close (ratio >= FUZZY_MIN) and points to one country only. Exact keywords are `find_places`' job."""
     from difflib import SequenceMatcher
 
-    words = {w for w in re.findall(r"[^\W\d_]{5,}", (text or "").lower())}
+    words = set(re.findall(r"[^\W\d_]{5,}", (text or "").lower()))
     best: dict[str, float] = {}
     for keyword, kind, code in _keywords():
         if kind != "country" or " " in keyword or len(keyword) < 5:

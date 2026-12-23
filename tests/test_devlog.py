@@ -7,6 +7,7 @@ import pytest
 from app import create_app
 from app.agent import devlog
 from config import Config
+from tests.conftest import sign_in
 from tests.test_graph import CATALOG_ONLY, DETAILED, LIST
 
 
@@ -34,7 +35,7 @@ def test_the_log_shows_every_turn_and_the_steps_that_ran(chat):
     queries = changes["search_catalog"]["last_search"]["queries"]
     assert [q for q in queries if "hits" in q] == [{"catalog": "demo", "description search": True, "hits": 3}]
     assert queries[0]["plan"] == "description"
-    ref = changes["compare_results"]["results"][0]
+    ref = changes["compare_results"]["draft"]["results"][0]
     assert {"numista_id", "url", "found_by", "confidence"} <= set(ref) and "score" not in ref
     assert search["replies"][0].count("N#D") == 3
     # The results table with visibility, and the thresholds the run used.
@@ -64,14 +65,9 @@ def client(chat):
     return app.test_client()
 
 
-def sign_in(client, email):
-    with client.session_transaction() as s:
-        s["user"] = {"id": "user-1", "name": "Dev", "email": email}
-
-
 def test_developers_get_the_button_and_the_file(client, chat):
     chat_with_a_search(chat)
-    sign_in(client, "Dev@Example.org")
+    sign_in(client, {"id": "user-1", "name": "Dev", "email": "Dev@Example.org"})
     assert "Load logs" in client.get(f"/chat/{chat.id}").get_data(as_text=True)
     response = client.get(f"/chat/{chat.id}/log")
     assert response.status_code == 200 and "attachment" in response.headers["Content-Disposition"]
@@ -79,6 +75,6 @@ def test_developers_get_the_button_and_the_file(client, chat):
 
 
 def test_other_customers_get_neither(client, chat):
-    sign_in(client, "someone@example.org")
+    sign_in(client, {"id": "user-1", "name": "Dev", "email": "someone@example.org"})
     assert "Load logs" not in client.get(f"/chat/{chat.id}").get_data(as_text=True)
     assert client.get(f"/chat/{chat.id}/log").status_code == 404

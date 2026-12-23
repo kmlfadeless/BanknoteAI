@@ -7,13 +7,13 @@ with the record in short-term memory (`ItemDetails.match`). The saved reference 
 from __future__ import annotations
 
 from app.agent import countries
-from app.agent.catalog import catalog_number, words
+from app.agent.catalog import catalog_number, is_zero_euro, words
 from app.domain import ranking
-from app.domain.denomination import face_value, unit_of, unit_of_record
+from app.domain.denomination import item_value, stated_value, unit_of, unit_of_record
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
 from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, ResultRef, SearchCriteria
-from app.knowledge.themes import expand, stems
+from app.knowledge.themes import excludes, expand, stems
 
 
 def theme_alternatives(terms: list[str]) -> list[list[frozenset[str]]]:
@@ -40,8 +40,9 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
         if text.strip() or s.colors:
             side_words.append((s.claimed_side, words(text) or words(" ".join(s.colors))))
     return Customer(
-        countries=list(criteria.countries), related=list(criteria.related_countries), regions=list(criteria.regions),
-        excluded=list(criteria.excluded_countries), value=face_value(criteria.denomination),
+        countries=[c for c in criteria.countries if c != countries.ZERO_EURO],
+        collection=countries.ZERO_EURO if countries.ZERO_EURO in criteria.countries else None, related=list(criteria.related_countries), regions=list(criteria.regions),
+        excluded=list(criteria.excluded_countries), value=stated_value(criteria.denomination),
         unit=unit_of(criteria.denomination),
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
         side_words=[w for w in side_words if w[1]], themes=theme_alternatives(themes or []),
@@ -58,6 +59,20 @@ VERIFICATION_MEANS = ("verified: nothing the customer described conflicts with t
                       "years or catalogue number")
 
 
+def certainty(ref: ResultRef) -> str:
+    """How sure what we say about a listed result is, in words the question-answering agent must keep in its answer."""
+    if ref.verification == "contradicted":
+        return "contradicted: the catalog record differs from what the customer described; say so, never call it a match"
+    if ref.ai_only:
+        return ("unverified AI suggestion: no catalog record confirms that this item exists as described; say so in the "
+                "answer, never state it as what the item is")
+    if ref.verification == "verified":
+        return "the catalog record fits what the customer described; the exact issue and design are not confirmed"
+    if ref.verification == "partially_verified":
+        return "partly checked: the catalog record confirms only some of what the customer described; say so"
+    return "not checked against the customer's description; say so"
+
+
 def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | None:
     """Our identification of a listed result as the question-answering agent may state it. A Pick or KM number from
     our model is its recollection: on a catalog record it stays only when the record itself carries the same number
@@ -65,7 +80,7 @@ def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | No
     without a record keeps its numbers (it is presented as an unverified suggestion)."""
     if ref.identification is None:
         return None
-    out = ref.identification.model_dump(exclude_none=True)
+    out = ref.identification.model_dump(exclude_none=True, exclude={"claimed_themes"})
     if ref.ai_only:
         return out
     ids = item.catalog_ids if item is not None else None
@@ -77,16 +92,24 @@ def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | No
     return out
 
 
+def depicted_words(identification: Identification) -> set[str]:
+    """The words of what a hypothesis says is on the item, and of the requested themes our model says that shows (a lion
+    shows "animals"). A claim our vocabulary contradicts does not count: an electric train is no "steam locomotive"."""
+    words = stems(" ".join(v or "" for v in (identification.title, identification.obverse, identification.reverse,
+                                             identification.description)))
+    claimed = [t for t in identification.claimed_themes if not excludes(t, words)]
+    return words.union(*(stems(t) for t in claimed))
+
+
 def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesis:
     found = countries.find_places(identification.country, identification.year_from, identification.year_to)
     number = identification.pick if kind == "banknote" else identification.km
-    return Hypothesis(countries=[*found.countries, *found.related], value=face_value(identification.denomination),
+    return Hypothesis(countries=[*found.countries, *found.related], value=stated_value(identification.denomination),
                       year_from=identification.year_from, year_to=identification.year_to or identification.year_from,
                       number=ranking.normalize_number(number),
                       unit=identification.unit or unit_of(identification.denomination),
                       unit_aliases=tuple(identification.unit_aliases),
-                      depicts=stems(" ".join(v or "" for v in (identification.title, identification.obverse,
-                                                               identification.reverse, identification.description))))
+                      depicts=depicted_words(identification))
 
 
 def record_from(item: ItemDetails) -> Record:
@@ -99,9 +122,9 @@ def record_from(item: ItemDetails) -> Record:
                  "reverse": words(item.reverse) | stems(item.reverse)}
     number = item.catalog_ids.pick if item.kind == "banknote" else item.catalog_ids.krause
     return Record(
-        item_id=item.id, country=code, country_in_regions=set(entry.regions) if entry else set(),
+        item_id=item.id, country=code, collection=countries.ZERO_EURO if is_zero_euro(item) else None, country_in_regions=set(entry.regions) if entry else set(),
         related_to=set(entry.related) if entry else set(),
-        value=face_value(item.denomination) if item.denomination else None,
+        value=item_value(item.denomination, item.title, countries.long_scale(item.country)),
         years=ranking.years_of(item.years), currency_words=words(f"{item.currency} {item.title}"), sides=sides,
         verified_number=ranking.normalize_number(number) if full else None,
         unit=unit_of_record(item.denomination, item.title),
@@ -128,7 +151,7 @@ CONFIRMS = {Code.COUNTRY_MATCH: "country", Code.COUNTRY_RELATED: "country (relat
             "what is shown", Code.HYPOTHESIS_VALUE: "face value", Code.HYPOTHESIS_YEARS: "years",
             Code.HYPOTHESIS_COUNTRY: "country", Code.SIDE_FEATURE_MATCH: "a described feature"}
 CONTRADICTS = {Code.COUNTRY_CONFLICT: "country", Code.COUNTRY_EXCLUDED: "a country you ruled out",
-               Code.VALUE_CONFLICT: "face value", Code.YEARS_CONFLICT: "years", Code.NUMBER_CONFLICT:
+               Code.VALUE_CONFLICT: "face value", Code.UNIT_CONFLICT: "currency", Code.YEARS_CONFLICT: "years", Code.NUMBER_CONFLICT:
                "catalogue number", Code.HYPOTHESIS_VALUE_CONFLICT: "face value", Code.THEME_EXCLUDED:
                "a design you ruled out", Code.THEME_NOT_FOUND: "what is shown"}
 

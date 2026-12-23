@@ -7,13 +7,12 @@ and a currency's plastic tokens listed as its ordinary coins.
 
 import pytest
 
-from app.agent.numista import NumistaCatalog
 from app.agent.schemas import CriteriaUpdate, CurrencyOverview, Identification, ResultRef, SearchCriteria
 from app.domain.denomination import compare_denominations
 from app.domain.objective import SearchMode, SearchObjective
 from app.services import dialogue
+from tests import manual_cases as m
 from tests.test_behaviour import side_note
-from tests.test_numista import FakeSession, hit, TYPE_420
 from tests.test_numista import turn as open_budget  # noqa: F401 (autouse fixture: an open turn budget)
 from tests.test_scenarios import FixtureCatalog
 
@@ -73,14 +72,34 @@ def test_zero_euro_note_names_beat_the_eurozones_euro_banknote():
     assert countries.find_places("euro banknote", None, None).countries == ["eu"]
 
 
-def test_browsing_zero_euro_notes_without_an_issuer_is_one_text_search():
-    session = FakeSession(search_results=[[hit(TYPE_420)]])
+def test_browsing_zero_euro_notes_is_one_search_of_their_own_object_type():
+    catalog, session = m.zero_euro_numista()
     trace: list[dict] = []
-    found = NumistaCatalog("test-key", session=session).browse("banknote", ["zero_euro"], "Zero euro souvenir notes",
-                                                               2015, 2026, trace)
-    [params] = [p for path, p in session.calls if path == "/types"]
-    assert params["q"] == "0 euro" and "issuer" not in params and params["date"] == "2015-2026"
-    assert len(found) == 1 and trace[-1]["hits"] == 1  # one request, never a silent empty page
+    found = catalog.browse("banknote", ["zero_euro"], "Zero euro souvenir notes", 2015, 2026, trace)
+    [params] = session.types_queries()
+    assert params["object_type"] == m.ZERO_EUROS and "issuer" not in params and "q" not in params
+    assert params["date"] == "2015-2026" and len(found) == len(m.ZERO_EURO_PAGE)
+    assert {i.kind for i in found} == {"banknote"} and {i.denomination for i in found} == {"0"}
+    assert trace[-1]["hits"] == len(found)
+
+
+@pytest.mark.parametrize("country, about", [("Zero euro souvenir notes", []), ("Germany", ["de"])])
+def test_a_zero_euro_suggestion_is_looked_up_as_a_souvenir_whatever_country_our_model_names(country, about):
+    from app.agent import countries, lookup
+    guess = zero_euro_suggestion("Brandenburger Tor").model_copy(update={"country": country})
+    criteria = SearchCriteria(countries=["zero_euro"], denomination="0 euro")
+    plan = lookup.plan_searches("banknote", [guess], criteria,
+                                lambda text, *_: countries.find_places(text).countries, [])[0]
+    assert plan.method == lookup.BY_COUNTRY and plan.codes == ["zero_euro", *about]
+    assert plan.words == "Brandenburger Tor"  # the customer named nothing on it: our only hypothesis does
+
+
+def test_a_landmark_the_customer_named_wins_and_several_hypotheses_name_none():
+    from app.agent.lookup import _landmark
+    guesses = [zero_euro_suggestion("Eiffel Tower"), zero_euro_suggestion("Louvre")]
+    assert _landmark(SearchCriteria(), guesses) == ""
+    said = SearchCriteria(sides=[{"features": ["the portrait of a very long description here", "Louvre pyramid"]}])
+    assert _landmark(said, guesses) == "Louvre pyramid"
 
 
 # --- 3. Currency overviews ---------------------------------------------------------------------------------------

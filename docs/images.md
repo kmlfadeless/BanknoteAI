@@ -1,6 +1,6 @@
 # Identification by photo
 
-Status: **always on**. Each customer photo is read by one vision call of the
+Each customer photo is read by one vision call of the
 LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MODEL_CHOICES` lists it with the
 `vision` capability). No separate OCR engine: the model reads the printed text.
 
@@ -16,8 +16,11 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 3. **Send** (the composer's Send button, labelled "Send photo" or "Send 2 photos"; there is no separate Search
    button; `POST /api/chat/<id>/photo`, multipart field `photos`, one or two files):
    `ChatService.submit_photos`:
-   - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels; turned upright, shrunk to at
-     most 1280 px and re-encoded as JPEG (EXIF, including location, removed).
+   - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels (WebP and CMYK 12); shrunk to at
+     most 1280 px, turned upright and re-encoded as JPEG (EXIF with location, comments and all other metadata removed).
+     It runs inside the chat's action, after the limit of parallel actions, the check of the step and the daily
+     allowance; a refused photo ends the action and costs nothing. Photos of all customers are decoded one at a time
+     (`app/domain/images.py` `decode`; why: [operations.md](operations.md), "Memory").
    - One structured call per photo (`VisionAnalyzer.read`, in parallel, within the turn's `photo_reads` budget of
      2, counted in the usage as role "vision"). A failed call is an unread photo, not a failed chat.
    - The customer's turn is saved as what was read ("Photo 1 (front): 20 dollars, Demo Republic, 2003. …").
@@ -35,8 +38,7 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
      (`country_read`) as ONE further page plan: refused for the automatic request, searched on "One more search".
      The catalog names some issuers with a state's dates ("Russian Socialist Federative Soviet Republic
      (1917-1922)"), not its notes': within our country data's years the country's own issuer is still asked, not a
-     related one (`NumistaCatalog._issuer_of`; live, 21 Dec 2026: rsfsr, 1923, "25" listed N#226819 and N#226827,
-     where the Soviet Union's page had neither).
+     related one (`NumistaCatalog._issuer_of`).
    - Nothing usable (blurred, not a banknote, a coin in a banknote chat): the reasons, and the upload step stays.
    - `identify_item` uses the photo hypotheses instead of the identification call; then the usual search,
      ranking, pictures and result cards.

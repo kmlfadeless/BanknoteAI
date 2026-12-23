@@ -5,7 +5,7 @@ details preload of one confident match. Synthetic data and fakes only: no networ
 from app.agent import countries, overview
 from app.agent.schemas import Identification
 from app.agent.memory import ShortTermMemory
-from app.services import budget, search_flow
+from app.services import budget, search_results
 from tests.test_scenarios import FIXTURE, FixtureCatalog, fx, note  # noqa: F401 (fx: the fixture)
 
 
@@ -65,10 +65,10 @@ def test_a_preload_only_for_one_strong_summary_and_never_twice():
     summary = note("fx-in-100", "India", "100", "Rupees", "2000-2010").model_copy(update={"record": "summary"})
     entries = [(summary, 0, 0)]
     with budget.opened(budget.TurnBudget(budget.BudgetLimits())):
-        assert search_flow.preload(deps, "chat-1", entries, "fx-in-100", "tentative") is None
-        full = search_flow.preload(deps, "chat-1", entries, "fx-in-100", "strong")
+        assert search_results.preload(deps, "chat-1", entries, "fx-in-100", "tentative") is None
+        full = search_results.preload(deps, "chat-1", entries, "fx-in-100", "strong")
         assert full is not None and full.record == "full"
-        assert search_flow.preload(deps, "chat-1", [(full, 0, 0)], "fx-in-100", "strong") is None
+        assert search_results.preload(deps, "chat-1", [(full, 0, 0)], "fx-in-100", "strong") is None
     assert deps.memory.get("chat-1", "fx-in-100").record == "full" and catalog.calls["details"] == 1
 
 
@@ -80,7 +80,7 @@ def test_a_preload_failure_keeps_the_summary():
     deps = _Deps(Broken(FIXTURE))
     summary = note("fx-in-5", "India", "5", "Rupees", "2000").model_copy(update={"record": "summary"})
     deps.memory.put("chat-1", [summary])
-    assert search_flow.preload(deps, "chat-1", [(summary, 0, 0)], "fx-in-5", "strong") is None
+    assert search_results.preload(deps, "chat-1", [(summary, 0, 0)], "fx-in-5", "strong") is None
     assert deps.memory.get("chat-1", "fx-in-5").record == "summary"
 
 
@@ -149,7 +149,7 @@ def test_every_denomination_example_the_model_is_given_parses_to_the_intended_va
 def test_both_extractions_carry_the_denomination_and_sides_contract():
     from app.agent import prompts
     first = prompts.FIRST_DESCRIPTION_SYSTEM.format(kind="coin", denomination_rule=prompts.DENOMINATION_RULE)
-    follow = prompts.ANALYZE_SYSTEM.format(phase="describe", kind="coin", items="", objective="{}", asked="nothing",
+    follow = prompts.ANALYZE_SYSTEM.format(phase="describe", kind="coin",
                                            denomination_rule=prompts.DENOMINATION_RULE)
     assert prompts.DENOMINATION_RULE in first and prompts.DENOMINATION_RULE in follow
     assert "also when no side is named" in first  # what is shown is kept without a named side
@@ -248,12 +248,12 @@ def test_a_cut_off_hypothesis_answer_is_asked_for_once_more_smaller():
 
 def test_the_smaller_attempt_is_the_only_one():
     model = _Model(_cut_off(), _cut_off(), {"items": []})
-    assert _identify(model) == [] and len(model.systems) == 2
+    assert _identify(model) is None and len(model.systems) == 2
 
 
 def test_other_failures_are_not_retried():
     model = _Model(RuntimeError("provider down"), {"items": []})
-    assert _identify(model) == [] and len(model.systems) == 1
+    assert _identify(model) is None and len(model.systems) == 1  # None: failed; []: nothing fits
 
 
 def test_every_model_call_has_an_output_limit():

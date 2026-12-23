@@ -46,13 +46,14 @@ def _result(node: str, out: dict, kind: str) -> str | None:
     if node == "search_catalog" and "catalog_hits" in out:
         hits = len(out["catalog_hits"])
         return f"Found {_count(hits, kind)} in the Numista catalog" if hits else "Nothing found in the Numista catalog"
-    if node == "compare_results" and out.get("results"):
-        n = len(out["results"])
+    listed = (out.get("draft") or {}).get("results")
+    if node == "compare_results" and listed:
+        n = len(listed)
         return f"{_count(n, kind)} fit{'s' if n == 1 else ''} your description"
     if node == "browse_currency" and out.get("catalog_hits"):
         return f"Found {_count(len(out['catalog_hits']), kind)} of this currency in the Numista catalog"
-    if node == "find_pictures" and out.get("results"):
-        refs = out["results"]
+    if node == "find_pictures" and listed:
+        refs = listed
         with_pictures = sum(1 for r in refs if r.get("pictures"))
         if not with_pictures:
             return "Pictures: the catalog's only"

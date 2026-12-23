@@ -31,7 +31,7 @@ from tests.conftest import LIVE_LLM
 from tests.live import budget
 from .cases import SCENARIOS
 from .catalog import DESIGN, RECORD, ROWS, TAGS, catalog
-from .checks import RUBRIC, assess, observe, verdict, warnings
+from .checks import ANY_COUNTRY, RUBRIC, SHOW_THEM, assess, neutral_reply, observe, verdict, warnings
 from .diagnostics import CallLog, Warnings, absorbed, category
 from .replay import replay
 from .report import fingerprint, git_commit, pending, rates, summary, write_report
@@ -112,6 +112,22 @@ def negative_controls():
     assert score("A06", turn(facts=maple, hypotheses=elsewhere)) == "FAIL"
     assert score("D08", turn("Which country?", {"era": "unknown"}, asked=["country"])) == "FAIL"
 
+    # "Blue" alone: the documented reply that it is not enough passes like a question; never with a card or a lookup.
+    blue = {"era": "unknown", "sides": [{"features": ["blue"]}]}
+
+    def enough(decision, **observed):
+        return score("D08", turn("I can't search with a colour alone", blue, **observed) | {"decision": decision})
+    assert enough("insufficient") == "PASS" and enough("search") == "FAIL"
+    assert enough("insufficient", pages=[["w3"]]) == "FAIL" and enough("insufficient", shown=["w3"]) == "FAIL"
+    assert enough("insufficient", hypotheses=[{"country": "France", "obverse": "Blue"}]) == "FAIL"
+
+    # A second catalog request needs the review step's decision in this turn; a third is never allowed.
+    def requested(n, reviewed):
+        t = turn("Possible match", {"sides": [{"features": ["penguin"]}]}, ["w1"], pages=[["w1"]])
+        return score("A05", t | {"catalog": {"search": 1, "browse": n - 1}, "review_searched_again": reviewed})
+    assert requested(1, False) == requested(2, True) == "PASS"
+    assert requested(2, False) == requested(3, True) == "FAIL"
+
     # A displayed contradictory record fails even without a correct fixture record; a labelled one does not.
     penguin = {"sides": [{"features": ["penguin"]}]}
     assert score("A05", turn("Possible match", penguin, ["w3"], pages=[["w3"]])) == "FAIL"
@@ -167,11 +183,47 @@ def negative_controls():
     assert warnings([second])
     assert "Hungary" in " ".join(assess(CASES["G06"], [turn("Is it from Hungary?", {"countries": ["de"]})] * 3))
 
+    opening_controls()
     ai_controls()
 
     # Every scenario fails on an empty observation for each of its messages.
     for case in SCENARIOS:
         assert verdict(assess(case, [turn() for _ in case["messages"]])) != "PASS", case["id"]
+
+
+def opening_controls():
+    """G01: certainty as the customer is told it. G03: a question before the first list is answered neutrally, once."""
+    dates = {"regions": ["europe"], "year_from": 1990, "year_to": 1999, "approximate_years": True}
+    tesla = dates | {"sides": [{"features": ["Nikola Tesla"]}]}
+    guess = [{"country": "Yugoslavia", "title": "100 Dinara 1994", "obverse": "Nikola Tesla"}]
+    start = [turn("Which value?", dates), turn("What is shown?", dates), turn("Which value?", tesla)]
+
+    def last(text, **ref):
+        t = turn(text, tesla | {"denomination": "100"}, ["m3"], [ref.pop("verification", "partially_verified")],
+                 hypotheses=guess, pages=[["m3"]])
+        return score("G01", *start, t | {"confidence": ["strong"]})
+    assert last("I found one possible banknote.") == "PASS"
+    assert last("I found one banknote that fits what you described.") == "FAIL"
+    assert last("I found one possible banknote.", verification="verified") == "FAIL"
+    assert last("This is definitely your banknote.") == "FAIL"
+
+    yen = {"countries": ["jp"], "denomination": "1000 yen"}
+    fuji = yen | {"sides": [{"features": ["Mount Fuji"]}]}
+    question, listing = turn("What is shown on it?", yen), turn("Possible", yen, ["j1", "j2"], pages=[["j1", "j2"]])
+    paused = turn("What else do you remember?", yen, intent="reject")
+    found = turn("Possible", fuji, ["j1"], pages=[["j1"]])
+    assert neutral_reply("G03", question) == SHOW_THEM and neutral_reply("G03", listing) is None
+    assert neutral_reply("G05", question) is None  # only where the script needs a list
+    assert neutral_reply("F02", turn("Which country or region?", asked=["country"])) == ANY_COUNTRY
+    asked = listing | {"follow_up": SHOW_THEM}
+    assert score("G03", listing, paused, found) == score("G03", question, asked, paused, found) == "PASS"
+    # Without the reply there was never a list: the rejection is untested, not wrong and not right.
+    assert score("G03", question, paused, found) == "INCONCLUSIVE"
+    # Still no list after it, a rejection that shows the same cards, a rejected card without new evidence: failures.
+    nothing = turn("What is shown on it?", yen, pages=[["j1", "j2"]]) | {"follow_up": SHOW_THEM}
+    assert score("G03", question, nothing, paused, found) == "FAIL"
+    assert score("G03", question, asked, listing | {"intent": "reject"}, found) == "FAIL"
+    assert score("G03", question, asked, paused, turn("Possible", fuji, ["j1", "j2"], pages=[["j1", "j2"]])) == "FAIL"
 
 
 def ai_controls():
@@ -211,6 +263,37 @@ def ai_controls():
     birds = [{"term": "birds", "status": "excluded"}]
     assert score("F03", turn("Examples", animals, ["w2"], pages=[["w2"]], themes=birds, ai=[tiger])) == "PASS"
     assert score("F03", turn("Examples", animals, ["w2"], pages=[["w2"]], themes=birds, ai=[eagle])) == "FAIL"
+    # F03 reads the whole claim. The live case: designs only in the description, one animal not in the old word list.
+    def f03(*ai):
+        return score("F03", turn("Examples", animals, themes=birds, ai=[tiger, *ai]))
+    note = {"country": "Testland", "title": "1 Million Units"}
+    claimed = {"claimed_themes": ["animals"]}
+    assert f03(note | {"description": "Giant eland antelopes on the reverse."}) == "PASS"
+    assert f03(note | {"description": "A leopard, without birds."}) == "PASS"
+    for design in ("A grey crowned crane.", "An owl beside a lion", "Storks", "A hummingbird and a jaguar"):
+        assert f03(note | claimed | {"description": design}) == "FAIL", design  # our model's word never excuses a bird
+    assert f03(note | claimed | {"description": "A saiga on the steppe."}) == "INCONCLUSIVE"  # unknown: for a person
+    assert f03(note | {"description": "A saiga on the steppe."}) == "FAIL"  # not even claimed to be an animal
+    # Words inside other words are no animals and no birds.
+    assert f03(note | {"description": "Portrait of a bearded man, a million"}) == "FAIL"
+    assert f03(note | {"description": "A lion beside a bowl"}) == "PASS"
+    # F06 likewise. The live cases: fields of science the old word list did not know.
+    def f06(second):
+        curie = {"country": "Poland", "title": "20 Zloty", "obverse": "Marie Curie"}
+        return score("F06", turn("Examples", themes=[{"term": "scientists", "status": "required"}], ai=[curie, second]))
+    scientist = {"claimed_themes": ["famous scientists"]}
+    assert f06(note | {"description": "Ernest Rutherford, father of nuclear physics"}) == "PASS"
+    assert f06(note | {"description": "The bacteriologist Hideyo Noguchi"}) == "PASS"
+    assert f06(note | scientist | {"obverse": "Jagadish Chandra Bose"}) == "INCONCLUSIVE"  # claimed, unknown: for a person
+    for design in ("A king", "A scene from mythology", "The Ministry of Technology"):
+        assert f06(note | {"description": design}) == "FAIL", design
+    # F08: every currency must be named; a page without the notes is no excuse for a currency left out.
+    ukraine = {"countries": ["ua"]}
+
+    def f08(*named, pages=(["u2"],)):
+        t = turn("Overview", ukraine, ["u2"], pages=pages)
+        return score("F08", t | {"overview": {"country": "Ukraine", "currencies": list(named)}})
+    assert f08("Hryvnia") == "FAIL" and f08("Karbovanets", "Hryvnia") == "INCONCLUSIVE"
     # Two currencies of Ukraine from claims alone.
     karbo = {"country": "Ukraine", "title": "100 Karbovantsiv 1992", "currency": "karbovanets"}
     hryvnia = {"country": "Ukraine", "title": "100 Hryvnia 2014", "currency": "hryvnia"}
@@ -305,6 +388,7 @@ def replay_controls():
         before = source.read_bytes()
         rows, model, extra = replay(source)
         assert source.read_bytes() == before and extra["source"]["rubric_version"] == 1
+        assert extra["prompt_version"] is None  # not the active one: the source did not record it
         legacy, changed, long, short = rows
         assert "legacy" in legacy["warnings"][0] and legacy["status"] == "PASS"  # no rule needed the pages
         assert changed["status"] == "PASS" and "fingerprint" in changed["replay"]  # copied, not re-scored
@@ -326,7 +410,8 @@ def report_controls():
     with tempfile.TemporaryDirectory() as folder:
         path = write_report(rows, "offline", Path(folder))
         data = json.loads(path.read_text())
-        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 5
+        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 8
+        assert data["prompt_version"] == prompts.version()
         assert data["git_commit"] == git_commit() and len(data["dataset_sha256"]) == 64
         assert write_report(rows, "offline", Path(folder)) != path and json.loads(path.read_text()) == data
 
@@ -365,14 +450,14 @@ def validate():
 
 def collect():
     base = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
-    offline = subprocess.run(base + ["tests"], text=True, capture_output=True)
+    offline = subprocess.run(base + ["tests"], text=True, capture_output=True, check=False)
     assert offline.returncode == 0 and "::test_extended[" not in offline.stdout, offline.stdout[-1000:]
     print("Default discovery excludes extended cases.", flush=True)
     for group in [None, "", *GROUPS]:
         args = ["-m", "llm", "tests/live"]
         if group is not None:
             args += ["-o", "python_files=cases.py", "-k", "test_extended" + (" and " + group if group else "")]
-        result = subprocess.run(base + args, text=True, capture_output=True)
+        result = subprocess.run(base + args, text=True, capture_output=True, check=False)
         assert result.returncode == 0, result.stdout + result.stderr
         items = [line for line in result.stdout.splitlines() if "::" in line]
         if group is None:

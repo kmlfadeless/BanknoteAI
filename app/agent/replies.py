@@ -35,6 +35,13 @@ ASK_YEARS = (
 
 OFF_TOPIC = "I can only help with finding a banknote or a coin. Please describe the {target} you are looking for."
 
+# A model call failed or gave no usable answer: nothing the customer said or found is lost.
+ANALYSIS_FAILED = (
+    "Sorry, I couldn't read your message just now. Everything so far is kept: please send it again in a moment."
+)
+
+QA_FAILED = "Sorry, I couldn't answer that just now. Everything so far is kept: please ask again in a moment."
+
 NOT_ENGLISH = "Sorry, I work in English only. Please write your message in English."
 
 DEFECT_NOTICE = (
@@ -96,6 +103,29 @@ MINE_SAVED_GOALS = "Confirmed: {names}. Your **Found** list now keeps just that.
 
 WHICH_IS_YOURS = "Which one is yours? Press **Confirm match** under it, or tell me its number ({numbers})."
 
+WHICH_OF_THESE = ("{count} items on the list fit **{what}**: {numbers}. Which one do you mean? Tell me its number, or "
+                  "a detail that sets it apart, such as the year.")
+
+MAY_BE_THIS = ("Number {number} may be the one, but I can't check that it fits **{what}**, so I haven't chosen it. "
+               "If it is yours, tell me its number.")
+
+
+def listed_numbers(numbers: list[int]) -> str:
+    """"number 3", "numbers 1, 2 and 4"."""
+    if len(numbers) == 1:
+        return f"number {numbers[0]}"
+    return f"numbers {', '.join(map(str, numbers[:-1]))} and {numbers[-1]}"
+
+
+def pick_conflict(latest: list[int], now: str, before: str, earlier: list[int]) -> str:
+    """A detail that picks an item which contradicts what the customer said before."""
+    one = len(latest) == 1
+    text = (f"{listed_numbers(latest).capitalize()} {'fits' if one else 'fit'} **{now}**, but "
+            f"{'contradicts' if one else 'contradict'} what you told me before: **{before}**.")
+    if earlier:
+        text += f" {listed_numbers(earlier).capitalize()} {'fits' if len(earlier) == 1 else 'fit'} that."
+    return text + " I haven't chosen any. Which one do you mean? Tell me its number, or which of these details is right."
+
 EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
            "AI's estimate. Open **More details** to see an item's catalog details again.)")
 
@@ -105,6 +135,24 @@ OVERVIEW_INTRO = (
     "{kinds} of the **{currency}** ({country}, {years}): {shown} examples from the lowest to the highest value. Open "
     "**More details** on any of them to read more:"
 )
+
+
+# A question about several currencies ("what has Ukraine used since independence?").
+HISTORY_LIST = "The currencies in the order they were used (our AI's knowledge, not checked in the catalog):"
+
+HISTORY_INTRO = ("Here are {shown} {kinds} of them from the catalog, in the same order. Open **More details** on any of "
+                 "them to read more:")
+
+HISTORY_MISSING = ("The catalog page I looked at shows no {kinds} of the {currencies}. Ask for that currency by name and "
+                   "I'll look for them.")
+
+HISTORY_NOTHING = ("I found no {kinds} of them on the catalog page I looked at. Ask for one of these currencies by name "
+                   "and I'll look for it.")
+
+
+def these_currencies(footer: str) -> str:
+    """An overview's footer for several currencies."""
+    return footer.replace("for this currency and period", "for these currencies and years")
 
 
 # Scope in counts we actually have (the items on the catalog page we got), never a collection size.
@@ -185,6 +233,13 @@ def question_for(field: str, mode, kind: str) -> str:
     return text.format(kind=kind)
 
 
+def more_details(kind: str, missing: list[str]) -> str:
+    """The question for more details when our model could not write one. missing: SearchCriteria.missing()."""
+    if not missing:
+        return f"What else do you remember about the {kind}? Any detail helps."
+    return f"What else can you tell me about the {kind}? Most useful now: {' or '.join(missing[:2])}."
+
+
 ACKNOWLEDGE = ("Noted. I'm keeping your search as it is: {objective}. Nothing new to look up, so I haven't used "
                "another catalog search. Tell me something more specific (a country, a period, a value or what it "
                "shows) to narrow it down, or ask me about the list.")
@@ -198,8 +253,36 @@ UNCONFIRMED = ("I looked in the catalog, but {returned} be linked to what you ar
                "tell me more.")
 
 
-def unconfirmed(count: int, what: str) -> str:
-    """UNCONFIRMED for one or several returned items."""
+NEAR_MISSES = ("I looked in the catalog, but the closest {items} not fit what you told me ({conflicts}), so I'm not "
+               "listing {them} as {matches}. Say **show the others** to see {them} anyway (no extra lookup), or tell "
+               "me more.")
+
+
+CURRENCY_ONLY_A_HINT = (
+    "You corrected the country, so I no longer require **{currency}** from your earlier description: it is only a hint now. "
+    "If it is printed on yours, tell me."
+)
+
+OTHER_CURRENCY = ("Our AI knows this {kind} only in **{known}**, not in **{stated}** (its own knowledge, not verified). Please "
+                  "check the currency or the country.")
+
+
+def currency_hint(state: dict) -> str:
+    """After a corrected country: what became of the currency named before. Empty in every other turn."""
+    from app.services.dialogue import CURRENCY_ONLY_A_HINT as CODE
+
+    currency = (state.get("criteria") or {}).get("currency")
+    codes = ((state.get("dialogue") or {}).get("turn") or {}).get("codes") or []
+    return CURRENCY_ONLY_A_HINT.format(currency=currency) if currency and CODE in codes else ""
+
+
+def unconfirmed(count: int, what: str, conflicts: list[str] | None = None) -> str:
+    """UNCONFIRMED for one or several returned items. conflicts: what does not fit, when every one of them contradicts
+    the customer."""
+    if conflicts:
+        one = count == 1
+        return NEAR_MISSES.format(items="record does" if one else "records do", them="it" if one else "them",
+                                  matches="a match" if one else "matches", conflicts=", ".join(conflicts))
     if count == 1:
         return UNCONFIRMED.format(returned="the one item it returned could not", them="it", matches="a match",
                                   what=what)
@@ -208,8 +291,13 @@ def unconfirmed(count: int, what: str) -> str:
 
 NOTHING_ELSE_ON_PAGE = "There are no other items from the last catalog lookup to show."
 
-CONSIDERED_INTRO = ("The other items from the same catalog lookup. They could not be linked to your description, "
-                    "so none of them is confirmed:")
+CONSIDERED_INTRO = ("The other items from the same catalog lookup. None of them is a confirmed match: they could not be "
+                    "linked to your description, or something you told me does not fit:")
+
+MORE_FITTING = ("{count} more from the same search fit{s} your description too: say **show the others** to see {them} (no "
+                "extra lookup).")
+
+MORE_FITTING_INTRO = "More from the same catalog lookup that fit your description:"
 
 CONSIDERED_FOOTER = "Press **Save to Found** on any you want to keep, or tell me more to search again."
 
@@ -264,89 +352,120 @@ def without_catalog(reason: str | None, objective, kind: str) -> str:
     return text.format(kind=kind, themes=themes, place="")
 
 
-def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) -> dict:
-    """Intro and footer of a result list, with what was and was not verified (our own words only)."""
+def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool, no_room: int = 0) -> dict:
+    """Intro and footer of a result list, with what was and was not verified (our own words only). no_room: how many
+    more fit, beyond the list's size."""
+    if str(objective.mode) == "thematic_search":
+        intro, lines = _thematic_texts(refs, state, objective, name_of, unchecked)
+    else:
+        intro, lines = _identification_texts(refs, state, objective.required_themes())
+    lines = [_suggestions_line(refs), *lines, currency_hint(state), _reconsidered_line(refs),
+             MORE_FITTING.format(count=no_room, s="s" if no_room == 1 else "", them="it" if no_room == 1 else "them")
+             if no_room else "", MORE_SEARCH_OFFER if more else ""]
+    return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
+
+
+def _thematic_texts(refs, state: dict, objective, name_of, unchecked) -> tuple[str, list[str]]:
+    """(intro, footer lines) of a list of examples showing a theme."""
     from app.services.presentation import theme_line
 
-    kind = state["item_kind"]
-    outcome = state.get("search_outcome", "")
-    themes = objective.required_themes()
-    lines: list[str] = []
-    if str(objective.mode) == "thematic_search":
-        place = ""
-        if state.get("criteria", {}).get("countries"):
-            place = " from " + ", ".join(name_of(c) for c in state["criteria"]["countries"])
-        on = "on any of them" if len(refs) > 1 else "on it"
-        intro = (f"Possible {kind}s showing {' and '.join(themes)}{place} ({len(refs)}). "
-                 + (f"Open **More details** {on} to read more:" if any(r.ai_only for r in refs) else
-                    f"Open **More details** {on} to read the catalog's own description:"))
-        lines.append(theme_line([r.theme_status for r in refs], themes))
-        last = state.get("last_search", {})
-        considered = len(state.get("considered") or [])
-        if last.get("countries") or considered:
-            searched = ", ".join(name_of(c) for c in (last.get("queries") or [{}])[0].get("countries", []) or [])
-            note = f"I checked one catalog page{f' ({searched})' if searched else ''}."
-            if considered:
-                note += (f" {considered} other items on it could not be linked to {' and '.join(themes)} and are not "
-                         f"shown (say **show the others** to see them; no extra lookup).")
-            lines.append(note)
-        if not state.get("criteria", {}).get("countries"):
-            lines.append("This is not a complete worldwide list: one catalog lookup covers one country.")
-            if not state.get("criteria", {}).get("regions") and \
-                    objective.statuses.get("country") not in ("unrestricted", "unknown"):
-                lines.append(PLACE_OFFER)
-        if unchecked:
-            titles = "; ".join(f"{u.title}" + (" (from our sourced notes)" if u.source == "reference" else "")
-                               for u in unchecked[:5])
-            lines.append(f"Other suggestions, not checked in the catalog (our AI's knowledge, unverified): {titles}.")
-        lines.append(f"Nothing is saved yet: press **{SAVE_LABEL}** on the ones you want to keep. Tell me a country, "
-                     f"a period or another detail to refine the search.")
-    else:
-        verified = outcome == "strong" and all(r.verification == "verified" for r in refs)
-        if verified:
-            intro = (RESULTS_INTRO_ONE if len(refs) == 1 else RESULTS_INTRO).format(count=len(refs), kind=kind)
-        elif all(r.ai_only for r in refs):
-            intro = AI_ONLY_INTRO.format(count=len(refs), kind=kind, s="" if len(refs) == 1 else "s",
-                                         them="it" if len(refs) == 1 else "them")
-        else:
-            intro = (f"I found one possible {kind}. Open **More details** to compare it with yours:" if len(refs) == 1
-                     else f"I found {len(refs)} possible {kind}s. Open **More details** to compare them with yours:")
-        if themes:
-            lines.append(theme_line([r.theme_status for r in refs], themes))
-        typed = [t for side in (state.get("criteria") or {}).get("sides") or [] for t in side.get("inscriptions") or []]
-        if typed and state.get("method") != "photo" and not verified:
-            lines.append(INSCRIPTION_NOT_CHECKED.format(text=" / ".join(f'"{t}"' for t in typed[:3])))
-        groups: dict[str, list[int]] = {}
-        for r in refs:
-            if r.shared_hypothesis > 1 and r.identification:
-                groups.setdefault(r.identification.title, []).append(r.number)
-        for title, numbers in groups.items():
-            listed = ", ".join(map(str, numbers[:-1])) + f" and {numbers[-1]}"
-            lines.append(f"Numbers {listed} are separate catalog entries that all fit one hypothesis, **{title}** "
-                         f"(not verified). The catalog summaries don't tell them apart: compare them with **More "
-                         f"details**.")
-        if outcome == "ambiguous" and not groups:
-            lines.append("Several of them fit equally well, so I can't tell yet which one is yours.")
-        if outcome == "weak":
-            lines.append(RESULTS_WEAK)
-        lines.append(RESULTS_FOOTER_ONE if len(refs) == 1 else RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
-    suggested = [r for r in refs if r.ai_only]
-    if suggested:
-        numbers = ", ".join(str(r.number) for r in suggested)
-        many = len(suggested) > 1
-        lines.insert(0, AI_SUGGESTIONS.format(numbers=numbers, s="s" if many else "", are="are" if many else "is",
-                                              on_one=" on one" if many else ""))
+    kind, themes = state["item_kind"], objective.required_themes()
+    criteria = state.get("criteria", {})
+    place = " from " + ", ".join(name_of(c) for c in criteria["countries"]) if criteria.get("countries") else ""
+    on = "on any of them" if len(refs) > 1 else "on it"
+    intro = (f"Possible {kind}s showing {' and '.join(themes)}{place} ({len(refs)}). "
+             + (f"Open **More details** {on} to read more:" if any(r.ai_only for r in refs) else
+                f"Open **More details** {on} to read the catalog's own description:"))
+    lines = [theme_line([r.theme_status for r in refs], themes), _checked_page_line(state, themes, name_of)]
+    if not criteria.get("countries"):
+        lines.append("This is not a complete worldwide list: one catalog lookup covers one country.")
+        if not criteria.get("regions") and objective.statuses.get("country") not in ("unrestricted", "unknown"):
+            lines.append(PLACE_OFFER)
+    if unchecked:
+        titles = "; ".join(f"{u.title}" + (" (from our sourced notes)" if u.source == "reference" else "")
+                           for u in unchecked[:5])
+        lines.append(f"Other suggestions, not checked in the catalog (our AI's knowledge, unverified): {titles}.")
+    lines.append(f"Nothing is saved yet: press **{SAVE_LABEL}** on the ones you want to keep. Tell me a country, "
+                 f"a period or another detail to refine the search.")
+    return intro, lines
+
+
+def _checked_page_line(state: dict, themes: list[str], name_of) -> str:
+    """Which catalog page was checked for a theme, and how many of its items are not shown."""
+    last = state.get("last_search", {})
+    considered = len(state.get("considered") or [])
+    if not (last.get("countries") or considered):
+        return ""
+    searched = ", ".join(name_of(c) for c in (last.get("queries") or [{}])[0].get("countries", []) or [])
+    note = f"I checked one catalog page{f' ({searched})' if searched else ''}."
+    if considered:
+        note += (f" {considered} other items on it could not be linked to {' and '.join(themes)} and are not "
+                 f"shown (say **show the others** to see them; no extra lookup).")
+    return note
+
+
+def _identification_texts(refs, state: dict, themes: list[str]) -> tuple[str, list[str]]:
+    """(intro, footer lines) of the possible matches for one item."""
+    from app.services.presentation import theme_line
+
+    outcome, one = state.get("search_outcome", ""), len(refs) == 1
+    verified = outcome == "strong" and all(r.verification == "verified" for r in refs)
+    lines = [theme_line([r.theme_status for r in refs], themes)] if themes else []
+    typed = [t for side in (state.get("criteria") or {}).get("sides") or [] for t in side.get("inscriptions") or []]
+    if typed and state.get("method") != "photo" and not verified:
+        lines.append(INSCRIPTION_NOT_CHECKED.format(text=" / ".join(f'"{t}"' for t in typed[:3])))
+    shared = _shared_hypothesis_lines(refs)
+    lines += shared
+    if outcome == "ambiguous" and not shared:
+        lines.append("Several of them fit equally well, so I can't tell yet which one is yours.")
+    if outcome == "weak":
+        lines.append(RESULTS_WEAK)
+    lines.append(RESULTS_FOOTER_ONE if one else RESULTS_FOOTER if verified else RESULTS_FOOTER_POSSIBLE)
+    return _identification_intro(refs, state["item_kind"], verified), lines
+
+
+def _identification_intro(refs, kind: str, verified: bool) -> str:
+    one = len(refs) == 1
+    if verified:
+        return (RESULTS_INTRO_ONE if one else RESULTS_INTRO).format(count=len(refs), kind=kind)
+    if all(r.ai_only for r in refs):
+        return AI_ONLY_INTRO.format(count=len(refs), kind=kind, s="" if one else "s", them="it" if one else "them")
+    if one:
+        return f"I found one possible {kind}. Open **More details** to compare it with yours:"
+    return f"I found {len(refs)} possible {kind}s. Open **More details** to compare them with yours:"
+
+
+def _shared_hypothesis_lines(refs) -> list[str]:
+    """The catalog entries that all fit one hypothesis: the summaries do not tell them apart."""
+    groups: dict[str, list[int]] = {}
+    for r in refs:
+        if r.shared_hypothesis > 1 and r.identification:
+            groups.setdefault(r.identification.title, []).append(r.number)
+    return [f"Numbers {', '.join(map(str, numbers[:-1]))} and {numbers[-1]} are separate catalog entries that all fit "
+            f"one hypothesis, **{title}** (not verified). The catalog summaries don't tell them apart: compare them "
+            f"with **More details**." for title, numbers in groups.items()]
+
+
+def _suggestions_line(refs) -> str:
+    """Which results are our AI's suggestions only."""
+    numbers = [str(r.number) for r in refs if r.ai_only]
+    if not numbers:
+        return ""
+    many = len(numbers) > 1
+    return AI_SUGGESTIONS.format(numbers=", ".join(numbers), s="s" if many else "", are="are" if many else "is",
+                                 on_one=" on one" if many else "")
+
+
+def _reconsidered_line(refs) -> str:
+    """Which results the customer had ruled out, and what they have corrected since."""
     again = [r for r in refs if r.reconsidered]
-    if again:
-        fields = sorted({FIELD_NAMES.get(f, f) for r in again for f in r.reconsidered})
-        numbers = ", ".join(str(r.number) for r in again)
-        many = len(again) > 1
-        lines.append(RECONSIDERED.format(numbers=numbers, s="s" if many else "", it="them" if many else "it",
-                                         they="they" if many else "it", be="are" if many else "is",
-                                         fields=" and ".join(fields)))
-    if more:
-        lines.append(MORE_SEARCH_OFFER)
-    return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
+    if not again:
+        return ""
+    many = len(again) > 1
+    fields = sorted({FIELD_NAMES.get(f, f) for r in again for f in r.reconsidered})
+    return RECONSIDERED.format(numbers=", ".join(str(r.number) for r in again), s="s" if many else "",
+                               it="them" if many else "it", they="they" if many else "it",
+                               be="are" if many else "is", fields=" and ".join(fields))
 
 
 PLACE_OFFER = "Interested in one country or region? Tell me which, and I'll look there (optional)."
@@ -364,6 +483,9 @@ VERIFY_NOTHING = ("I can't look up number {number} in the catalog: our AI gave n
 
 VERIFY_NOT_FOUND = ("I looked up number {number} in the catalog (one request) and found no record that agrees with it. "
                     "It stays an unverified suggestion: it may still exist, or our AI may be wrong.")
+
+VERIFY_CONTRADICTED = ("I looked up number {number} in the catalog (one request). The closest record does **not** fit "
+                       "what you told me ({conflicts}), so I haven't linked it. The suggestion stays unverified.")
 
 VERIFY_ALREADY_LISTED = ("Number {number} matches the catalog record already listed as number {other}, so I haven't "
                          "added it twice. See number {other} for its catalog details.")
@@ -399,6 +521,11 @@ OFFERS_LEFT_OUT = "I left out {count} listing(s) whose seller does not sell or s
 OFFERS_SAME_SEARCH = ("The search for number {other} already covered this item (the same details), so I checked its "
                       "offers again for this one instead of searching again.")
 OFFERS_ALREADY = "These are the offers found earlier in this chat; the same search was not repeated."
+OFFERS_KEPT_AFTER = {  # the new search's outcome: why older offers are shown
+    "quota_exhausted": "The shop search service has used up its own allowance for now, so these are the offers found "
+                       "earlier in this chat.",
+    "no_relevant_results": "The new search found nothing more suitable, so these are the offers found earlier in this chat.",
+    "failed": "The new shop search did not work just now, so these are the offers found earlier in this chat."}
 OFFERS_NOT_TOLD_APART = ("Numbers {numbers} are separate catalog entries, and the details a shop search can use do "
                          "not tell them apart: check the exact variant (year, signature) on each listing before you "
                          "buy.")
