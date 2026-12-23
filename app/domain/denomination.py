@@ -155,7 +155,7 @@ UNITS = {
     "franc": "franc francs franken",
     "centime": "centime centimes rappen",
     "lira": "lira lire liras",
-    "krone": "krone kroner kronor krona kronur",
+    "krone": "krone kronen kroner kronor krona kronur",
     "ore": "ore øre öre",
     "yen": "yen",
     "yuan": "yuan",
@@ -209,6 +209,12 @@ def unit_of(text: str | None) -> str | None:
     return next((word for word in found if fold(word) in _CANONICAL), found[0] if found else None)
 
 
+def written_unit(text: str | None) -> str | None:
+    """`unit_of` as the text writes it ("100 Mark" -> "Mark"), to quote it back."""
+    unit = unit_of(text)
+    return next((w for w in re.findall(r"[^\W\d_]+", text or "") if w.lower() == unit), unit)
+
+
 # ISO 4217 codes (current and historical) of the units above, as file names use them ("10UAH2015avers.jpg").
 ISO_CODES = {"hryvnia": ("uah",), "karbovanets": ("uak",), "ruble": ("rub", "rur", "sur", "byn", "byr"),
              "euro": ("eur",), "dollar": ("usd", "cad", "aud", "nzd", "hkd", "sgd"), "pound": ("gbp",),
@@ -247,6 +253,16 @@ def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str]
             return None
         return any(same_name(b, spelling) for spelling in UNITS[known_a].split())
     return None
+
+
+def amount_only(text: str | None) -> str | None:
+    """A face value without its unit: "100 Mark" -> "100", "5 Million Mark" -> "5 Million". Unchanged when the amount would
+    not stay the same: "1 Billion Mark" can mean two numbers only because it says Mark."""
+    match = _NUMBER.search(text or "")
+    if not match:
+        return text
+    amount = " ".join([match.group().strip(" ,.'’"), *number_words((text or "")[match.end():])])
+    return amount if stated_value(amount) == stated_value(text) else text
 
 
 def item_value(denomination: str | None, title: str | None, long_scale: bool | None = None) -> float | None:

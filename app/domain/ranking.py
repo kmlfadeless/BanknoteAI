@@ -35,6 +35,7 @@ class Code(StrEnum):
     COUNTRY_EXCLUDED = "country_excluded"
     VALUE_MATCH = "value_match"
     VALUE_CONFLICT = "value_conflict"
+    UNIT_CONFLICT = "unit_conflict"  # the same amount in another currency: "100 Mark" against "100 Kronen"
     VALUE_UNKNOWN = "value_unknown"
     YEARS_MATCH = "years_match"
     YEARS_CONFLICT = "years_conflict"
@@ -102,7 +103,7 @@ class Customer:
     # ALL appear ("steam locomotive" needs both words; "cow" or "cattle" or "bovine" are alternatives).
     themes: list[list[frozenset[str]]] = field(default_factory=list)
     excluded_themes: list[list[frozenset[str]]] = field(default_factory=list)
-    # Fields the customer is not sure of or only prefers ("country", "denomination", "period"): a match counts, a
+    # Fields the customer is not sure of or only prefers ("country", "denomination", "currency", "period"): a match counts, a
     # difference is no contradiction.
     soft: frozenset[str] = frozenset()
     detail_words: set[str] = field(default_factory=set)  # category, material, other details: a small positive signal
@@ -273,10 +274,12 @@ def value_evidence(tally: Tally, record: Record, customer: Customer, weights: We
         return
     if record.value is None:
         tally.note(Code.VALUE_UNKNOWN)
-    elif record.value == customer.value and same_unit(customer.unit, record.unit, record=True) is not False:
+        return
+    same_amount = record.value == customer.value
+    if same_amount and ("currency" in customer.soft or same_unit(customer.unit, record.unit, record=True) is not False):
         tally.match(Code.VALUE_MATCH, weights.value)
     elif "denomination" not in customer.soft:
-        tally.conflict(Code.VALUE_CONFLICT)
+        tally.conflict(Code.UNIT_CONFLICT if same_amount else Code.VALUE_CONFLICT)
 
 
 def years_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:

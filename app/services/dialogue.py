@@ -19,7 +19,9 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, SearchCriteria
+from app.domain.denomination import amount_only, canonical_unit, names_meet, unit_of, written_unit
 from app.domain.objective import (
     FIELDS,
     SETTLED,
@@ -227,6 +229,7 @@ def apply_turn(objective: SearchObjective, before: SearchCriteria, after: Search
         criteria, update = add_local_traits(criteria, update, text, changes)
         proposed_mode = examples_wanted(obj, criteria, update, text, proposed_mode, changes)
 
+    before, criteria, update = reassess_currency(obj, before, criteria, update, text, changes)
     given, stated = given_fields(obj, before, criteria), stated_fields(update)
     if "country" in given and "country" not in update.uncertain_fields and hedges_place(text, update.place):
         update = update.model_copy(update={"uncertain_fields": [*update.uncertain_fields, "country"]})
@@ -299,6 +302,60 @@ def given_fields(obj: SearchObjective, before: SearchCriteria, criteria: SearchC
     """The fields this message gave a new value."""
     old, new = values_of(before), values_of(criteria)
     return [f for f in new if new[f] != old[f] and has_value(criteria, obj, f)]
+
+
+CURRENCY_ONLY_A_HINT = "currency_of_another_country"  # code of a turn after which the earlier currency is only a hint
+_MONEY_SIGN = re.compile(r"[€$£¥₽₴₤]|\d\s*(?!I\b)[A-Z]{1,4}\b")  # "100 €", "100 RM": written, but not as the word
+
+
+def _words(text: str | None) -> list[str]:
+    return re.findall(r"[^\W\d_]+", text or "")
+
+
+def _says_currency(text: str, currency: str) -> bool:
+    """Does the customer's own message name this currency? The reading may repeat one it was told is known."""
+    said, named = _words(text), _words(currency)
+    units = {canonical_unit(w) for w in named} - {None}
+    return names_meet(said, named) or bool(units & {canonical_unit(w) for w in said}) or bool(_MONEY_SIGN.search(text))
+
+
+def _another_country(before: SearchCriteria, after: SearchCriteria) -> bool:
+    """Was the country replaced ("sorry, I meant Austria")? Not when it was only made more exact (Germany, then the
+    Weimar Republic) or when both can be right (Russia, then Spitsbergen)."""
+    old, new = set(before.countries), set(after.countries)
+    if not old or not (new or after.place_text):
+        return False
+    earlier = {other for code in old if (entry := countries.country(code)) and entry.status == "current"
+               for other in entry.related}
+    return not (new & earlier or countries.may_be_one_place(old, new))
+
+
+def reassess_currency(obj: SearchObjective, before: SearchCriteria, criteria: SearchCriteria, update: CriteriaUpdate,
+                      text: str, changes: dict) -> tuple[SearchCriteria, SearchCriteria, CriteriaUpdate]:
+    """"A German 100 Mark note", then "sorry, I meant Austria": the currency belonged to the country that was wrong, so it
+    stays only as a hint, apart from the amount; the amount, the years and all else stay as they were. An overview drops it:
+    another country's currency names none of its money. A currency named in this very message is the customer's word and
+    is required, whatever we know about the country (a contradiction is then said, never silently resolved).
+    Returns before, criteria and update without the earlier currency's name in the face value: no new value by itself."""
+    currency = before.currency or written_unit(before.denomination)
+    moved = _another_country(before, criteria)
+    if not currency or not (moved or obj.statuses.get("currency") in SOFT):
+        return before, criteria, update
+    named = update.currency or unit_of(update.denomination)
+    if named and _says_currency(text, named):
+        obj.statuses.pop("currency", None)
+        if not update.currency and not names_meet(_words(named), _words(currency)):
+            criteria = criteria.model_copy(update={"currency": None})  # "1000 Kronen": the earlier Mark is replaced
+        return before, criteria, update
+    kept = None if moved and obj.mode == SearchMode.CURRENCY_OVERVIEW else currency
+    before = before.model_copy(update={"currency": currency, "denomination": amount_only(before.denomination)})
+    criteria = criteria.model_copy(update={"currency": kept, "denomination": amount_only(criteria.denomination)})
+    update = update.model_copy(update={"currency": None, "denomination": amount_only(update.denomination)})
+    if moved and kept:
+        obj.statuses["currency"] = S.UNCERTAIN
+        changes["softened"].append("currency")
+        changes["codes"].append(CURRENCY_ONLY_A_HINT)
+    return before, criteria, update
 
 
 def note_values(obj: SearchObjective, before: SearchCriteria, criteria: SearchCriteria, update: CriteriaUpdate,

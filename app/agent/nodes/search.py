@@ -36,7 +36,9 @@ def identify_item(deps: Dependencies, state: SearchState, runtime: Runtime[ChatC
             [Identification.model_validate(i) for i in state.get("identifications") or []],
             [Identification.model_validate(i) for i in state["photo_hypotheses"]])
     else:
-        found = deps.brain.identify(state["item_kind"], criteria, objective=objective.summary(),
+        # A currency they are not sure of is no fact to start from; their own words, which the model gets too, still say it.
+        facts = criteria.model_copy(update={"currency": None}) if "currency" in objective.soft_fields() else criteria
+        found = deps.brain.identify(state["item_kind"], facts, objective=objective.summary(),
                                     description=_customer_words(state))
         if found is None:  # the model failed: the hypotheses made from the same facts stay (a change of the
             # facts has dropped them already: apply_message), and the lookup works without any

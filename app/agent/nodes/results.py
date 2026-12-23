@@ -13,6 +13,7 @@ from app.agent.schemas import ResultRef
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
 from app.agent.state_view import (AFTER_RESULTS, PUBLISHED, analysis_of, criteria_of, drafted, on_screen, plans_left,
                                   shown)
+from app.domain.denomination import written_unit
 from app.domain.objective import SearchMode
 from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
@@ -205,10 +206,19 @@ def report_without_catalog(deps: Dependencies, state: SearchState, runtime: Runt
     return say(text)
 
 
+def _about_currency(state: SearchState) -> list[str]:
+    """Nothing to list: say what became of the currency after a corrected country, or that only the currency the customer
+    named keeps our model's own suggestions out."""
+    known, criteria = search_results.known_in_other_currency(state), criteria_of(state)
+    stated = criteria.currency or written_unit(criteria.denomination)
+    doubt = replies.OTHER_CURRENCY.format(kind=state["item_kind"], known=known, stated=stated) if known and stated else ""
+    return [line for line in (replies.currency_hint(state), doubt) if line]
+
+
 def report_no_results(state: SearchState) -> dict:
     if state.get("last_search", {}).get("no_plan_left"):
         return say(replies.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
-    text = replies.NO_RESULTS.format(kind=state["item_kind"])
+    text = "\n\n".join([replies.NO_RESULTS.format(kind=state["item_kind"]), *_about_currency(state)])
     if plans_left(state):
         text += "\n\n" + replies.MORE_SEARCH_OFFER
     return {**say(text), "phase": "describe" if state.get("phase") not in AFTER_RESULTS else state["phase"]}
@@ -224,6 +234,7 @@ def report_unconfirmed(state: SearchState) -> dict:
     text = replies.unconfirmed(len(considered), replies.describe_objective(objective, criteria_of(state),
                                                                            state["item_kind"], countries.name_of),
                                conflicts)
+    text = "\n\n".join([text, *_about_currency(state)])
     if plans_left(state):
         text += "\n\n" + replies.MORE_SEARCH_OFFER
     return {**say(text), "phase": "results" if state.get("published_revision") else "describe"}

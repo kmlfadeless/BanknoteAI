@@ -258,7 +258,19 @@ unspecified, unknown, unrestricted ("any"), required, preferred, excluded or unc
 value replaces an earlier status ("Actually Belarusian"); "forget the cow" removes a theme; "but not electric trains"
 excludes one (directional matching: "electric trains" is not "trains"). Uncertain and preferred values stay as hints
 (`SearchObjective.soft_fields`): the ranking counts a match but never a difference as a contradiction. "Actually I
-don't know the year" withdraws the value (unknown). Rejected items stay out of later searches; one comes back only
+don't know the year" withdraws the value (unknown).
+
+**A corrected country** ("a German 100 Mark note", then "sorry, I meant Austria") also reassesses the currency
+(`dialogue.reassess_currency`): it belonged to the country that was wrong, so it stays only as an uncertain hint, apart
+from the amount. The amount, the years and the design stay required, and the reply says once what became of the currency.
+- The analyzer is told what is known and may repeat it, so a currency counts as stated again only when the customer's own
+  words name it. Then it is required, whatever we know about the country.
+- Unchanged when the country is only made more exact (Germany, then the Weimar Republic) or when both can be right
+  (Russia, then Spitsbergen). An overview drops the currency: it names none of the other country's money.
+- A stated currency that contradicts a record of the same amount is named as the conflict ("currency", not "face value").
+  With nothing to list, the reply adds which currency our model knows for that country, marked as not verified.
+
+Rejected items stay out of later searches; one comes back only
 when a fact it was rejected under is later corrected, and the list says so. A whole currency overview rejected at
 once ("none of these") was rejected without its designs (summaries have none): a record whose own title or sides
 show a design clue named later comes back, the others stay out. The questions asked are recorded, so the

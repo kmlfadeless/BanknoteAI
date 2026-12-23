@@ -151,7 +151,7 @@ CONFIRMS = {Code.COUNTRY_MATCH: "country", Code.COUNTRY_RELATED: "country (relat
             "what is shown", Code.HYPOTHESIS_VALUE: "face value", Code.HYPOTHESIS_YEARS: "years",
             Code.HYPOTHESIS_COUNTRY: "country", Code.SIDE_FEATURE_MATCH: "a described feature"}
 CONTRADICTS = {Code.COUNTRY_CONFLICT: "country", Code.COUNTRY_EXCLUDED: "a country you ruled out",
-               Code.VALUE_CONFLICT: "face value", Code.YEARS_CONFLICT: "years", Code.NUMBER_CONFLICT:
+               Code.VALUE_CONFLICT: "face value", Code.UNIT_CONFLICT: "currency", Code.YEARS_CONFLICT: "years", Code.NUMBER_CONFLICT:
                "catalogue number", Code.HYPOTHESIS_VALUE_CONFLICT: "face value", Code.THEME_EXCLUDED:
                "a design you ruled out", Code.THEME_NOT_FOUND: "what is shown"}
 

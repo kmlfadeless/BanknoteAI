@@ -96,7 +96,11 @@ def test_an_unknown_issuer_is_no_evidence():
     ({"value": None}, {"value": 100.0}, ([Code.VALUE_UNKNOWN], 0, 0)),
     ({}, {"value": 50.0}, ([Code.VALUE_CONFLICT], 0, 1)),
     ({}, {"value": 50.0, "soft": frozenset({"denomination"})}, ([], 0, 0)),
-    ({"unit": "kopeks"}, {"value": 100.0, "unit": "rubles"}, ([Code.VALUE_CONFLICT], 0, 1)),  # same amount
+    ({"unit": "kopeks"}, {"value": 100.0, "unit": "rubles"}, ([Code.UNIT_CONFLICT], 0, 1)),  # same amount
+    ({"unit": "kopeks"}, {"value": 100.0, "unit": "rubles", "soft": frozenset({"currency"})},
+     ([Code.VALUE_MATCH], W.value, 0)),
+    ({"unit": "kopeks"}, {"value": 50.0, "unit": "rubles", "soft": frozenset({"currency"})},
+     ([Code.VALUE_CONFLICT], 0, 1)),
     ({"unit": None}, {"value": 100.0, "unit": "rubles"}, ([Code.VALUE_MATCH], W.value, 0))])
 def test_face_value(record_, customer, expected):
     assert tallied(ranking.value_evidence, made(**record_), Customer(**customer))[0] == expected

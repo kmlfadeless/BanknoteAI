@@ -235,6 +235,24 @@ NEAR_MISSES = ("I looked in the catalog, but the closest {items} not fit what yo
                "me more.")
 
 
+CURRENCY_ONLY_A_HINT = (
+    "You corrected the country, so I no longer require **{currency}** from your earlier description: it is only a hint now. "
+    "If it is printed on yours, tell me."
+)
+
+OTHER_CURRENCY = ("Our AI knows this {kind} only in **{known}**, not in **{stated}** (its own knowledge, not verified). Please "
+                  "check the currency or the country.")
+
+
+def currency_hint(state: dict) -> str:
+    """After a corrected country: what became of the currency named before. Empty in every other turn."""
+    from app.services.dialogue import CURRENCY_ONLY_A_HINT as CODE
+
+    currency = (state.get("criteria") or {}).get("currency")
+    codes = ((state.get("dialogue") or {}).get("turn") or {}).get("codes") or []
+    return CURRENCY_ONLY_A_HINT.format(currency=currency) if currency and CODE in codes else ""
+
+
 def unconfirmed(count: int, what: str, conflicts: list[str] | None = None) -> str:
     """UNCONFIRMED for one or several returned items. conflicts: what does not fit, when every one of them contradicts
     the customer."""
@@ -318,7 +336,7 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool, 
         intro, lines = _thematic_texts(refs, state, objective, name_of, unchecked)
     else:
         intro, lines = _identification_texts(refs, state, objective.required_themes())
-    lines = [_suggestions_line(refs), *lines, _reconsidered_line(refs),
+    lines = [_suggestions_line(refs), *lines, currency_hint(state), _reconsidered_line(refs),
              MORE_FITTING.format(count=no_room, s="s" if no_room == 1 else "", them="it" if no_room == 1 else "them")
              if no_room else "", MORE_SEARCH_OFFER if more else ""]
     return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}

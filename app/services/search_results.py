@@ -12,7 +12,7 @@ from app.agent import countries, lookup, picture_check, ranking_agent
 from app.agent.catalog import CatalogError, catalog_number, record_url
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN
-from app.domain.denomination import same_unit, stated_value, unit_of
+from app.domain.denomination import same_unit, stated_value, unit_of, written_unit
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import Code, Ranked, shows
 from app.services import budget, dialogue, evaluation, presentation
@@ -301,7 +301,7 @@ def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, obj
         unit = same_unit(unit_of(criteria.denomination), claimed_unit, candidate.unit_aliases)
         if ours is not None and theirs is not None and ours != theirs:
             out.append("face value")
-        elif unit is False:
+        elif unit is False and "currency" not in relaxed:
             out.append("currency")
     if "currency" not in relaxed and criteria.currency and "currency" not in out \
             and same_unit(criteria.currency, claimed_unit, candidate.unit_aliases) is False:
@@ -316,6 +316,17 @@ def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, obj
     if any(shows(t, depicts) for t in evaluation.theme_alternatives(objective.excluded_themes())):
         out.append("a design you ruled out")
     return out
+
+
+def known_in_other_currency(state: dict) -> str | None:
+    """Every hypothesis of our model fits the customer's facts but the currency ("100 Mark" from Austria): the currency it
+    knows instead. None when one fits, or something else differs too."""
+    objective, criteria = dialogue.objective_of(state), SearchCriteria(**state.get("criteria", {}))
+    candidates = [Identification(**i) for i in state.get("identifications") or []]
+    if not candidates or any(candidate_conflicts(c, criteria, objective, state["item_kind"]) != ["currency"]
+                             for c in candidates):
+        return None
+    return candidates[0].currency or written_unit(candidates[0].denomination)
 
 
 def ai_suggestions(candidates: list[Identification], covered: set[int], criteria: SearchCriteria,
@@ -351,7 +362,7 @@ def ai_suggestions(candidates: list[Identification], covered: set[int], criteria
     return out
 
 
-_DISAGREES = {Code.VALUE_CONFLICT: "the face value", Code.YEARS_CONFLICT: "the years",
+_DISAGREES = {Code.VALUE_CONFLICT: "the face value", Code.UNIT_CONFLICT: "the currency", Code.YEARS_CONFLICT: "the years",
               Code.COUNTRY_CONFLICT: "the country", Code.COUNTRY_EXCLUDED: "a country you ruled out",
               Code.THEME_EXCLUDED: "a design you ruled out", Code.SIDE_MISMATCH: "the side you named",
               Code.HYPOTHESIS_VALUE_CONFLICT: "the face value our AI expected",
