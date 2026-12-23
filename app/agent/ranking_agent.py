@@ -33,8 +33,6 @@ import json
 from dataclasses import dataclass, field
 from collections.abc import Callable
 
-from langsmith import traceable
-
 from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
@@ -43,6 +41,7 @@ from app.domain.denomination import compare_denominations, item_value, same_unit
 from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.services import budget
+from app.services.redaction import metadata_run
 from app.tools.builtin import RANKING_AGENT_TOOLS
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, listed_numbers
 
@@ -358,25 +357,18 @@ class RankRun:
                 "steps": self.steps}
 
 
-def _traced_inputs(inputs: dict) -> dict:
-    """What LangSmith gets as the ranking run's inputs: counts only (never the job, the context or the model)."""
-    job = inputs.get("job")
-    return {"results": len(getattr(job, "refs", None) or []), "with_photo": getattr(job, "photos", None) is not None,
-            "max_rounds": inputs.get("max_rounds", MAX_ROUNDS)}
-
-
-def _traced_outputs(rank_run: RankRun) -> dict:
-    """...and as its outputs: tool names, list numbers and outcomes (the developer log's view, no catalog data)."""
-    return rank_run.to_dict()
-
-
-@traceable(name="ranking_agent", run_type="chain", tags=["metadata_only"], process_inputs=_traced_inputs,
-           process_outputs=_traced_outputs)
 def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int = MAX_ROUNDS) -> RankRun:
-    """The shared loop (tool_loop.py) until `finish_ranking` or a limit. Tracing is off for the
-    model and tool calls (the results' names and years are in them); the run itself is traced with metadata only."""
-    from langsmith import tracing_context
+    """The shared loop (tool_loop.py) until `finish_ranking` or a limit. Nothing in it is traced, neither the model's
+    calls nor the program's own checks (the results' names and years are in them): LangSmith gets counts, and the
+    developer log's view of the outcome (tool names, list numbers)."""
+    inputs = {"results": len(job.refs), "with_photo": job.photos is not None, "max_rounds": max_rounds}
+    with metadata_run("ranking_agent", inputs) as span:
+        rank_run = _run(model, registry, context, job, max_rounds)
+        span.add_outputs(rank_run.to_dict())
+    return rank_run
 
+
+def _run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_rounds: int) -> RankRun:
     context.services["ranking"] = job
     offered = [n for n in RANKING_AGENT_TOOLS
                if not (n == "compare_with_photo" and job.photos is None)
@@ -409,15 +401,14 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: RankJob, max_r
     task = getattr(prompts, TASKS.get(job.objective.mode, "RANK_IDENTIFY"))
     loop = ToolLoop("ranking", model, tools, registry, context, prompts.RANKING_AGENT.format(task=task),
                     brief(job, comparison, reasons, checks), max_rounds)
-    with tracing_context(enabled=False):  # every model and tool call of the loop
-        while calls := loop.next_calls():
-            for call in calls:
-                result = loop.run_tool(call, refused="the ranking is finished" if job.order is not None else None)
-                rank_run.steps.append({"tool": result.name, "numbers": listed_numbers(result.args),
-                                       "outcome": result.status, **({"reason": result.code} if result.code else {})})
-            if job.order is not None:
-                loop.outcome = "ranked"
-                break
+    while calls := loop.next_calls():
+        for call in calls:
+            result = loop.run_tool(call, refused="the ranking is finished" if job.order is not None else None)
+            rank_run.steps.append({"tool": result.name, "numbers": listed_numbers(result.args),
+                                   "outcome": result.status, **({"reason": result.code} if result.code else {})})
+        if job.order is not None:
+            loop.outcome = "ranked"
+            break
     rank_run.outcome, rank_run.model_calls = loop.outcome, loop.model_calls
     return rank_run
 

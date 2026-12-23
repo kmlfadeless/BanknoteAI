@@ -259,8 +259,9 @@ names, list numbers, outcomes and time.
   errors lose the rejected input.
 - **Cross-site requests**: state-changing requests signed in by the session cookie must come from the site's own
   pages (`auth._same_origin`: `Origin`, `Sec-Fetch-Site`). The Android app (Bearer token) is not affected.
-- **LangSmith**: the shared client is created at app start with redacting `hide_inputs`, `hide_outputs` and
-  `hide_metadata` hooks. Traces are not deleted with a chat or an account; keep the destination on the base
+- **LangSmith**: the shared client is created at app start with redacting `hide_inputs`, `hide_outputs`,
+  `hide_metadata` and `anonymizer` hooks (the last also covers an error's message and traceback). A metadata-only run
+  records only the type of its error (`redaction.metadata_run`). Traces are not deleted with a chat or an account; keep the destination on the base
   (shortest) retention and add no feedback or annotations to customer traces (those extend retention).
 - **nginx**: configured in the infrastructure repository, see [nginx-logging.md](nginx-logging.md).
 - **Tests**: `tests/test_redaction.py` checks this with synthetic sentinel secrets.

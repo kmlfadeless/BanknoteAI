@@ -32,7 +32,8 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.agent import countries, evidence, prompts
 from app.agent.schemas import CriteriaUpdate, Identification, SideDescription, ValueText, Year
-from app.domain.images import MAX_BYTES, MAX_IMAGES, MAX_PIXELS, MAX_HEAVY_PIXELS, decode, reduced_jpeg, shrink
+from app.domain.images import MAX_BYTES, MAX_HEAVY_PIXELS, MAX_IMAGES, MAX_PIXELS, decode, reduced_jpeg, shrink
+from app.services.redaction import metadata_run
 
 log = logging.getLogger(__name__)
 
@@ -229,7 +230,6 @@ class VisionAnalyzer:
 
     def read(self, photo_b64: str, kind: str, config: dict | None = None) -> PhotoReading:
         from langchain_core.messages import HumanMessage, SystemMessage
-        from langsmith import tracing_context
 
         from app.agent.llm import compact_schema
 
@@ -240,8 +240,7 @@ class VisionAnalyzer:
                                           {"type": "image_url",
                                            "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"}}])]
         with _metadata_run("vision_read_photo", config, {"kind": kind, "photos": 1}) as span:
-            with tracing_context(enabled=False):  # the photo would be in the trace
-                answer = reader.invoke(messages, config=config)
+            answer = reader.invoke(messages, config=config)  # not traced: the photo would be in the trace
             reading = PhotoReading.model_validate(answer) if answer else \
                 PhotoReading(problem="it could not be analysed just now", failure="no_answer")
             span.add_outputs({"read": reading.problem is None})
@@ -251,7 +250,6 @@ class VisionAnalyzer:
         """ONE call: which of the reference pictures (base64 JPEG) show the item of the customer's photos. The
         indexes (from 0) of those that do. Never traced (the photos would be in the trace)."""
         from langchain_core.messages import HumanMessage, SystemMessage
-        from langsmith import tracing_context
 
         from app.agent.llm import NoAnswer, compact_schema
 
@@ -265,8 +263,7 @@ class VisionAnalyzer:
         messages = [SystemMessage(prompts.SAME_NOTE_SYSTEM.format(kind=kind)), HumanMessage(content=content)]
         with _metadata_run("vision_same_note", config,
                            {"kind": kind, "photos": len(photos), "references": len(references)}) as span:
-            with tracing_context(enabled=False):  # the photos and pictures would be in the trace
-                answer = reader.invoke(messages, config=config)
+            answer = reader.invoke(messages, config=config)  # not traced
             if answer is None:  # not "no picture matches": the caller reports the check as not made
                 raise NoAnswer
             same = SameNote.model_validate(answer).same
@@ -276,14 +273,11 @@ class VisionAnalyzer:
 
 
 def _metadata_run(name: str, config: dict | None, inputs: dict):
-    """A LangSmith run that only says a vision call happened: counts in, counts out, time and errors; never a
-    picture or a reading, and the prompt version. The caller's chat (config metadata `thread_id`) puts it in the
+    """A LangSmith run that only says a vision call happened: counts in, counts out, time and the type of an error, and
+    the prompt version; never a picture or a reading. The caller's chat (config metadata `thread_id`) puts it in the
     chat's thread."""
-    from langsmith import trace
-
     thread = ((config or {}).get("metadata") or {}).get("thread_id")
-    return trace(name, run_type="chain", inputs=inputs, tags=["metadata_only"],
-                 metadata={"prompt_version": prompts.version()} | ({"thread_id": thread} if thread else {}))
+    return metadata_run(name, inputs, {"prompt_version": prompts.version()} | ({"thread_id": thread} if thread else {}))
 
 
 # --- From readings to the search ---------------------------------------------------------------------------------

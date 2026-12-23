@@ -2,6 +2,7 @@
 That version 1.0.0 is what the Python constants were: tests/test_prompt_inputs.py."""
 
 import shutil
+from contextlib import nullcontext
 
 import pytest
 
@@ -151,9 +152,10 @@ def test_langsmith_runs_carry_the_version(monkeypatch):
     use(monkeypatch, "1.0.0")
     assert ChatService._trace_config("c-1")["metadata"] == {"thread_id": "c-1", "prompt_version": "1.0.0"}
     seen = []
-    monkeypatch.setattr("langsmith.trace", lambda name, **run: seen.append(run["metadata"]))
-    vision._metadata_run("vision_read_photo", {"metadata": {"thread_id": "c-1"}}, {})
-    vision._metadata_run("vision_read_photo", None, {})
+    monkeypatch.setattr("langsmith.trace", lambda name, **run: seen.append(run["metadata"]) or nullcontext())
+    for caller in ({"metadata": {"thread_id": "c-1"}}, None):
+        with vision._metadata_run("vision_read_photo", caller, {}):
+            pass
     assert seen == [{"prompt_version": "1.0.0", "thread_id": "c-1"}, {"prompt_version": "1.0.0"}]
 
 
