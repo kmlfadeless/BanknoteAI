@@ -38,6 +38,8 @@ staged changes, and a finding stops the commit:
   `winget install Gitleaks.Gitleaks`). If it is not installed or the system blocks it, the official Docker image is
   used, pinned by digest. With neither, the commit stops. The container sees only the repository folder, so a linked
   worktree, an index or objects outside `.git` need the native one; the commit stops otherwise.
+- The output is redacted everywhere. A scan of the history stops in a shallow clone, where it would read only the few commits
+  that are there and pass; CI checks out with `fetch-depth: 0`.
 - Made-up credentials in tests are allowed one by one in `.gitleaks.toml`, for the hook and for CI.
 - CI scans the full history again (`scripts/secrets.sh history`), so a skipped hook does not let a secret through to an image. **A secret that was
   pushed is exposed all the same: revoke it**, removing the commit is not enough.

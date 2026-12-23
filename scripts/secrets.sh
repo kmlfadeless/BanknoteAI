@@ -4,10 +4,16 @@
 #   (nothing)   the staged changes: the pre-commit hook. Any failure stops the commit.
 #   history     every commit: CI (.github/workflows/deploy.yml)
 #   all         every commit, the staged changes and the other changes of tracked files (`make secrets`, `make review`)
+# `history` and `all` need every commit: they stop in a shallow clone (CI: `fetch-depth: 0`), where they would pass unread.
 # Usage: sh scripts/secrets.sh [history|all]
 set -eu
 cd "$(dirname "$0")/.."
 IMAGE=zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+if [ -n "${1-}" ] && [ -s .git/shallow ]; then
+  echo "shallow clone: the whole history is needed (git fetch --unshallow)" >&2
+  exit 1
+fi
+
 OPTIONS="--redact --no-banner --verbose --config .gitleaks.toml ."
 case "${1-}" in
   "") set -- "--pre-commit --staged" ;;

@@ -83,5 +83,19 @@ def test_every_scan_runs_and_one_finding_is_enough_to_fail(repo):
     assert run.returncode == 1 and run.stdout.count("scan\n") == 3
 
 
+@pytest.mark.parametrize("args, code", [((), 0), (("history",), 1), (("all",), 1)])
+def test_the_history_of_a_shallow_clone_is_refused(repo, args, code):
+    """Gitleaks would read the few commits that are there and pass."""
+    (repo / ".git/shallow").write_text("0" * 40 + "\n")
+    run = scan(repo, *args)
+    assert run.returncode == code and ("--redact" in run.stdout) is not bool(code)
+
+
+def test_the_output_is_always_redacted(repo):
+    for args in ((), ("history",), ("all",)):
+        calls = scan(repo, *args).stdout.split("\ngit\n")[1:]
+        assert calls and all("--redact" in call.splitlines() for call in calls)
+
+
 def test_an_unknown_scope_is_refused(repo):
     assert scan(repo, "everything").returncode == 2

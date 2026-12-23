@@ -235,7 +235,9 @@ def test_the_checks_come_before_a_release_and_a_run_on_main_is_never_cancelled()
     order = ["Secret scan (all commits)", "Build", "Checks and tests", "Check that the app starts", "Save the image"]
     assert [n for n in names if n in order] == order
     steps = {step["name"]: step for step in workflow["jobs"]["image"]["steps"] if "name" in step}
-    assert not any("continue-on-error" in steps[name] for name in order)
+    assert not any("continue-on-error" in steps[name] or "if" in steps[name] for name in order[:-1])
+    [checkout] = [step for step in workflow["jobs"]["image"]["steps"] if "checkout" in step.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 0 and steps[order[0]]["run"] == "sh scripts/secrets.sh history"
     checks = steps["Checks and tests"]["run"]
     assert "scripts/check.sh lint" in checks and "sh scripts/test-offline.sh ||" in checks  # without arguments: all tests
     assert steps["Build the test image"]["with"]["cache-to"].startswith(f"${{{{ {on_main} && ")  # a branch never writes it
