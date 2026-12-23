@@ -8,7 +8,7 @@ development dependencies and run in the test image; settings are in `pyproject.t
 
 | Command | Tools | In CI |
 |---|---|---|
-| `make review` | all of the below that change nothing: `lint`, `secrets`, `quality-report`, `audit`. Every check runs, also after one that failed; it fails when `lint` or `secrets` does | – |
+| `make review` | all of the below that change nothing: `lint`, `secrets`, `quality-report`, `audit`. Every check runs, also after one that failed (`scripts/review.sh`), and a summary ends the output; it fails when `lint` or `secrets` does | – |
 | `make lint` | Ruff (unused code, common mistakes, security, complexity), Pylint R0801 (duplicated code), mypy (types), and the check of `config.yaml` and all prompt versions | **blocks** |
 | `make typecheck` | only mypy, a part of `make lint` | – |
 | `make secrets` | Gitleaks: secrets in the whole git history, the staged changes and the other changes of tracked files. A file git does not know yet is scanned when it is staged | **blocks** (the history), before the image is built |

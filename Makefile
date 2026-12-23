@@ -4,7 +4,7 @@ endif
 APP_PORT ?= 5000
 
 .PHONY: help start stop restart logs build test test-unit test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
-	knowledge lock lint typecheck lint-fix quality-report secrets audit review review-checks hooks hooks-run
+	knowledge lock lint typecheck lint-fix quality-report secrets audit review hooks hooks-run
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
 help:
@@ -111,7 +111,7 @@ llm-budget-reset:
 
 # Static analysis with the tools of the test image, on the mounted working copy (scripts/check.sh, settings in
 # pyproject.toml). Rebuild the test image after a change of the dependencies: `audit` checks what is installed in it.
-lint typecheck lint-fix quality-report audit review-checks: export MSYS_NO_PATHCONV := 1
+lint typecheck lint-fix quality-report audit: export MSYS_NO_PATHCONV := 1
 CHECK_RUN = docker run --rm -v "$(CURDIR):/app" -w /app
 
 lint:
@@ -132,18 +132,13 @@ audit:
 secrets:
 	sh scripts/secrets.sh all
 
-# Everything that is checked without running the app or its tests. --keep-going: every check runs, also after one that
-# failed; the exit code is that of `lint` and `secrets`. As in CI, known vulnerabilities (`audit`) and the quality report
-# are shown and fail nothing.
+# Everything that is checked without running the app or its tests: all of it, also after a check that failed.
 review:
-	@$(MAKE) --no-print-directory --keep-going review-checks
-
-review-checks: lint secrets quality-report
-	-$(CHECK_RUN) banknoteai-test sh scripts/check.sh audit
+	sh scripts/review.sh
 
 # Git hooks: the same checks before a commit (.pre-commit-config.yaml), with the local uv instead of Docker.
 ifeq ($(OS),Windows_NT)
-hooks hooks-run secrets: export PATH := $(PATH);C:\Program Files\Git\bin
+hooks hooks-run secrets review: export PATH := $(PATH);C:\Program Files\Git\bin
 endif
 hooks:
 	sh scripts/hooks.sh install
