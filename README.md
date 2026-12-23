@@ -61,7 +61,7 @@ Worked examples: [docs/examples.md](docs/examples.md).
 | Web | Flask, Jinja templates and plain JavaScript (`app/templates/`, `app/static/`), gunicorn |
 | Agents | LangGraph (dialogue graph, PostgreSQL checkpointer), LangChain (`@tool`, `bind_tools`, `create_agent`, middleware) |
 | Models | OpenRouter (OpenAI-compatible API): a default model plus an allowlist the customer chooses from |
-| Data | PostgreSQL 17 (psycopg 3); without `DATABASE_URL` everything is kept in memory |
+| Data | PostgreSQL 19 (psycopg 3); without `DATABASE_URL` everything is kept in memory |
 | Images | Pillow, OpenCV (local photo comparison) |
 | External data | Numista API, Wikimedia Commons, optionally Smithsonian Open Access, Tavily and OpenRouter web search |
 | Observability | LangSmith (optional), redacted logs, a developer log per chat |
