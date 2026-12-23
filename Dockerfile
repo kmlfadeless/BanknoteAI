@@ -6,7 +6,7 @@
 #   deps        the locked production packages in /opt/venv
 #   deps-dev    the same plus the development packages (pytest)
 #   app         the app: no uv, no development packages
-#   test        `app` plus the development packages (`make test-image`, CI)
+#   test        `app` plus the development packages, the tests and the scripts (`make test-image`, CI)
 #   production  the default target: exactly `app`
 #
 # The virtual environment is /opt/venv, outside /app: docker compose and the test scripts mount the repository over
@@ -56,7 +56,9 @@ WORKDIR /app
 
 COPY --from=deps /opt/hf /opt/hf
 COPY --from=deps /opt/venv /opt/venv
-COPY . .
+# Only what the app needs at run time. Tests, scripts and build files are in the `test` stage only.
+COPY config.py config.yaml wsgi.py ./
+COPY app ./app
 
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin app
 USER 10001:10001
@@ -79,6 +81,7 @@ CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "
 FROM app AS test
 COPY --from=deps-dev /opt/venv /opt/venv
 USER root
+COPY . .
 HEALTHCHECK NONE
 
 # Last, so a plain `docker build .` and docker compose build it.

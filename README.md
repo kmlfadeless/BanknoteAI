@@ -44,7 +44,8 @@ Worked examples: [docs/examples.md](docs/examples.md).
 ## Website and Android app
 
 - **Website:** https://banknote.lozhkin.dev is deployed from the `main` branch: GitHub Actions
-  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Publishing the image and
+  (`.github/workflows/deploy.yml`) builds, tests and deploys every push to `main`. Only the
+  publishing job may write packages: it pushes the tested image and runs none of the repository's code. Publishing and
   deploying run only in this repository (`kmlfadeless/BanknoteAI`); a copy elsewhere, such as a fork, builds, tests
   and checks the start-up only. Work on another branch reaches the site only once it is merged into `main` and that
   deployment has succeeded.
@@ -142,7 +143,8 @@ make help                 # every command
 
 `make stop`, `make restart`, `make logs` and `make build` manage the containers. `make knowledge` validates the
 reference data and builds the retrieval index offline. Without `OPENROUTER_API_KEY` the chat pages say the assistant
-is not configured. Without `FLASK_SECRET_KEY` the app starts only with `FLASK_DEBUG=1` (or in tests).
+is not configured. `FLASK_SECRET_KEY` must be at least 32 random characters: with none, a short one or the placeholder of `.env.example`
+the app starts only with `FLASK_DEBUG=1` (or in tests). The local app answers on this computer only (`127.0.0.1`).
 
 ### Dependencies
 
@@ -219,8 +221,8 @@ make test-integration     # graph, chat service, web app and a throwaway Postgre
 Both run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
 is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models are scripted and HTTP sessions are
 fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the same
-script, with the database, on the code inside the production image plus the development packages (the Dockerfile's `test`
-stage).
+script, with the database, on the production image plus the development packages, tests and scripts (the Dockerfile's
+`test` stage). The production image has the app only.
 
 **Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
 installs pre-commit hooks with the same checks plus secret detection (needs uv, and Gitleaks or Docker).

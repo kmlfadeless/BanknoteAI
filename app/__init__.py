@@ -7,12 +7,30 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from config import RETIRED_VARIABLES, SETTINGS, Config
 
 
+# Keys that are no secret: .env.example's and the ones of this repository's own runs.
+PUBLIC_KEYS = {"change-me", "changeme", "dev-insecure-key", "secret", "test"}
+MIN_KEY_LENGTH = 32
+
+
+def check_secrets(settings: dict) -> None:
+    """Production does not start with a session key or a database password that others know or could guess: with the key
+    anyone could sign a session cookie for any account. The message never shows the value."""
+    key = settings.get("SECRET_KEY") or ""
+    if not key:
+        raise RuntimeError("FLASK_SECRET_KEY is not set")
+    if key.strip().lower() in PUBLIC_KEYS or len(key.strip()) < MIN_KEY_LENGTH:
+        raise RuntimeError(f"FLASK_SECRET_KEY is a placeholder or shorter than {MIN_KEY_LENGTH} characters: set a long "
+                           "random string (see .env.example)")
+    if ":change-me@" in (settings.get("DATABASE_URL") or ""):
+        raise RuntimeError("DATABASE_URL has the placeholder password of .env.example")
+
+
 def create_app(config_class: type = Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config_class)
-    if not app.config.get("SECRET_KEY"):
-        if not (app.debug or app.testing):  # a public default key would let anyone forge a session cookie
-            raise RuntimeError("FLASK_SECRET_KEY is not set")
+    if not (app.debug or app.testing):
+        check_secrets(app.config)
+    elif not app.config.get("SECRET_KEY"):
         app.config["SECRET_KEY"] = "dev-insecure-key"  # noqa: S105 (debug and tests only)
 
     # In production the app runs behind a reverse proxy that terminates HTTPS.

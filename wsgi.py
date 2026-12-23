@@ -6,4 +6,4 @@ app = create_app()
 
 if __name__ == "__main__":
     # Local run (e.g. from PyCharm): python wsgi.py
-    app.run(host="0.0.0.0", port=int(os.environ.get("APP_PORT", "5000")))  # noqa: S104 (local run only)
+    app.run(host="127.0.0.1", port=int(os.environ.get("APP_PORT", "5000")))

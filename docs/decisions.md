@@ -161,7 +161,7 @@ configuration.
 **D26. Fewer settings, safe defaults.**
 Settings with one sensible value became code: every role uses the default model, reasoning is "low", the
 Wikimedia Commons User-Agent is built from the app's name and contact, and the session key must be set
-(`FLASK_SECRET_KEY`): without it the app does not start in production. A daily limit of AI model calls per
+(`FLASK_SECRET_KEY`): without it, or with a short or placeholder one, the app does not start in production. A daily limit of AI model calls per
 customer (`limits.model_calls.customer_daily`, 150) protects the OpenRouter key.
 *Why:* every setting is a way to misconfigure production; a missing key must stop a deploy, not weaken it.
 
