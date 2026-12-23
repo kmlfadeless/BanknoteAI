@@ -46,6 +46,30 @@ staged changes, and a finding stops the commit:
 - `make hooks-run` runs all hooks on all files. Gitleaks then still looks at staged changes only.
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.
 
+## GitHub Actions
+
+`.github/workflows/deploy.yml` runs for pull requests to `main`, pushes to `main` and `renovate/**`, and by hand.
+
+| Job | Does | When |
+|---|---|---|
+| `image` | secret scan, then build, then the tests with lint, types and the reports beside them, then a start with the production settings | every run |
+| `publish` | pushes the image that was tested (the same image id); runs no code of the repository | `main` only |
+| `deploy` | deploys that image, then a smoke test | `main` only |
+
+- **Blocking:** the secret scan, lint, types, tests, and the start of the app. Nothing is published or deployed after one of them
+  failed. **Advisory:** the quality report and the dependency audit, on the run's summary page.
+- **One job for all checks:** GitHub bills every job as whole minutes, and a second job would have to build the image
+  again. The runner has two processors, so the tests and the other checks run at the same time.
+- **Docker layers** are kept in GitHub's cache. The packages are installed again only when `pyproject.toml`, `uv.lock`,
+  the `Dockerfile` or the base image changes; the base image is asked for in every run. Only `main` writes the cache.
+- **Cancelled:** a newer push to a pull request or a `renovate/**` branch cancels the older run. A run on `main` is
+  never cancelled, and deployments wait for each other.
+- The two jobs that handle the image switch Docker to its containerd image store. Without it Docker could not use that
+  cache, and `publish` would upload every layer each time.
+
+To check a change of the workflow without a push:
+`docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint` (in Git Bash with `MSYS_NO_PATHCONV=1`).
+
 ## Rules
 
 - **Complexity:** a function may have a cyclomatic complexity of at most 15 (Ruff C901). Do not add a

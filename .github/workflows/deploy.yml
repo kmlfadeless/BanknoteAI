@@ -1,6 +1,6 @@
 # Deployment of the main branch to https://banknote.lozhkin.dev (Contabo VPS)
 #
-#   every push / pull request to main -> scan for secrets, build the image, run the tests, check that the app starts (no secrets)
+#   every push / pull request to main -> scan for secrets, build the image, checks and tests, does the app start (no secrets)
 #   push to renovate/** (Renovate)    -> the same checks; Renovate opens the pull request only when they passed
 #   push to main (+ manual run)       -> image to GHCR, deploy over SSH to the VPS, smoke test
 #
@@ -22,95 +22,123 @@ on:
 permissions:
   contents: read
 
-# A newer push to a renovate/** branch replaces its running checks. Every other run has a group of its own.
+# A newer push to a pull request or a renovate/** branch replaces its running checks. A run on main has a group of its
+# own: it is never cancelled, and neither is its deployment.
 concurrency:
-  group: checks-${{ startsWith(github.ref, 'refs/heads/renovate/') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/renovate/') }}
+  group: checks-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   IMAGE: ghcr.io/kmlfadeless/banknoteai
 
 jobs:
-  # Blocking: no image is built, published or deployed when it fails. Gitleaks scans the whole git history (a few
-  # seconds); rules and allowed made-up values: .gitleaks.toml.
+  # Everything that is checked, in one job: a second one would wait for a runner, check out and build again, and GitHub
+  # bills every job as whole minutes.
   # A pull request from a renovate/** branch of this repository was checked by the push of the same commit: this job is
   # skipped, and with it the jobs that need it.
-  secrets-scan:
-    name: Secret scan
+  image:
+    name: Build and test the image
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name != github.repository ||
       !startsWith(github.head_ref, 'renovate/')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # The image pinned by digest in scripts/secrets.sh, the only place with the version. Findings fail the job; secrets
-      # are redacted in the output.
-      - name: gitleaks (all commits)
-        run: |
-          set -euo pipefail
-          image="$(sed -n 's/^IMAGE=//p' scripts/secrets.sh)"
-          [[ "${image}" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "::error::no pinned gitleaks image in scripts/secrets.sh"; exit 1; }
-          docker run --rm --network none -v "${PWD}:/repo:ro" -w /repo "${image}" \
-            git --redact --verbose --no-banner --config .gitleaks.toml .
-
-  image:
-    name: Build and test the image
-    needs: secrets-scan
-    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # No summary and no uploaded record of the builds.
+      DOCKER_BUILD_SUMMARY: "false"
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     outputs:
       id: ${{ steps.save.outputs.id }}
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0 # the secret scan reads every commit
           persist-credentials: false
 
-      - name: Build
+      # Blocking, and first: with a finding no image is built, published or deployed. Secrets are redacted in the output.
+      - name: Secret scan (all commits)
+        run: sh scripts/secrets.sh history
+
+      # Docker's containerd image store: only with it can a build use the cache below, and an image keeps its layers
+      # byte for byte when it is saved, loaded and pushed, so that `publish` uploads only the layers GHCR does not have.
+      - &image-store
+        name: Use Docker's containerd image store
         run: |
           set -euo pipefail
-          docker build --pull \
-            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --label "org.opencontainers.image.description=BanknoteAI" \
-            -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:main" .
+          config=/etc/docker/daemon.json
+          { [ -s "${config}" ] && cat "${config}" || echo '{}'; } |
+            jq '.features["containerd-snapshotter"] = true' > "${RUNNER_TEMP}/daemon.json"
+          sudo install -m 644 "${RUNNER_TEMP}/daemon.json" "${config}"
+          sudo systemctl restart docker
+          [[ "$(docker info --format '{{.DriverStatus}}')" == *io.containerd.snapshotter* ]] ||
+            { echo "::error::Docker does not use the containerd image store"; exit 1; }
+
+      # The layers come from the cache as long as their inputs are the same: the base image (asked for again by `pull`),
+      # pyproject.toml and uv.lock for the packages, the app's files for the rest.
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          pull: true
+          load: true
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.description=BanknoteAI
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:main
+          cache-from: type=gha
 
       # The `test` stage is the image above plus the locked development packages, the tests and the scripts; it is never
-      # pushed.
+      # pushed. Only main writes the cache (of both images): the branches read it.
       - name: Build the test image
-        run: docker build --target test -t banknoteai-test .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: test
+          load: true
+          provenance: false
+          tags: banknoteai-test
+          cache-from: type=gha
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
-      # Blocking: Ruff and duplicated code (docs/code-quality.md).
-      - name: Lint
-        run: docker run --rm --network none banknoteai-test sh scripts/check.sh lint
-
-      # Blocking: all offline tests, on the code in the image, without internet and with a throwaway PostgreSQL of the
-      # version in docker-compose.yml.
-      - name: Tests (unit and integration, offline)
+      # The runner has two processors: the tests use one, the other checks run one after another on the second.
+      #   blocking   lint and types; all offline tests, on the code in the image, without internet and with a throwaway
+      #              PostgreSQL of the version in docker-compose.yml. Both finish, also when the other one failed.
+      #   advisory   the quality report and the dependency audit, on the run's summary page. A newly published
+      #              vulnerability must not stop an unrelated deployment.
+      - name: Checks and tests
         env:
           BANKNOTEAI_TEST_AS_BUILT: "1"
-        run: sh scripts/test-offline.sh
-
-      # Advisory: both only report, on the run's summary page. A newly published vulnerability must not stop an
-      # unrelated deployment.
-      - name: Quality report (advisory)
-        continue-on-error: true
         run: |
-          { echo '## Quality report (advisory)'; echo '```'
-            docker run --rm --network none banknoteai-test sh scripts/check.sh report
-            echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          set +e -uo pipefail # every check runs and reports, also after one that failed
+          check() { docker run --rm "$@" > "${RUNNER_TEMP}/$name.log" 2>&1; echo "$?" > "${RUNNER_TEMP}/$name.exit"; }
+          {
+            name=lint check --network none banknoteai-test sh scripts/check.sh lint
+            name=report check --network none banknoteai-test sh scripts/check.sh report
+            name=audit check banknoteai-test sh scripts/check.sh audit
+          } &
+          failed=0
+          echo "::group::Tests (unit and integration, offline)"
+          sh scripts/test-offline.sh || failed=1
+          echo "::endgroup::"
+          [ "${failed}" = 0 ] || echo "::error::the tests failed"
+          wait
+          code() { cat "${RUNNER_TEMP}/$1.exit" 2> /dev/null || echo "did not run"; }
 
-      - name: Dependency audit (advisory)
-        continue-on-error: true
-        run: |
-          result=0
-          docker run --rm banknoteai-test sh scripts/check.sh audit > audit.txt 2>&1 || result=$?
-          { echo '## Dependency audit (advisory)'; echo '```'; cat audit.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
-          [ "${result}" = 0 ] || echo "::warning::pip-audit reported vulnerabilities or could not run: see the summary"
+          echo "::group::Lint and types"
+          cat "${RUNNER_TEMP}/lint.log"
+          echo "::endgroup::"
+          [ "$(code lint)" = 0 ] || { echo "::error::lint or types failed"; failed=1; }
+
+          for part in "report:Quality report" "audit:Dependency audit"; do
+            { echo "## ${part#*:} (advisory)"; echo '```'; cat "${RUNNER_TEMP}/${part%%:*}.log"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          done
+          [ "$(code audit)" = 0 ] || echo "::warning::pip-audit reported vulnerabilities or could not run: see the summary"
+          exit "${failed}"
 
       # The production settings (read-only file system, uid 10001, no debug): the container must become healthy.
       - name: Check that the app starts
@@ -133,7 +161,7 @@ jobs:
           github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          docker save "${IMAGE}:${GITHUB_SHA}" | gzip -1 > image.tar.gz
+          docker save --output image.tar "${IMAGE}:${GITHUB_SHA}" # its layers are compressed already
           echo "id=$(docker image inspect --format '{{.Id}}' "${IMAGE}:${GITHUB_SHA}")" >> "${GITHUB_OUTPUT}"
 
       - name: Hand the image over
@@ -143,7 +171,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: image
-          path: image.tar.gz
+          path: image.tar
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
@@ -162,6 +190,8 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     steps:
+      - *image-store
+
       - uses: actions/download-artifact@v8
         with:
           name: image
@@ -173,7 +203,7 @@ jobs:
           TESTED_ID: ${{ needs.image.outputs.id }}
         run: |
           set -euo pipefail
-          docker load --input image.tar.gz
+          docker load --input image.tar
           id="$(docker image inspect --format '{{.Id}}' "${IMAGE}:${GITHUB_SHA}")"
           [ -n "${TESTED_ID}" ] && [ "${id}" = "${TESTED_ID}" ] || { echo "::error::not the tested image"; exit 1; }
           docker tag "${IMAGE}:${GITHUB_SHA}" "${IMAGE}:main"

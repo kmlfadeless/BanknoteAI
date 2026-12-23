@@ -224,6 +224,24 @@ def test_only_the_publishing_job_may_write_and_it_runs_no_code_of_the_repository
     assert jobs["publish"]["needs"] == "image" and jobs["deploy"]["needs"] == "publish"
 
 
+@pytest.mark.skipif(not (ROOT / ".github").is_dir(), reason="not in the image: checked in the repository's test runs")
+def test_the_checks_come_before_a_release_and_a_run_on_main_is_never_cancelled():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    on_main = "github.ref == 'refs/heads/main'"
+    assert workflow["concurrency"] == {"group": f"checks-${{{{ {on_main} && github.run_id || github.ref }}}}",
+                                       "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}"}
+    assert workflow["jobs"]["deploy"]["concurrency"] == {"group": "banknote-production", "cancel-in-progress": False}
+    names = [step.get("name", "") for step in workflow["jobs"]["image"]["steps"]]
+    order = ["Secret scan (all commits)", "Build", "Checks and tests", "Check that the app starts", "Save the image"]
+    assert [n for n in names if n in order] == order
+    steps = {step["name"]: step for step in workflow["jobs"]["image"]["steps"] if "name" in step}
+    assert not any("continue-on-error" in steps[name] for name in order)
+    checks = steps["Checks and tests"]["run"]
+    assert "scripts/check.sh lint" in checks and "sh scripts/test-offline.sh ||" in checks  # without arguments: all tests
+    assert steps["Build the test image"]["with"]["cache-to"].startswith(f"${{{{ {on_main} && ")  # a branch never writes it
+    assert "cache-to" not in steps["Build"]["with"] and "push" not in steps["Build"]["with"]
+
+
 def test_a_customer_gets_a_daily_limit_of_ai_model_calls():
     from app.services.quota import InMemoryModelAllowance, QuotaRefused
 
