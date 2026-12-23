@@ -73,7 +73,7 @@ def status_label(ref: ResultRef) -> str:
         parts.append("something you described does not fit")
     elif ref.verification == "unverified":
         parts.append("not verified")
-    theme = {"verified": "theme shown in the catalog description",
+    theme = {"verified": "theme named or described in the catalog",
              "reference": "theme from our sourced notes, not checked in the catalog",
              "hypothesis": "theme not verified (our AI's assumption)",
              "unverified": "theme not verified", "not_found": "theme not mentioned in the catalog description"}

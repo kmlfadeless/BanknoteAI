@@ -7,7 +7,7 @@ with the record in short-term memory (`ItemDetails.match`). The saved reference 
 from __future__ import annotations
 
 from app.agent import countries
-from app.agent.catalog import catalog_number, words
+from app.agent.catalog import catalog_number, is_zero_euro, words
 from app.domain import ranking
 from app.domain.denomination import item_value, stated_value, unit_of, unit_of_record
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
@@ -40,7 +40,8 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
         if text.strip() or s.colors:
             side_words.append((s.claimed_side, words(text) or words(" ".join(s.colors))))
     return Customer(
-        countries=list(criteria.countries), related=list(criteria.related_countries), regions=list(criteria.regions),
+        countries=[c for c in criteria.countries if c != countries.ZERO_EURO],
+        collection=countries.ZERO_EURO if countries.ZERO_EURO in criteria.countries else None, related=list(criteria.related_countries), regions=list(criteria.regions),
         excluded=list(criteria.excluded_countries), value=stated_value(criteria.denomination),
         unit=unit_of(criteria.denomination),
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
@@ -99,7 +100,7 @@ def record_from(item: ItemDetails) -> Record:
                  "reverse": words(item.reverse) | stems(item.reverse)}
     number = item.catalog_ids.pick if item.kind == "banknote" else item.catalog_ids.krause
     return Record(
-        item_id=item.id, country=code, country_in_regions=set(entry.regions) if entry else set(),
+        item_id=item.id, country=code, collection=countries.ZERO_EURO if is_zero_euro(item) else None, country_in_regions=set(entry.regions) if entry else set(),
         related_to=set(entry.related) if entry else set(),
         value=item_value(item.denomination, item.title, countries.long_scale(item.country)),
         years=ranking.years_of(item.years), currency_words=words(f"{item.currency} {item.title}"), sides=sides,

@@ -217,8 +217,9 @@ explains honestly that there is not enough to search (`explain_insufficient`, wi
   (`search_results.candidate_conflicts`) is not offered.
 - **Check in catalog** (a button under an AI suggestion, `verify_candidate`): ONE targeted lookup for that
   suggestion (its own catalogue number, else its country's page for its years; never a text search), free when the
-  same page is still in short-term memory. The card is updated in place with the matched record's N#, what it
-  confirms and what it contradicts, or "not found in the catalog".
+  same page is still in short-term memory. The card is updated in place with the matched record's N# and what it
+  confirms, or "not found in the catalog". A record that contradicts what the customer said is not linked: the reply
+  says what does not fit.
 
 Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-and-catalog-matches-one-result-list-search_resultsai_suggestions-verify_candidate).
 
@@ -291,8 +292,9 @@ hour), so the ranking compares both sides. `state["clarification"]` records what
 
 - The customer's certain words beat our model's readings; a hedged place ("I think it is German") stays uncertain;
   uncertain and preferred values only order the list, never contradict.
-- A record that contradicts the customer's fact (a 1 ruble coin for "1 kopeika") is only considered while another
-  record fits without contradiction; with nothing that fits, near misses are shown with their conflicts.
+- A record that contradicts the customer's fact (a 1 ruble coin for "1 kopeika") is never listed as a match or saved in
+  Found, also when nothing else fits. The review agent learns what did not fit; the customer can ask to see the
+  others. Only the record of their own catalogue number is shown, with its conflicts, and saved on request.
 - A described side on the other side of the record is a flag, never a reason to drop a result.
 - An inconclusive photo comparison moves nothing; a free picture found is no evidence when identifying one item.
 - **More details** re-ranks the full record and says when it contradicts the face value, the unit our model expected

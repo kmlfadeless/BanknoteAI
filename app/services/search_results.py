@@ -9,7 +9,7 @@ model gets what app/agent/ranking_agent.py allows.
 from __future__ import annotations
 
 from app.agent import countries, lookup, picture_check, ranking_agent
-from app.agent.catalog import CatalogError, catalog_number, numista_url
+from app.agent.catalog import CatalogError, catalog_number, record_url
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN
 from app.domain.denomination import same_unit, stated_value, unit_of
@@ -44,7 +44,7 @@ def record_ref(ranked: Ranked, item: ItemDetails, hypothesis: Identification | N
     numista_id = item.catalog_ids.numista or item.id
     noted = ranked.theme_status == "hypothesis" and hypothesis is not None and hypothesis.source == "reference"
     checked, conflicts = evaluation.claim_check(ranked)
-    return ResultRef(id=item.id, kind=item.kind, numista_id=numista_id, url=numista_url(numista_id, item.kind),
+    return ResultRef(id=item.id, kind=item.kind, numista_id=numista_id, url=record_url(item),
                      identification=hypothesis, confidence=ranked.confidence, verification=ranked.verification,
                      theme_status="reference" if noted else ranked.theme_status, checked=checked, conflicts=conflicts,
                      **fields)
@@ -127,7 +127,10 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
             found_by=found_by[item.id], revision=revision, reconsidered=again.get(item.id, []),
             shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0))
     refs, suggested = with_suggestions(refs, links, candidates, criteria, objective, state, revision)
-    considered = [{"id": r.item_id, "found_by": found_by.get(r.item_id, "")} for r in selection.considered]
+    contradicted = {r.item_id: evaluation.claim_check(r)[1] for r in ranked if r.conflicts}
+    considered = [{"id": r.item_id, "found_by": found_by.get(r.item_id, "")}
+                  | ({"conflicts": contradicted[r.item_id]} if r.item_id in contradicted else {})
+                  for r in selection.considered]
     if not refs:
         return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered, "results": [],
                 "overview": False, "presentation": selection.to_dict()}
@@ -280,10 +283,14 @@ def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, obj
     out = []
     found = countries.find_places(candidate.country, candidate.year_from, candidate.year_to)
     own = set(found.countries)
+    souvenir = countries.ZERO_EURO in criteria.countries and lookup.is_zero_euro_claim(candidate)
+    if souvenir:  # our model names the souvenir notes or the country the note is about: compared as that country
+        own -= {countries.ZERO_EURO}
+    named = set(criteria.countries) - ({countries.ZERO_EURO} if souvenir else set())
     if own and own & set(criteria.excluded_countries):
         out.append("a country you ruled out")
     elif own and "country" not in relaxed:
-        if criteria.countries and not own & allowed_issuers(criteria):
+        if named and not own & allowed_issuers(criteria):
             out.append("country")
         elif criteria.regions and not criteria.countries and not any(
                 countries.in_regions(c, criteria.regions) for c in own):

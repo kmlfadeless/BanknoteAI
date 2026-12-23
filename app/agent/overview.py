@@ -47,14 +47,14 @@ def _shown(item: ItemDetails) -> str:
 
 
 def naming_places(items: list[ItemDetails], codes: list[str]) -> list[ItemDetails]:
-    """The items whose title or design names one of these countries (any of its names in our country list): for an
-    issuer that is not a country (zero euro souvenir notes of Germany)."""
+    """The items of these countries, where the country is not what was searched for (zero euro souvenir notes of
+    Germany): by their issuer, or by a title or design that names it (any of its names in our country list)."""
     def letters(text: str) -> set[str]:
         return set(re.findall(r"[^\W\d_]+", fold(text)))
 
     names = [letters(alias) for code in codes if (entry := countries.country(code))
              for alias in [entry.name, *entry.aliases]]
-    return [item for item in items if any(name and name <= letters(_shown(item)) for name in names)]
+    return [item for item in items if countries.identify_issuer(item.country) in codes or any(name and name <= letters(_shown(item)) for name in names)]
 
 
 def preferred_first(items: list[ItemDetails], preferred: list[list[frozenset[str]]]) -> tuple[list, list]:

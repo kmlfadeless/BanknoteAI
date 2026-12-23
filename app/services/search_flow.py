@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Callable
 
 from app.agent import countries, lookup, replies
-from app.agent.catalog import CatalogError, base_number, catalog_number, numista_url
+from app.agent.catalog import CatalogError, base_number, catalog_number, issuer_codes, record_url
 from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
@@ -393,7 +393,7 @@ def _kept_hits(state: dict, criteria: SearchCriteria, hits: list[lookup.Hit]) ->
     rejected = still_rejected(state, criteria, {h.item.id: h.item for h in hits}.get)
     excluded = set(criteria.excluded_countries)
     return [h for h in hits if h.item.id not in rejected
-            and countries.identify_issuer(h.item.country) not in excluded]
+            and not issuer_codes(h.item) & excluded]
 
 
 def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
@@ -509,10 +509,18 @@ def should_review(deps, state: dict, objective: SearchObjective) -> bool:
             and state.get("search_outcome") in review_agent.REVIEWED_OUTCOMES)
 
 
+REVIEWED_NEAR_MISSES = 3
+
+
 def _review_results(state: dict) -> list[dict]:
-    """The listed results for the review model: list number, our own name and numbers, our labels (D27)."""
-    if state.get("search_outcome") in ("empty", "unconfirmed"):
-        return []  # nothing presented: the list on screen (if any) is an earlier one
+    """The listed results for the review model: list number, our own name and numbers, our labels (D27). After them the
+    near misses that are not listed (they contradict what the customer said): only what does not fit."""
+    near = [{"near_miss_not_listed": True, "does_not_fit": c["conflicts"]}
+            for c in state.get("considered") or [] if c.get("conflicts")][:REVIEWED_NEAR_MISSES]
+    if state.get("search_outcome") == "empty":
+        return []
+    if state.get("search_outcome") == "unconfirmed":
+        return near  # nothing presented: the list on screen (if any) is an earlier one
     out = []
     for r in (ResultRef(**r) for r in state.get("results") or []):
         known = r.identification
@@ -522,7 +530,7 @@ def _review_results(state: dict) -> list[dict]:
             "our_suggestion_only": r.ai_only, "confidence": r.confidence, "verification": r.verification,
             "checked": r.checked, "does_not_fit": r.conflicts,
             "same_hypothesis_as_others": r.shared_hypothesis > 1}.items() if v not in (None, [], "")})
-    return out
+    return out + near
 
 
 def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str],
@@ -602,10 +610,10 @@ def not_rejected(deps, state: dict, chat_id: str, hits: list[dict]) -> list[dict
     rejected = still_rejected(state, criteria, lambda item_id: deps.memory.get(chat_id, item_id))
     excluded = set(criteria.excluded_countries)
 
-    def country(hit):
+    def ruled_out(hit):
         item = deps.memory.get(chat_id, hit["id"])
-        return countries.identify_issuer(item.country) if item is not None else None
-    return [h for h in hits if h["id"] not in rejected and (not excluded or country(h) not in excluded)]
+        return item is not None and bool(issuer_codes(item) & excluded)
+    return [h for h in hits if h["id"] not in rejected and not ruled_out(h)]
 
 
 KEPT_PAGES = 6  # pages with records kept by id for re-ranking; empty pages are kept too (they cost nothing)
@@ -655,7 +663,7 @@ def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, planning: 
         by_customer = lookup.from_customer(plan, criteria)
         for hit in pages.get("|".join(lookup.request_key(plan, planning)), []):
             item = deps.memory.get(chat_id, hit["id"])
-            if item is None or hit["id"] in rejected or countries.identify_issuer(item.country) in excluded:
+            if item is None or hit["id"] in rejected or issuer_codes(item) & excluded:
                 continue
             known = out.setdefault(hit["id"], {"id": hit["id"], "found_by": hit["found_by"], "identification": None,
                                                "customer_number": False})
@@ -723,15 +731,19 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
                                     objective.soft_fields(), objective.preferred_themes())
     best = ranked[0]
     item = next(i for i in agreeing if i.id == best.item_id)
+    checked, conflicts = evaluation.claim_check(best)
+    if best.conflicts:  # the nearest record is another item: it never becomes the suggestion's catalog match
+        ref.catalog_check = "not_found"
+        return update | _verified(refs, state, ref, None, log | {"code": "contradicted"},
+                                  replies.VERIFY_CONTRADICTED.format(number=number, conflicts=", ".join(conflicts)))
     listed = next((r for r in refs if r.catalog_key == item.id), None)
     if listed is not None:  # the record is already in the list: no second card for it
         return update | _verified(refs, state, ref, None, log | {"code": "already_listed"},
                                   replies.VERIFY_ALREADY_LISTED.format(number=number, other=listed.number))
     deps.memory.put(chat_id, [item.model_copy(update={"match": evaluation.match_info(best)})])
     numista_id = item.catalog_ids.numista or item.id
-    checked, conflicts = evaluation.claim_check(best)
     ref = ref.model_copy(update={
-        "catalog_item": item.id, "numista_id": numista_id, "url": numista_url(numista_id, item.kind),
+        "catalog_item": item.id, "numista_id": numista_id, "url": record_url(item),
         "catalog_check": "matched", "verification": best.verification, "confidence": best.confidence,
         "theme_status": best.theme_status if ref.theme_status else "", "checked": checked, "conflicts": conflicts})
     text = replies.VERIFY_MATCHED.format(number=number, numista_id=numista_id)

@@ -28,7 +28,7 @@ from typing import Any
 import requests
 
 from app.agent import countries
-from app.agent.catalog import best_matches, catalog_number, match_item
+from app.agent.catalog import best_matches, catalog_number, is_zero_euro, match_item
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, SearchCriteria
 from app.domain.denomination import face_value
@@ -50,7 +50,20 @@ MAX_ISSUERS_PER_SEARCH = 3  # issuers considered (ranked); one is searched per r
 LISTS_TTL_SECONDS = 60 * 60  # issuer and object type lists: short-term memory only
 # Top-level object types of Numista; resolved by name from /object_types (147 = Coins per the API documentation).
 OBJECT_TYPE_NAMES = {"coin": "coins", "banknote": "banknotes"}
-ZERO_EURO_CODE = "zero_euro"  # our code of the zero euro souvenir notes (countries.ZERO_EURO): no Numista issuer
+# Zero euro souvenir notes are no "Banknotes" for Numista: they are exonumia, filed under the country they are about, as
+# "Souvenir banknotes > Zero-euro banknotes". That type is resolved by name too (`_zero_euro_scope`).
+ZERO_EURO_CODE = countries.ZERO_EURO
+ZERO_EURO_QUERY = "0 euro"  # how their titles begin: the text search when the type cannot be resolved
+EXONUMIA = "exonumia"  # the (deprecated) category that holds them
+
+
+_ZERO_EURO_TITLE = re.compile(r"\s*0\s*euro", re.IGNORECASE)  # "0 Euro - ...", not "Medal - 0 Euro anniversary"
+
+
+def _is_zero_euro_type(name: str) -> bool:
+    """"Zero-euro banknotes": by the words of the name, so a small change of its spelling does not lose it."""
+    words = set(re.findall(r"[a-z0-9]+", name.lower()))
+    return "euro" in words and bool(words & {"zero", "0"})
 
 
 class NumistaCatalog:
@@ -69,23 +82,26 @@ class NumistaCatalog:
         wanted = catalog_number(number)
         if not wanted:
             return []
+        zero_euro = ZERO_EURO_CODE in codes
+        if zero_euro:
+            kind_scope, _ = self._zero_euro_scope()
+            codes = [c for c in codes if c != ZERO_EURO_CODE]
+            country_name = ""
+        else:
+            kind_scope = self._base_params(kind)
         issuer = next(iter(self._issuer_codes(codes, country_name, year_from, year_to)), None)
-        scope = self._base_params(kind) | {"catalogue": CATALOGUES[kind]} | ({"issuer": issuer} if issuer else {})
-        found = self._search_types(scope | {"number": wanted}, trace, codes)
+        scope = kind_scope | {"catalogue": CATALOGUES[kind]} | ({"issuer": issuer} if issuer else {})
+        found = self._search_types(scope | {"number": wanted}, trace, [ZERO_EURO_CODE, *codes] if zero_euro else codes)
         if not issuer and codes:  # the country is not one of Numista's issuers by name: filtered locally
             found = [h for h in found if countries.identify_issuer(self._issuer_name(h)) in codes]
         return [self._from_search_hit(h, kind).model_copy(update={"requested_number": wanted}) for h in found]
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
-               year_to: int | None, trace: list[dict], value: str | None = None) -> list[ItemDetails]:
-        zero_euro = ZERO_EURO_CODE in codes  # its notes of all countries: the country is filtered locally
-        issuer = next(iter(self._issuer_codes([ZERO_EURO_CODE] if zero_euro else codes, country_name, year_from,
-                                              year_to)), None)
-        if issuer is None and zero_euro:
-            # The zero euro souvenir notes have no issuer of that name: the same ONE request, by their face value
-            # (never the page of a country named next to them, "zero euro notes of Ukraine").
-            params = self._base_params(kind) | {"q": "0 euro", "order": "relevance"} | self._date(year_from, year_to)
-            return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
+               year_to: int | None, trace: list[dict], value: str | None = None,
+               words: str = "") -> list[ItemDetails]:
+        if ZERO_EURO_CODE in codes:
+            return self._zero_euro_notes(codes, year_from, year_to, trace, words)
+        issuer = next(iter(self._issuer_codes(codes, country_name, year_from, year_to)), None)
         if issuer is None:
             trace.append({"skipped": "browse", "reason": "no catalog issuer for the place"})
             return []  # all countries of a period: too broad for one page
@@ -94,17 +110,34 @@ class NumistaCatalog:
             params |= {"q": value}
         return [self._from_search_hit(h, kind) for h in self._search_types(params, trace, codes)]
 
+    def _zero_euro_notes(self, codes: list[str], year_from: int | None, year_to: int | None, trace: list[dict],
+                         words: str = "") -> list[ItemDetails]:
+        """ONE request for zero euro souvenir notes, among the souvenirs (never the banknotes in circulation, which do
+        not include them): of the country named with them, by words of their titles. Without the exact type in
+        Numista's list the souvenirs are searched by the face value in the title, and only what has it is kept."""
+        scope, exact = self._zero_euro_scope()
+        issuer = next(iter(self._issuer_codes([c for c in codes if c != ZERO_EURO_CODE], None, year_from, year_to)),
+                      None)
+        query = words if exact else " ".join(w for w in (ZERO_EURO_QUERY, words) if w)
+        params = scope | self._date(year_from, year_to) | ({"issuer": issuer} if issuer else {}) \
+            | ({"q": query, "order": "relevance"} if query else {})
+        found = [self._from_search_hit(h, "banknote") for h in self._search_types(params, trace, codes)]
+        kept = found if exact else [i for i in found if is_zero_euro(i) and _ZERO_EURO_TITLE.match(i.title)]
+        if len(kept) < len(found):
+            trace.append({"zero_euro_filter": len(found) - len(kept)})
+        return kept
+
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,
                trace: list[dict] | None = None, words: str = "") -> list[ItemDetails]:
         """ONE request: the best-ranked issuer and the period (matched locally), or, without a known issuer, the
         face value and currency as text. Further issuers are reported in the trace, not searched."""
         trace = trace if trace is not None else []
         year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era)
+        codes = [*criteria.countries, *criteria.related_countries]
+        if ZERO_EURO_CODE in codes:
+            return self._scored(self._zero_euro_notes(codes, year_from, year_to, trace, words), criteria, limit)
         params = self._base_params(kind) | self._date(year_from, year_to)
         query = " ".join(v for v in (criteria.denomination, criteria.currency) if v)
-        codes = [*criteria.countries, *criteria.related_countries]
-        if ZERO_EURO_CODE in codes:  # zero euro notes (of a country): their issuer, else their face value as text
-            codes, query = [ZERO_EURO_CODE], "0 euro"
         if words:  # an agent's distinctive words from our evidence (lookup.title_words): the title search
             query = words
         issuers = self._issuer_codes(codes, criteria.place_text, year_from, year_to)
@@ -121,9 +154,12 @@ class NumistaCatalog:
             hits = {i: h for i, h in hits.items()
                     if countries.in_regions(countries.identify_issuer(self._issuer_name(h)) or "", criteria.regions)}
             trace.append({"region_filter": criteria.regions, "hits_left": len(hits), "coverage": "one page"})
-        # Scored by the summaries only (title, issuer, years): no details are fetched, to save requests.
-        scored = [item.model_copy(update={"match": match_item(item, criteria)})
-                  for item in (self._from_search_hit(h, kind) for h in hits.values())]
+        return self._scored([self._from_search_hit(h, kind) for h in hits.values()], criteria, limit)
+
+    @staticmethod
+    def _scored(items: list[ItemDetails], criteria: SearchCriteria, limit: int) -> list[ItemDetails]:
+        """By the summaries only (title, issuer, years): no details are fetched, to save requests."""
+        scored = [item.model_copy(update={"match": match_item(item, criteria)}) for item in items]
         return best_matches([s for s in scored if s.match.score > 0] or scored, limit)
 
     def get(self, item_id: str) -> ItemDetails | None:
@@ -177,15 +213,26 @@ class NumistaCatalog:
             self._lists[name] = (time.monotonic(), value)
         return value
 
-    def _kind_filter(self, kind: ItemKind) -> dict:
+    def _object_types(self) -> list[tuple[str, int, bool]]:
+        """(name in lower case, id, is it a top-level type) of every Numista object type: one cached metadata request."""
         def load():
             listing = self._get("/object_types", {"lang": "en"}, METADATA) or {}
             types = listing.get("object_types", listing) if isinstance(listing, dict) else listing
-            return {t["name"].lower(): t["id"] for t in types if isinstance(t, dict) and not t.get("parent")}
+            return [(t["name"].lower(), t["id"], not t.get("parent")) for t in types if isinstance(t, dict)]
+        return self._short_term("object_types", load)
 
-        object_type = self._short_term("object_types", load).get(OBJECT_TYPE_NAMES[kind])
+    def _kind_filter(self, kind: ItemKind) -> dict:
+        object_type = next((id_ for name, id_, top in self._object_types() if top and name == OBJECT_TYPE_NAMES[kind]),
+                           None)
         # The deprecated `category` filter still works if the object type cannot be resolved.
         return {"object_type": object_type} if object_type else {"category": kind}
+
+    def _zero_euro_scope(self) -> tuple[dict[str, Any], bool]:
+        """(the request's scope for zero euro souvenir notes, whether it holds nothing else): their own object type,
+        or else the whole exonumia category."""
+        own = next((id_ for name, id_, _ in self._object_types() if _is_zero_euro_type(name)), None)
+        scope = {"object_type": own} if own else {"category": EXONUMIA}
+        return {"lang": "en", "count": SEARCH_PAGE_SIZE} | scope, own is not None
 
     def _base_params(self, kind: ItemKind) -> dict[str, Any]:
         return {"lang": "en", "count": SEARCH_PAGE_SIZE} | self._kind_filter(kind)
@@ -293,10 +340,14 @@ class NumistaCatalog:
         unreadable), sides are unknown (never a visual match), no catalogue numbers are verified."""
         issuer = _display_issuer(hit)
         value = face_value(hit["title"], countries.long_scale(issuer))
+        zero_euro = _is_zero_euro_type((hit.get("object_type") or {}).get("name", ""))
+        if zero_euro and value is None:  # the title names only the place: the type says the value
+            value = 0
         return ItemDetails(
             id=f"{ID_PREFIX}{hit['id']}", kind=self._kind_of(hit, kind), title=hit["title"],
             country=issuer, years=self._years(hit), catalog_ids=CatalogIds(numista=f"N#{hit['id']}"),
-            denomination=_value_text(value), currency="", short_description="", obverse="", reverse="",
+            denomination=_value_text(value), currency="Euro" if zero_euro else "", short_description="", obverse="",
+            reverse="",
             image_urls=[url for url in (hit.get("obverse_thumbnail"), hit.get("reverse_thumbnail")) if url],
             record="summary",
         )

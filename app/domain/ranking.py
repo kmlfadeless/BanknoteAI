@@ -88,6 +88,7 @@ class Customer:
     """What the customer said, reduced to what ranking needs (built from SearchCriteria by the caller)."""
 
     countries: list[str] = field(default_factory=list)
+    collection: str | None = None  # a kind of item asked for like an issuer (zero euro notes), whatever its country
     related: list[str] = field(default_factory=list)
     regions: list[str] = field(default_factory=list)
     excluded: list[str] = field(default_factory=list)
@@ -139,6 +140,7 @@ class Record:
     # Words of its catalog title and material: evidence that it shows a theme ("1000 Yen - Mount Fuji", a polymer
     # note), also in a summary. Positive only: a title that does not name a theme never contradicts it.
     title_words: frozenset[str] = frozenset()
+    collection: str | None = None  # what it belongs to beside its issuer (see Customer.collection)
 
     def shown_words(self) -> set[str]:
         """Every word that may show a theme: the side descriptions (full record), the title and the material."""
@@ -242,10 +244,19 @@ class Tally:
 
 
 def place_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
-    """The closest of: ruled out, the country named, one related to it, its region, another country."""
-    if not record.country:
+    """The closest of: ruled out, the country named, one related to it, its region, another country. A collection asked
+    for (zero euro notes) is matched first; a country named with it still counts."""
+    excluded = {record.country, record.collection} & set(customer.excluded)
+    if customer.collection and not excluded:
+        if record.collection != customer.collection:
+            tally.conflict(Code.COUNTRY_CONFLICT)
+            return
+        if not customer.countries or record.country in (None, customer.collection):
+            tally.match(Code.COUNTRY_MATCH, weights.country)
+            return
+    if not record.country and not excluded:
         return
-    if record.country in customer.excluded:
+    if excluded:
         tally.conflict(Code.COUNTRY_EXCLUDED, 2)
     elif record.country in customer.countries:
         tally.match(Code.COUNTRY_MATCH, weights.country)
@@ -326,7 +337,8 @@ def hypothesis_evidence(record: Record, customer: Customer, hypothesis: Hypothes
             tally.match(Code.NUMBER_VERIFIED, weights.verified_number)
         else:
             tally.note(Code.NUMBER_CONFLICT)
-    if not customer.countries and record.country and record.country in hypothesis.countries:
+    if not (customer.countries or customer.collection) and {record.country, record.collection} & set(
+            hypothesis.countries):
         tally.match(Code.HYPOTHESIS_COUNTRY, weights.hypothesis_field)
     if hypothesis.value is not None and record.value is not None:
         # Equal amounts are not the same face value: 50 kopeks are not 50 rubles. An unknown unit is no

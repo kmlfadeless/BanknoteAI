@@ -212,8 +212,18 @@ UNCONFIRMED = ("I looked in the catalog, but {returned} be linked to what you ar
                "tell me more.")
 
 
-def unconfirmed(count: int, what: str) -> str:
-    """UNCONFIRMED for one or several returned items."""
+NEAR_MISSES = ("I looked in the catalog, but the closest {items} not fit what you told me ({conflicts}), so I'm not "
+               "listing {them} as {matches}. Say **show the others** to see {them} anyway (no extra lookup), or tell "
+               "me more.")
+
+
+def unconfirmed(count: int, what: str, conflicts: list[str] | None = None) -> str:
+    """UNCONFIRMED for one or several returned items. conflicts: what does not fit, when every one of them contradicts
+    the customer."""
+    if conflicts:
+        one = count == 1
+        return NEAR_MISSES.format(items="record does" if one else "records do", them="it" if one else "them",
+                                  matches="a match" if one else "matches", conflicts=", ".join(conflicts))
     if count == 1:
         return UNCONFIRMED.format(returned="the one item it returned could not", them="it", matches="a match",
                                   what=what)
@@ -222,8 +232,8 @@ def unconfirmed(count: int, what: str) -> str:
 
 NOTHING_ELSE_ON_PAGE = "There are no other items from the last catalog lookup to show."
 
-CONSIDERED_INTRO = ("The other items from the same catalog lookup. They could not be linked to your description, "
-                    "so none of them is confirmed:")
+CONSIDERED_INTRO = ("The other items from the same catalog lookup. None of them is a confirmed match: they could not be "
+                    "linked to your description, or something you told me does not fit:")
 
 MORE_FITTING = ("{count} more from the same search fit{s} your description too: say **show the others** to see {them} (no "
                 "extra lookup).")
@@ -414,6 +424,9 @@ VERIFY_NOTHING = ("I can't look up number {number} in the catalog: our AI gave n
 
 VERIFY_NOT_FOUND = ("I looked up number {number} in the catalog (one request) and found no record that agrees with it. "
                     "It stays an unverified suggestion: it may still exist, or our AI may be wrong.")
+
+VERIFY_CONTRADICTED = ("I looked up number {number} in the catalog (one request). The closest record does **not** fit "
+                       "what you told me ({conflicts}), so I haven't linked it. The suggestion stays unverified.")
 
 VERIFY_ALREADY_LISTED = ("Number {number} matches the catalog record already listed as number {other}, so I haven't "
                          "added it twice. See number {other} for its catalog details.")

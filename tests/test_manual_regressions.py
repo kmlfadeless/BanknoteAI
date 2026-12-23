@@ -36,7 +36,7 @@ GATE_SUGGESTION = Identification(title="0 Euro - Brandenburger Tor", country="Ze
                                  obverse="Brandenburg Gate", description="Scripted.")
 
 
-def test_a_zero_euro_note_with_the_gate_is_found_by_the_text_search(chat):
+def test_a_zero_euro_note_with_the_gate_is_found_among_the_souvenir_notes(chat):
     catalog, session = m.zero_euro_numista()
     use(chat, catalog)
     chat.brain.identifications = [GATE_SUGGESTION]
@@ -44,8 +44,40 @@ def test_a_zero_euro_note_with_the_gate_is_found_by_the_text_search(chat):
     chat.say(m.ZERO_EURO_GATE, intent="describe", search_mode="identification", criteria_update=GATE_READING)
     assert SearchCriteria(**chat.state()["criteria"]).countries == ["zero_euro"]  # not the Eurozone ("eu")
     [query] = session.types_queries()
-    assert query["q"] == "0 euro" and "issuer" not in query
-    assert results(chat)[0].id == "numista-3001"  # the Brandenburger Tor note first
+    assert query["object_type"] == m.ZERO_EUROS and query["q"] == "Brandenburger Tor" and "issuer" not in query
+    [ref] = results(chat)
+    assert ref.id == "numista-3001" and ref.kind == "banknote" and ref.identification.title == GATE_SUGGESTION.title
+    assert ref.url == "https://en.numista.com/3001" and {"country", "face value"} <= set(ref.checked)
+
+
+def test_without_the_type_in_numistas_list_only_zero_euro_notes_are_kept(chat):
+    catalog, session = m.zero_euro_numista(typed=False)
+    trace = []
+    found = catalog.browse("banknote", ["zero_euro", "de"], "", None, None, trace)
+    [query] = session.types_queries()
+    assert query["category"] == "exonumia" and query["q"] == "0 euro" and query["issuer"] == "germany"
+    assert [i.id for i in found] == ["numista-3001", "numista-3005"]  # not the medal
+    assert trace[-1] == {"zero_euro_filter": 1}
+
+
+def test_a_note_that_contradicts_the_customer_never_replaces_our_suggestion(chat):
+    """The live case: no zero euro note found, and a second search by the gate's name returns another note with it."""
+    catalog, session = m.zero_euro_numista(empty=True)
+    gate = catalog._from_search_hit(m.GATE_NOTE, "banknote")
+    catalog.browse = lambda *args, **kwargs: [gate]
+    use(chat, catalog)
+    chat.brain.identifications = [GATE_SUGGESTION]
+    chat.start()
+    reply = chat.say(m.ZERO_EURO_GATE, intent="describe", search_mode="identification", criteria_update=GATE_READING)
+    [ref] = results(chat)
+    assert ref.source == "ai" and ref.verification == "unverified" and not ref.numista_id
+    assert "The catalog records" not in str(reply["messages"][-1]["text"])  # nothing in the catalog shows the gate
+    assert [i.item_id for e in chat.service.found("user-1") for i in e.items] == [ref.id]  # Mark note: not saved
+    [left_out] = chat.state()["considered"]
+    assert left_out["id"] == gate.id and {"country", "face value"} <= set(left_out["conflicts"])
+    chat.say("show the others", intent="request_more_results")
+    [shown] = results(chat)
+    assert shown.verification == "contradicted" and shown.conflicts  # on request, for what it is
 
 
 def test_a_zero_euro_note_the_catalog_lacks_is_still_suggested(chat):
@@ -70,8 +102,8 @@ def test_zero_euro_notes_about_ukraine_are_the_souvenir_notes_naming_it(chat):
              criteria_update={"place": "Ukraine", "denomination": "0 euro", "currency": "euro"})
     assert SearchCriteria(**chat.state()["criteria"]).countries == ["zero_euro", "ua"]
     [query] = session.types_queries()
-    assert query["q"] == "0 euro" and "issuer" not in query  # never Ukraine's own page of hryvnia notes
-    assert [r.id for r in results(chat)] == ["numista-3003"]  # the one that names Ukraine
+    assert query["object_type"] == m.ZERO_EUROS and query["issuer"] == "ukraine"  # not its page of hryvnia notes
+    assert [r.id for r in results(chat)] == ["numista-3003"]  # filed under Ukraine
 
 
 # --- 2. Belarus before the redenomination ------------------------------------------------------------------------

@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from collections.abc import Callable
 
 from app.agent import countries, picture_check, pictures, prompts
-from app.agent.catalog import words, years_overlap
+from app.agent.catalog import issuer_codes, words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
 from app.agent.tool_loop import ToolLoop
 from app.domain.denomination import compare_denominations, item_value, same_unit, stated_value, unit_of, unit_of_record
@@ -270,12 +270,13 @@ class RankJob:
 
     def _fit(self, item: ItemDetails, claim: Identification | None) -> dict:
         c = self.criteria
-        code = countries.identify_issuer(item.country)
-        if code and code in c.countries:
+        codes = issuer_codes(item)
+        if codes and set(c.countries) and (set(c.countries) <= codes if countries.ZERO_EURO in c.countries
+                                           else codes & set(c.countries)):
             country = "match"
-        elif code and code in c.related_countries:
+        elif codes & set(c.related_countries):
             country = "related"
-        elif code and c.countries:
+        elif codes and c.countries:
             country = "conflict"
         else:
             country = "unknown"

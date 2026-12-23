@@ -35,7 +35,7 @@ class CatalogSession(FakeSession):
         if path.startswith("/types/") and not path.endswith("/issues"):
             self.calls.append((path, dict(params or {})))
             type_id = int(path.rsplit("/", 1)[1])
-            return FakeResponse(200, note(type_id, f"Note {type_id}") | {
+            return FakeResponse(200, note(type_id, "100 Hryven") | {
                 "obverse": {"description": f"{SENTINEL} portrait"}, "reverse": {"description": "building"},
                 "references": [{"catalogue": {"id": 931, "code": "P"}, "number": "122"}]})
         if path.endswith("/issues"):

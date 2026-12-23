@@ -52,7 +52,9 @@ def test_nothing_found_the_model_chooses_one_more_search_and_the_turn_allows_it(
     state = chat.state()
     assert state["review"]["outcome"] == "search" and state["search_decision"]["code"] == "review_search_again"
     assert state["plans_done"] == [1, 0]  # the number guess, then the country page the review chose
-    assert any(r["id"] == "demo-bn-50" for r in state["results"])  # found by the second request
+    # The second request found only a 50: not the customer's 5, so our suggestion stays and the 50 is left out.
+    assert [r["source"] for r in state["results"]] == ["ai"]
+    assert {c["id"]: c.get("conflicts") for c in state["considered"]}["demo-bn-50"] == ["face value"]
     assert reply["messages"][-1].get("picker")
 
 
@@ -84,7 +86,8 @@ def test_near_misses_the_model_asks_first_and_the_answer_ranks_them_without_a_re
     steps = Steps(COUNTRY_PAGE, lambda brief: call("ask_before_showing", field="other_side", question=QUESTION))
     reply = start(chat, steps)
     [brief] = steps.briefs
-    assert brief["first_search_outcome"] == "weak" and brief["results"][0]["does_not_fit"] == ["face value"]
+    assert brief["first_search_outcome"] == "ai_only" and brief["results"][0]["our_suggestion_only"]
+    assert {"near_miss_not_listed": True, "does_not_fit": ["face value"]} in brief["results"]
     assert "N#" not in json.dumps(brief) and "Demo castle" not in json.dumps(brief)  # our own data only (D27)
     assert texts(reply) == [QUESTION] and not any(m.get("picker") for m in reply["messages"])
     assert reply["held"] and chat.service.view(chat.id)["held"]

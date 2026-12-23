@@ -42,7 +42,11 @@ def found(chat):
 
 
 def newer_list(chat):
-    return lambda: chat.say("the 10 one", intent="refine", criteria_update={"denomination": "10"})
+    def refine():
+        chat.brain.identifications = [OUR_50.model_copy(update={"title": "10 Demo", "denomination": "10", "pick": None,
+                                                                "year_from": 2001, "year_to": 2005})]
+        chat.say("the 10 one", intent="refine", criteria_update={"denomination": "10"})
+    return refine
 
 
 @pytest.mark.parametrize("action", [

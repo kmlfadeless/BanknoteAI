@@ -10,9 +10,10 @@ from tests.test_review_agent import COUNTRY_PAGE, FIVE, HYPOTHESES, QUESTION, St
 from tests.test_tools import ScriptedToolModel, call
 
 FIFTY = {**FIVE, "denomination": "50"}
-TEN, TWENTY = (OUR_50.model_copy(update={"title": f"{value} Demo", "denomination": value, "pick": None,
-                                         "year_from": first, "year_to": last})
-               for value, first, last in (("10", 2001, 2005), ("20", 2003, 2003)))
+TEN = OUR_50.model_copy(update={"title": "10 Demo", "denomination": "10", "pick": None, "year_from": 2001,
+                                "year_to": 2005})
+A_TEN = {"denomination": "10", "year_from": 2001, "year_to": 2005}  # two issues of it fit equally (`two_issues`)
+BOTH = ["demo-bn-10", "demo-bn-10b"]
 
 
 def ask(brief):
@@ -31,6 +32,12 @@ def listed(chat):
     return [r["id"] for r in chat.state()["results"]]
 
 
+def two_issues(chat):
+    first = chat.catalog._items["demo-bn-10"]
+    chat.catalog._items["demo-bn-10b"] = first.model_copy(update={
+        "id": "demo-bn-10b", "catalog_ids": first.catalog_ids.model_copy(update={"numista": "N#D1B"})})
+
+
 @pytest.fixture
 def review(chat):
     """The review step's answer, changed by the test: review[0]."""
@@ -45,12 +52,13 @@ def review(chat):
 
 @pytest.fixture
 def question_open(chat, review):
-    """List 1 (the 50) is on screen; the next search's results (10 and 20) wait behind a question."""
+    """List 1 (the 50) is on screen; the next search's results (two issues of the 10) wait behind a question."""
     chat.brain.identifications = [OUR_50]
     chat.say(intent="describe", criteria_update=FIFTY)
     assert listed(chat) == ["demo-bn-50"]
-    review[0], chat.brain.identifications = ask, [TEN, TWENTY]
-    reply = chat.say(intent="correct", criteria_update={"denomination": "5"})
+    two_issues(chat)
+    review[0], chat.brain.identifications = ask, [TEN]
+    reply = chat.say(intent="correct", criteria_update=A_TEN)
     assert reply["held"] and not any(m.get("picker") for m in reply["messages"])
     return chat
 
@@ -58,7 +66,7 @@ def question_open(chat, review):
 def test_the_list_on_screen_stays_while_a_question_is_open(question_open):
     chat = question_open
     assert listed(chat) == ["demo-bn-50"] and chat.state()["published_revision"] == 1
-    assert [r["id"] for r in chat.state()["draft"]["results"]] == ["demo-bn-10", "demo-bn-20"]
+    assert [r["id"] for r in chat.state()["draft"]["results"]] == BOTH
     details = dict(chat.service.details(chat.id, 1, "user-1", 1)["more"])
     assert details["Catalog numbers"] == "P-D3"
 
@@ -82,7 +90,7 @@ def test_the_kept_results_are_shown_when_asked_for(question_open):
     chat = question_open
     reply = chat.service.show_held("user-1", chat.id)
     assert [i["number"] for i in reply["messages"][-1]["picker"]["items"]] == [1, 2]
-    assert listed(chat) == ["demo-bn-10", "demo-bn-20"] and chat.state()["draft"] is None
+    assert listed(chat) == BOTH and chat.state()["draft"] is None
     with pytest.raises(ChatStateError):  # the old card's button
         chat.service.mark_mine("user-1", chat.id, 1, 1)
 
@@ -90,7 +98,7 @@ def test_the_kept_results_are_shown_when_asked_for(question_open):
 def test_show_me_more_shows_the_results_that_wait(question_open):
     chat = question_open
     reply = chat.say(intent="request_more_results")
-    assert listed(chat) == ["demo-bn-10", "demo-bn-20"] and not reply["held"]
+    assert listed(chat) == BOTH and not reply["held"]
 
 
 def test_a_failed_run_leaves_the_list_on_screen(chat, review, monkeypatch):
@@ -117,9 +125,9 @@ def test_a_chat_saved_with_the_draft_in_its_list_refuses_the_old_buttons(questio
         chat.service.mark_mine("user-1", chat.id, 1, 1)
     assert found(chat) == [["demo-bn-50"]]
     chat.service.show_held("user-1", chat.id)  # the question can still be skipped
-    assert listed(chat) == ["demo-bn-10", "demo-bn-20"]
+    assert listed(chat) == BOTH
     chat.service.mark_mine("user-1", chat.id, 2, chat.state()["published_revision"])
-    assert found(chat) == [["demo-bn-20"]]
+    assert found(chat) == [["demo-bn-10b"]]
 
 
 # --- Held results and later searches --------------------------------------------------------------------------------
@@ -128,7 +136,8 @@ def test_one_more_search_shows_the_held_results_with_its_own_and_holds_nothing_b
     chat.say(intent="describe", criteria_update=FIVE)
     assert chat.state()["held_hits"]
     reply = chat.service.more_search("user-1", chat.id)
-    assert not reply["held"] and "demo-bn-50" in listed(chat)  # found before the question: not lost
+    assert not reply["held"]
+    assert "demo-bn-50" in {c["id"] for c in chat.state()["considered"]}  # found before the question: not lost
     shown = chat.brain.identify_calls
     review[0] = show
     chat.say(intent="refine", criteria_update={"material": "paper"})
@@ -150,9 +159,10 @@ def test_a_failed_extra_search_keeps_the_held_results(chat, review, monkeypatch)
 def test_an_item_rejected_meanwhile_is_not_among_the_held_results(chat, review):
     chat.brain.identifications = [TEN]
     chat.say(intent="describe", criteria_update={**FIVE, "denomination": "10"})
-    review[0], chat.brain.identifications = ask, [TEN, TWENTY]
-    chat.say(intent="correct", criteria_update={"denomination": "5"})
-    assert {h["id"] for h in chat.state()["held_hits"]} >= {"demo-bn-10", "demo-bn-20"}
+    two_issues(chat)
+    review[0], chat.brain.identifications = ask, [TEN]
+    chat.say(intent="correct", criteria_update=A_TEN)
+    assert {h["id"] for h in chat.state()["held_hits"]} >= set(BOTH)
     chat.service.not_mine("user-1", chat.id, 1, 1)
     chat.service.show_held("user-1", chat.id)
     assert "demo-bn-10" not in listed(chat)

@@ -228,7 +228,9 @@ def test_not_the_only_result_says_how_to_search_again_and_leaves_it_out_of_the_n
     reply = chat.say("no, that's not it", intent="reject")
     assert texts(reply)[0].startswith(replies.NOT_MINE) and chat.brain.clarifications == 0  # as the button
     reply = chat.say("it was purple", intent="describe", criteria_update={"sides": [{"colors": ["purple"]}]})
-    assert "50 Demo Dollars" in texts(reply)[0] and "20 Demo Dollars" not in texts(reply)[0]
+    # The purple 50 is not the 20 of 2003 they described: said so, not listed as a match.
+    assert "does not fit what you told me (face value, years)" in texts(reply)[0]
+    assert "demo-bn-20" not in {c["id"] for c in chat.state()["considered"]}
     assert chat.state()["rejected_item_ids"] == ["demo-bn-20"]
 
 

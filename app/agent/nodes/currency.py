@@ -7,7 +7,7 @@ from datetime import date
 from langgraph.runtime import Runtime
 
 from app.agent import countries, overview, render, replies
-from app.agent.catalog import CatalogError, numista_url
+from app.agent.catalog import CatalogError, record_url
 from app.agent.dependencies import Dependencies, tools_on
 from app.agent.periods import search_years
 from app.agent.render import say
@@ -124,7 +124,7 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     for number, item in enumerate(shown_items, 1):
         numista_id = item.catalog_ids.numista or item.id
         refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
-                              url=numista_url(numista_id, item.kind), found_by="currency overview",
+                              url=record_url(item), found_by="currency overview",
                               revision=revision))
     return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
             "draft": {"results": [r.model_dump() for r in refs], "overview": True}, "results_saved": False,

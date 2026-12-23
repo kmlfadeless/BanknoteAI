@@ -110,7 +110,7 @@ clicking an era is accepted. Then each message gets one structured extraction (c
 last question), and a search gets one hypothesis call. The hypothesis call sees both the structured facts and the
 customer's own typed words (button labels left out, at most 1500 characters, the latest last so a correction wins).
 Hypotheses are labelled as the model's (`source="model"`), never as customer facts. A missing or unknown country
-does not block them. Souvenir notes (zero euro) are an issuer of their own.
+does not block them. Souvenir notes (zero euro) are a collection of their own, whatever country they are about.
 *Why:* the structured criteria lose nuance, and the raw words alone lose the corrections the extraction resolved.
 
 **D20. Broad answers are a few ranked examples.**

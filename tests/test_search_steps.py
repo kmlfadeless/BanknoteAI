@@ -444,8 +444,11 @@ class Script:
 
 
 def numista_chat(criteria, *guesses):
-    """A chat on the real Numista adapter with a fake session and a counted quota; every /types page is the 5 Cents."""
-    session, quota, agent = FakeSession(search_results=[[hit(TYPE_420)] for _ in range(9)]), InMemoryQuota(), Script()
+    """A chat on the real Numista adapter with a fake session and a counted quota; every /types page is the same
+    record (the 5 Cents, in the customer's year if they gave one)."""
+    record = hit(TYPE_420) | ({"min_year": criteria["year_from"], "max_year": criteria["year_to"]}
+                              if "year_from" in criteria else {})
+    session, quota, agent = FakeSession(search_results=[[record] for _ in range(9)]), InMemoryQuota(), Script()
     deps = made(NumistaCatalog("test-key", session=session, quota=quota), search_model=agent)
     chat = SimpleNamespace(deps=deps, state=state(criteria, *guesses), quota=quota)
 

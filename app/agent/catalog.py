@@ -19,7 +19,7 @@ from app.agent import countries
 from app.integrations.numista_transport import CatalogUnavailable
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
-from app.domain.denomination import stated_value
+from app.domain.denomination import item_value, stated_value
 
 
 # The catalog cannot be reached or refused the request (quota, budget, key, network): one error type for the
@@ -36,9 +36,11 @@ class Catalog(Protocol):
         """The item with this Pick (banknote) or KM (coin) number in this country: one request."""
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
-               year_to: int | None, trace: list[dict], value: str | None = None) -> list[ItemDetails]:
+               year_to: int | None, trace: list[dict], value: str | None = None,
+               words: str = "") -> list[ItemDetails]:
         """The items of one country in a period: one request. Nothing without a known country (too broad).
-        value ("10"): only the items of that face value."""
+        value ("10"): only the items of that face value. words: only those with these words in the title (zero euro
+        notes: "Eiffel Tower"; the planner gives them for no other issuer)."""
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int,
                trace: list[dict], words: str = "") -> list[ItemDetails]:
@@ -75,6 +77,14 @@ def numista_url(numista_id: str, kind: ItemKind) -> str | None:
     return f"https://en.numista.com/catalogue/{page}{int(number)}.html"
 
 
+def record_url(item: ItemDetails) -> str | None:
+    """The page of a catalog record. A zero euro note is exonumia there, not a "note": the short address, which every
+    kind of record has, leads to it."""
+    numista_id = item.catalog_ids.numista or item.id
+    url = numista_url(numista_id, item.kind)
+    return f"https://en.numista.com/{int(numista_id.removeprefix('N#'))}" if url and is_zero_euro(item) else url
+
+
 def words(text: str) -> set[str]:
     return {w for w in re.findall(r"[^\W_]+", text.lower()) if len(w) > 2 or w.isdigit()}
 
@@ -92,14 +102,27 @@ def years_overlap(text: str, year_from: int | None, year_to: int | None) -> bool
     return any(low <= y <= high for y in years)
 
 
-def place_score(item_country: str, criteria: SearchCriteria) -> float:
+def is_zero_euro(item: ItemDetails) -> bool:
+    """A zero euro souvenir note: its face value says so. The catalog files it under the country it is about, as a
+    souvenir (not among the banknotes in circulation), never under an issuer of its own."""
+    return item.kind == "banknote" and item_value(item.denomination, item.title) == 0 \
+        and "euro" in words(f"{item.denomination} {item.currency} {item.title}")
+
+
+def issuer_codes(item: ItemDetails) -> set[str]:
+    """Our codes a record counts under: its issuer, and "zero euro souvenir notes" for one of those."""
+    code = countries.identify_issuer(item.country)
+    return ({code} if code else set()) | ({countries.ZERO_EURO} if is_zero_euro(item) else set())
+
+
+def place_score(item: ItemDetails, criteria: SearchCriteria) -> float:
     """Named country: 2; related country (predecessor / successor) or region: 1; words of an unresolved place: 1."""
-    code = countries.identify_issuer(item_country)
-    if code and code in criteria.countries:
+    codes = issuer_codes(item)
+    if codes & set(criteria.countries):
         return 2.0
-    if code and (code in criteria.related_countries or countries.in_regions(code, criteria.regions)):
+    if codes & set(criteria.related_countries) or any(countries.in_regions(c, criteria.regions) for c in codes):
         return 1.0
-    if criteria.place_text and words(criteria.place_text) & words(item_country):
+    if criteria.place_text and words(criteria.place_text) & words(item.country):
         return 1.0
     return 0.0
 
@@ -107,7 +130,7 @@ def place_score(item_country: str, criteria: SearchCriteria) -> float:
 def match_item(item: ItemDetails, criteria: SearchCriteria) -> MatchInfo:
     """Score how well an item fits the description. Every side description is checked against BOTH sides: a feature
     on the side the customer did not name still counts, and is flagged as a side mismatch."""
-    score = place_score(item.country, criteria)
+    score = place_score(item, criteria)
     general = words(f"{item.denomination} {item.currency} {item.title} {item.material or ''}")
     for value in (criteria.denomination, criteria.currency, criteria.material, *criteria.other):
         if value and words(str(value)) & general:
@@ -145,6 +168,10 @@ def _summary(item: ItemDetails) -> ItemDetails:
                            deep=True)
 
 
+def _title_tokens(text: str) -> set[str]:
+    return {w.casefold() for w in re.findall(r"[^\W_]+", text)}
+
+
 class DemoCatalog:
     """Stand-in with made-up items ("Demo Republic"), to run the dialogue without a Numista key. Not real data, but
     handled exactly like Numista data (short-term memory, attribution)."""
@@ -161,22 +188,25 @@ class DemoCatalog:
         return [_summary(i).model_copy(update={"requested_number": wanted}) for i in found]
 
     def browse(self, kind: ItemKind, codes: list[str], country_name: str, year_from: int | None,
-               year_to: int | None, trace: list[dict], value: str | None = None) -> list[ItemDetails]:
+               year_to: int | None, trace: list[dict], value: str | None = None,
+               words: str = "") -> list[ItemDetails]:
         if not (codes or country_name):
             return []
+        wanted = _title_tokens(words)
         found = [i for i in self._of(kind, codes, country_name)
                  if years_overlap(i.years, year_from, year_to) in (True, None)
-                 and (value is None or stated_value(i.denomination) == float(value))]
+                 and (value is None or stated_value(i.denomination) == float(value))
+                 and wanted <= _title_tokens(i.title)]
         trace.append({"catalog": "demo", "country": country_name, "years": [year_from, year_to], "hits": len(found),
-                      **({"value": value} if value else {})})
+                      **({"value": value} if value else {}), **({"words": words} if words else {})})
         return found
 
     def search(self, kind: ItemKind, criteria: SearchCriteria, limit: int = 10,
                trace: list[dict] | None = None, words: str = "") -> list[ItemDetails]:
         results = []
-        wanted = {w.casefold() for w in words.split()}
+        wanted = _title_tokens(words)
         for item in self._items.values():
-            if wanted and not wanted <= {w.casefold() for w in re.findall(r"[^\W_]+", item.title)}:
+            if not wanted <= _title_tokens(item.title):
                 continue  # like a title search: every word in the title
             if item.kind == kind and ((match := match_item(item, criteria)).score > 0 or wanted):
                 results.append(item.model_copy(update={"match": match, "mintage": None}, deep=True))  # like Numista
@@ -188,7 +218,8 @@ class DemoCatalog:
     def _of(self, kind: ItemKind, codes: list[str], country_name: str, summary: bool = True) -> list[ItemDetails]:
         def in_country(item: ItemDetails) -> bool:
             if codes:
-                return countries.identify_issuer(item.country) in codes
+                ours = issuer_codes(item)
+                return bool(ours & set(codes)) and (countries.ZERO_EURO not in codes or countries.ZERO_EURO in ours)
             return not country_name or bool(words(country_name) & words(item.country))
 
         # Summaries, like Numista's lookups: the details come from `get`, for a card.

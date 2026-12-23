@@ -6,7 +6,7 @@ from __future__ import annotations
 from langgraph.runtime import Runtime
 
 from app.agent import countries, render, replies
-from app.agent.catalog import numista_url
+from app.agent.catalog import record_url
 from app.agent.dependencies import Dependencies, has_goals, tools_on
 from app.agent.render import say
 from app.agent.schemas import ResultRef
@@ -34,12 +34,18 @@ def present_results(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     considered = [{"id": r.catalog_key, "found_by": r.found_by, "ref": r.model_dump()} for r in rest]
     considered += [c for c in state.get("considered") or [] if c["id"] not in {r.catalog_key for r in rest}]
     thematic = objective.mode == SearchMode.THEMATIC_SEARCH
-    _save_results(deps, state, runtime, refs, visible=not thematic)
+    # A record that contradicts the customer (their own catalogue number gives another item than they described) is
+    # shown for what it is, and saved in Found only when they save it.
+    unfit = [r for r in refs if r.verification == "contradicted"]
+    _save_results(deps, state, runtime, [r for r in refs if r not in unfit], visible=not thematic)
+    if unfit:
+        _save_results(deps, state, runtime, unfit, visible=False)
+    choose = thematic or bool(unfit)
     text = replies.results_texts(refs, state, objective, countries.name_of,
                                  search_results.unchecked_hypotheses(state), plans_left(state), len(rest))
     message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
                                      revision=state.get("result_revision", 0), more_search=plans_left(state),
-                                     mine_label=replies.SAVE_LABEL if thematic else None)
+                                     mine_label=replies.SAVE_LABEL if choose else None)
     return PUBLISHED | {"messages": [message], "results": [r.model_dump() for r in refs], "overview": False,
                         "considered": considered, "selected_item_ids": [],
                         "published_revision": state.get("result_revision", 0)}
@@ -64,8 +70,9 @@ def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
         item = deps.memory.get(chat_id, c["id"])
         numista_id = item.catalog_ids.numista or item.id
         refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
-                              url=numista_url(numista_id, item.kind), found_by=c.get("found_by", ""),
-                              confidence="weak", verification="unverified",
+                              url=record_url(item), found_by=c.get("found_by", ""),
+                              confidence="weak", conflicts=c.get("conflicts", []),
+                              verification="contradicted" if c.get("conflicts") else "unverified",
                               theme_status="unverified" if objective_of(state).required_themes() else "",
                               revision=revision))
     if not refs:
@@ -211,9 +218,12 @@ def report_unconfirmed(state: SearchState) -> dict:
     """The lookup returned records, but none could be linked to the description or a hypothesis: not presented
     as matches (they stay available: "show the others", no new request)."""
     objective = objective_of(state)
-    count = len(state.get("considered") or [])
-    text = replies.unconfirmed(count, replies.describe_objective(objective, criteria_of(state),
-                                                                 state["item_kind"], countries.name_of))
+    considered = state.get("considered") or []
+    conflicts = list(dict.fromkeys(name for c in considered for name in c.get("conflicts", []))) \
+        if all(c.get("conflicts") for c in considered) else []
+    text = replies.unconfirmed(len(considered), replies.describe_objective(objective, criteria_of(state),
+                                                                           state["item_kind"], countries.name_of),
+                               conflicts)
     if plans_left(state):
         text += "\n\n" + replies.MORE_SEARCH_OFFER
     return {**say(text), "phase": "results" if state.get("published_revision") else "describe"}

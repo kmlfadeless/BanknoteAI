@@ -86,7 +86,8 @@ class SearchJob:
         for index, plan in enumerate(self.plans):
             years = plan.year_from or plan.year_to
             what = {lookup.BY_COUNTRY: "one page of the country's items"
-                    + (f" with face value {plan.value}" if plan.value else "") + (" in these years" if years else ""),
+                    + (f" with face value {plan.value}" if plan.value else "")
+                    + (f" with \"{plan.words}\" in the title" if plan.words else "") + (" in these years" if years else ""),
                     lookup.BY_NUMBER: f"catalogue number {plan.number}" + (
                         " (the customer's)" if plan.source == "customer"
                         else " (our model's guess: catalogue numbers are not printed on the item; unverified)"),

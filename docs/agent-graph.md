@@ -235,15 +235,18 @@ The order is part of the rules: a value wins over "any" in the same message, and
   category as required themes (code `material_narrows_overview`);
 - a design clue about the customer's own note after a currency overview ("Mine has Mount Fuji on it"), not a
   hedged or preferred one, switches to identification;
-- "Only Germany" about zero euro souvenir notes keeps their issuer first (`zero_euro`, then the country): the
-  catalog lists all of them under one issuer, so the overview keeps the notes whose title or design names the
-  country. A face value of 0 euro always makes `zero_euro` the issuer, never the Eurozone (`eu`), so the model's
-  zero euro suggestions are no country conflict; Numista has no issuer of that name, so its browse and its search
-  are the same one request as a text search ("0 euro"), never the page of a country named next to it ("about
-  Ukraine": the notes that name Ukraine are kept locally).
-- when identifying one item, a record the catalog returned for the customer's words that contradicts their facts
-  (a 1 ruble coin for "1 kopeika") is only considered, not presented, while another record fits without a
-  contradiction (`presentation.select`); with nothing that fits, such near misses are still shown.
+- "Only Germany" about zero euro souvenir notes keeps our code for them first (`zero_euro`, then the country). A
+  face value of 0 euro always makes it `zero_euro`, never the Eurozone (`eu`). Numista has no such issuer and does
+  not list these notes among the banknotes: they are exonumia of the type "Souvenir banknotes › Zero-euro
+  banknotes", filed under the country they are about. So the one request asks for that object type (found by name in
+  the cached `/object_types` list), with the country as issuer when it is known, and with the landmark in the
+  title, because thousands of them share one face value (`numista._zero_euro_notes`, `lookup._landmark`). When the
+  list does not name the type, the exonumia are searched for "0 euro" and only titles that begin with it are kept.
+  A record counts under both its country and `zero_euro` (`catalog.issuer_codes`, `ranking.Record.collection`);
+- a record that contradicts a fact the customer gave (a 1 ruble coin for "1 kopeika") is never presented, linked to
+  a suggestion or saved as a match (`presentation.select`), also when nothing else was found: our model's own
+  suggestion keeps its place, and "show the others" lists the record with what does not fit. The one exception is
+  the customer's own catalogue number: its record is shown with what does not fit, and saved only on request.
 - an overview searches an uncertain single year ("approximately 2015") with five years either side; when none of
   the catalog page's titles names the currency in our model's words and the customer named no currency, the page
   of their country and years is kept (sorted by face value) instead of being thrown away.
