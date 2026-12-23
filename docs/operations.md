@@ -65,6 +65,23 @@ devices; a third is refused with a message.
 - Usage is also counted per request family (search, metadata, details, figures).
 - When the counter's store cannot be reached, nothing is sent (fail closed).
 
+**One API key, several counters.** The provider counts per key; the app counts per database. A deployment, a local run
+with its own database and a script without `DATABASE_URL` (counted in memory and forgotten at its end, as in a live
+evaluation) do not see each other's requests, so together they could pass the monthly allowance while each stays below
+its own limit. The `safety_reserve` covers small amounts only. Until the counters are shared:
+
+1. **Requests already made elsewhere:** set `NUMISTA_USAGE_OFFSET=YYYY-MM:N` in the deployment and restart it. N is the
+   provider's dashboard total for the month minus this deployment's own count
+   (`SELECT used FROM api_quota WHERE provider = 'numista' AND period = 'YYYY-MM'`). It replaces an earlier N of the
+   same month: add to it after another evaluation, or compute it again.
+2. **Proposed for regular use: split the allowance.** Give every place that uses the key its own `limits.numista.monthly`
+   (for example 1800 in production, 200 in the local `config.local.yaml`), so that the sum never passes the plan's
+   allowance whatever the counters know, and run evaluations with a persistent local database, never the in-memory
+   counter. This needs settings only.
+3. **Later, if the split is too coarse:** a command that adds externally made requests to `api_quota` (additive, no
+   restart), or a separate key for development if the provider's terms allow a second one with its own allowance (not
+   checked). Pointing a development run at the production database only to share its counter is not advised.
+
 **Failures:** 429 or 5xx pauses the catalogue for the process (`rate_limited`) and the reply says so; a timeout is
 reported as `timeout`; the chat stays usable (local tools, questions and notes still work).
 
