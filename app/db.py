@@ -13,12 +13,15 @@ from __future__ import annotations
 
 from datetime import UTC
 
-from psycopg.rows import dict_row
+from psycopg import Connection, Cursor
+from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from app.agent.results import StoredResult, found_entries, saved_status
-from app.agent.schemas import FoundEntry, ResultRef
+from app.agent.schemas import FoundEntry, ItemKind, ResultRef
+
+Pool = ConnectionPool[Connection[DictRow]]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -159,13 +162,21 @@ CREATE INDEX IF NOT EXISTS app_tokens_by_user ON app_tokens (user_id);
 """
 
 
-def create_pool(url: str, **kwargs) -> ConnectionPool:
+def create_pool(url: str, **kwargs) -> Pool:
     """Settings LangGraph's PostgresSaver needs: autocommit, dict rows, no prepared statements."""
-    return ConnectionPool(url, min_size=1, max_size=10, open=True,
+    return ConnectionPool(url, min_size=1, max_size=10, open=True, connection_class=Connection[DictRow],
                           kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row} | kwargs)
 
 
-def apply_schema(pool: ConnectionPool) -> None:
+def _only(cursor: Cursor[DictRow]) -> DictRow:
+    """The row of a query that always has one."""
+    row = cursor.fetchone()
+    if row is None:
+        raise LookupError("the query returned no row")
+    return row
+
+
+def apply_schema(pool: Pool) -> None:
     with pool.connection() as conn, conn.transaction():
         for statement in SCHEMA.split(";"):  # one statement per call (psycopg's extended protocol)
             if statement.strip():
@@ -175,7 +186,7 @@ def apply_schema(pool: ConnectionPool) -> None:
 class PostgresChatStore:
     """Chats per customer: owner, phase, criteria and the messages (as saved, in our own words)."""
 
-    def __init__(self, pool: ConnectionPool) -> None:
+    def __init__(self, pool: Pool) -> None:
         self._pool = pool
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
@@ -259,13 +270,13 @@ class PostgresChatStore:
 class PostgresResultsStore:
     """Every result shown, with its visibility (app/agent/results.py explains the rules)."""
 
-    def __init__(self, pool: ConnectionPool) -> None:
+    def __init__(self, pool: Pool) -> None:
         self._pool = pool
 
-    def add(self, chat_id: str, user_id: str, kind: str, refs: list[ResultRef], visible: bool = True) -> None:
+    def add(self, chat_id: str, user_id: str, kind: ItemKind, refs: list[ResultRef], visible: bool = True) -> None:
         with self._pool.connection() as conn, conn.transaction():
-            row = conn.execute("SELECT coalesce(max(search_no), 0) + 1 AS n FROM search_results WHERE chat_id = %s",
-                               (chat_id,)).fetchone()
+            row = _only(conn.execute("SELECT coalesce(max(search_no), 0) + 1 AS n FROM search_results WHERE chat_id = %s",
+                                     (chat_id,)))
             if visible:
                 conn.execute("""UPDATE search_results SET visible = false, chosen = false, updated_at = now()
                                 WHERE chat_id = %s AND visible""", (chat_id,))
@@ -369,8 +380,8 @@ class PostgresResultsStore:
                      AND (%s::text IS NULL OR item_id = %s)""",
                 (user_id, chat_id, numista_id, numista_id, item_id, item_id),
             )
-            row = conn.execute("SELECT count(*) AS n FROM search_results WHERE chat_id = %s AND visible",
-                               (chat_id,)).fetchone()
+            row = _only(conn.execute("SELECT count(*) AS n FROM search_results WHERE chat_id = %s AND visible",
+                                     (chat_id,)))
         return row["n"]
 
     def delete_chat(self, chat_id: str, keep_found: bool) -> None:

@@ -7,16 +7,18 @@ short-term memory (app/agent/memory.py).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
 from app.agent.schemas import ItemKind, Method
 
-# choose_kind -> choose_era -> describe or await_photos (-> choose_period) -> results -> selected (choose_method:
-# chats saved while the start asked the method first). Kind, era, method and period are buttons (no LLM). More
+# choose_kind -> choose_era -> describe (-> await_photos, choose_period) -> results -> selected. describe takes words,
+# photos or both; await_photos asks for a photo (another side, a better one) and takes words too. choose_method: chats
+# saved while the start asked the method first. Kind, era and period are buttons (no LLM). More
 # details after a result search again within the same chat; a DIFFERENT item needs a new chat.
 Phase = Literal["choose_kind", "choose_era", "choose_method", "describe", "await_photos", "choose_period", "results",
                 "selected"]
@@ -27,15 +29,20 @@ class SearchState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     phase: Phase
     item_kind: ItemKind | None  # set by a button
-    method: Method | None  # set by a button (photo: later)
+    method: Method | None  # photo: a photo was read for this search
     criteria: dict  # SearchCriteria: everything the customer said about the item, over all messages
     period_asked: bool  # the Modern / Old / I don't know question was asked (once per chat)
     period_choice: PeriodChoice | None  # a click on one of those buttons (input of that run only)
     method_choice: Method | None  # a click on "By photo" / "By description" (input of that run only)
-    photo_offered: bool  # "By photo" is offered: after the era, until the first description
+    photo_offered: bool  # nothing sent yet: the app offers its "By photo" button (the website always takes photos)
     photo_readings: list[dict] | None  # PhotoReading per photo (our model's words; input of that run only)
+    photo_text: bool | None  # the customer also wrote something with the photos (input of that run only)
     photo_failures: list[str] | None  # the last photos' failed readings: timeout / provider_error / invalid_output / no_answer
     photo_hypotheses: list[dict] | None  # Identification per item on the photos, used by identify_item once
+    # Open question: photo and words contradict each other. {"readings", "said" (CriteriaUpdate), "text", "mode", "correct",
+    # "fields"}: our model's reading and the customer's words, applied when they have said which is right.
+    photo_conflict: dict | None
+    photo_left_out: bool | None  # the last photos show another item than the customer describes: not used to compare
     mine_number: int | None  # the "This is mine" button under a listed item (input of that run only)
     not_mine_number: int | None  # "This is not mine" under the only item of a list (input of that run only)
     wants: dict  # ticked at the start: {"history": bool, "buy": bool}: the customer's goals, told to the agents
@@ -96,10 +103,15 @@ class SearchState(TypedDict, total=False):
     searched_pages: dict  # request key -> the ids it returned (data: short-term memory; ranked again, not re-requested)
 
 
+# What a function that only reads the state takes: the state of a node (`SearchState`), or the plain dict the
+# checkpointer returns or a step has added to.
+ReadState = Mapping[str, Any]
+
+
 # "Input of that run only": every run starts without them. A node clears its own, but a run that failed on the way
 # never got there, and the next message must not press an old button again.
-RUN_INPUTS = ("period_choice", "method_choice", "photo_readings", "mine_number", "not_mine_number", "goal_request",
-              "goal_event", "show_held", "review_next", "verify_number", "more_search")
+RUN_INPUTS = ("period_choice", "method_choice", "photo_readings", "photo_text", "mine_number", "not_mine_number",
+              "goal_request", "goal_event", "show_held", "review_next", "verify_number", "more_search")
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,7 @@ REPLIES = {"ask_item_kind", "ask_description", "ask_period", "ask_years", "reply
            "ask_clarification", "acknowledge", "explain_insufficient", "ask_more_details", "report_search_error",
            "report_no_results", "report_without_catalog", "report_unconfirmed", "not_mine", "show_considered",
            "verify_candidate", "report_no_overview", "answer_question", "suggest_new_chat", "finish"}
-STEPS = {"set_item_kind", "set_era", "set_method", "read_photos", "set_period", "analyze_input", "defect_notice",
+STEPS = {"set_item_kind", "set_era", "set_method", "read_photos", "settle_photos", "set_period", "analyze_input", "defect_notice",
          "merge_criteria", "note_details", "reject_results", "identify_item", "search_catalog", "search_more",
          "compare_results", "review_search", "search_follow_up", "rerank_held", "name_items", "rank_results",
          "find_pictures", "present_results", "present_overview", "mark_mine", "pursue_goals", "name_currency",
@@ -79,7 +79,7 @@ def test_a_route_may_go_only_where_the_graph_lets_it(built):
             missing = returned(name) - set(branch.ends.values())
             assert missing == NEVER.get(start, set()), (start, name)
             checked += 1
-    assert checked == len(built.branches) == 20
+    assert checked == len(built.branches) == 21
 
 
 def test_the_modules_depend_on_each_other_in_one_direction():

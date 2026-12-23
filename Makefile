@@ -1,10 +1,10 @@
-ifeq ($(filter test test-integration api-fixtures test-llm test-llm-extended,$(MAKECMDGOALS)),)
+ifeq ($(filter test test-unit test-integration api-fixtures test-llm test-llm-extended,$(MAKECMDGOALS)),)
 -include .env
 endif
 APP_PORT ?= 5000
 
-.PHONY: help start stop restart logs build test test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
-	knowledge lock lint lint-fix quality-report audit hooks hooks-run
+.PHONY: help start stop restart logs build test test-unit test-integration api-fixtures test-llm llm-budget llm-budget-reset test-image \
+	knowledge lock lint typecheck lint-fix quality-report secrets audit review hooks hooks-run
 
 # List the commands. Printed by make itself ($(info)): no shell needed, so it also works in cmd.exe on Windows.
 help:
@@ -19,8 +19,9 @@ help:
 	$(info )
 	$(info Tests (build the test image first))
 	$(info - test-image        Build the test image (banknoteai-test))
-	$(info - test              Offline unit tests: no .env, no internet)
-	$(info - test-integration  Offline integration tests: graph, chat service, web app, throwaway database)
+	$(info - test              All offline tests, unit and integration: no .env, no internet)
+	$(info - test-unit         Only the unit tests)
+	$(info - test-integration  Only the integration tests: graph, chat service, web app, throwaway database)
 	$(info - api-fixtures      Write the synthetic /api/ responses to tests/fixtures/api (for the app's tests))
 	$(info - test-llm          Live model tests through OpenRouter: explicit only, within the daily and per-run limits)
 	$(info - compare-prompts   Compare prompt versions from saved evaluation reports: REPORTS="A.json B.json")
@@ -28,11 +29,14 @@ help:
 	$(info - llm-budget-reset  Renew today's live test allowance by hand: make llm-budget-reset CONFIRM=yes)
 	$(info )
 	$(info Code quality (in the test image; docs/code-quality.md))
+	$(info - review            Every quality and security check below, without the tests; changes no file)
 	$(info - hooks             Install the pre-commit hooks for this clone, once; needs uv on this machine)
 	$(info - hooks-run         Run the hooks on all files)
-	$(info - lint              Blocking in CI: Ruff, duplicated code, configuration and prompts, offline)
+	$(info - lint              Blocking in CI: Ruff, duplicated code, types, configuration and prompts, offline)
+	$(info - typecheck         Only the types (mypy), a part of lint)
 	$(info - lint-fix          Let Ruff fix what it can fix safely)
 	$(info - quality-report    Advisory: complexity, module size, possibly unused code, short duplicates)
+	$(info - secrets           Blocking in CI: secrets in the whole history and in uncommitted changes; Gitleaks or Docker)
 	$(info - audit             Advisory in CI: known vulnerabilities of the installed packages (needs the network))
 	$(info )
 	$(info Data)
@@ -51,7 +55,10 @@ start:
 stop:
 	docker compose down
 
-restart: stop start
+# One after the other, also with `make -j`.
+restart:
+	$(MAKE) --no-print-directory stop
+	$(MAKE) --no-print-directory start
 
 logs:
 	docker compose logs -f
@@ -65,11 +72,15 @@ test-image:
 
 # Native Windows Make may start without Git Bash or Docker Desktop on PATH.
 ifeq ($(OS),Windows_NT)
-test test-integration test-llm llm-budget llm-budget-reset: export PATH := $(PATH);$(LOCALAPPDATA)\Programs\DockerDesktop\resources\bin;C:\Program Files\Git\bin
+test test-unit test-integration test-llm llm-budget llm-budget-reset: export PATH := $(PATH);$(LOCALAPPDATA)\Programs\DockerDesktop\resources\bin;C:\Program Files\Git\bin
 endif
 
-# Isolated offline unit tests (no graph run, service, web app or database).
+# The complete offline suite, as in CI: everything but the live model tests (`make test-llm`).
 test:
+	sh scripts/test-offline.sh
+
+# Isolated offline unit tests (no graph run, service, web app or database).
+test-unit:
 	sh scripts/test-offline.sh -m "not integration and not llm"
 
 # The offline integration tests (graph, chat service, web app, a throwaway database).
@@ -100,11 +111,14 @@ llm-budget-reset:
 
 # Static analysis with the tools of the test image, on the mounted working copy (scripts/check.sh, settings in
 # pyproject.toml). Rebuild the test image after a change of the dependencies: `audit` checks what is installed in it.
-lint lint-fix quality-report audit: export MSYS_NO_PATHCONV := 1
+lint typecheck lint-fix quality-report audit: export MSYS_NO_PATHCONV := 1
 CHECK_RUN = docker run --rm -v "$(CURDIR):/app" -w /app
 
 lint:
 	$(CHECK_RUN) --network none banknoteai-test sh scripts/check.sh lint
+
+typecheck:
+	$(CHECK_RUN) --network none banknoteai-test sh scripts/check.sh types
 
 lint-fix:
 	$(CHECK_RUN) --network none -e RUFF_NO_CACHE=true banknoteai-test ruff check . --fix
@@ -115,9 +129,16 @@ quality-report:
 audit:
 	$(CHECK_RUN) banknoteai-test sh scripts/check.sh audit
 
+secrets:
+	sh scripts/secrets.sh all
+
+# Everything that is checked without running the app or its tests: all of it, also after a check that failed.
+review:
+	sh scripts/review.sh
+
 # Git hooks: the same checks before a commit (.pre-commit-config.yaml), with the local uv instead of Docker.
 ifeq ($(OS),Windows_NT)
-hooks hooks-run: export PATH := $(PATH);C:\Program Files\Git\bin
+hooks hooks-run secrets review: export PATH := $(PATH);C:\Program Files\Git\bin
 endif
 hooks:
 	sh scripts/hooks.sh install

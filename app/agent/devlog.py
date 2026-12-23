@@ -42,7 +42,7 @@ STATE_FIELDS = (
     "last_search", "catalog_hits", "draft", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
-    "photo_readings", "photo_failures", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked",
+    "photo_readings", "photo_text", "photo_failures", "photo_conflict", "photo_left_out", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked",
     "wants", "goals",
     "shop_searched", "clarification",
 )

@@ -56,6 +56,7 @@ NOT_IN_WEBSITE_SCRIPTS = {
     ("GET", "/api/app/me"), ("POST", "/api/app/logout"), ("GET", "/api/chats"), ("POST", "/api/chats/new"),
     ("GET", "/api/chat/<chat_id>"), ("GET", "/api/found"), ("GET", "/api/photos"), ("GET", "/api/settings"),
     ("GET", "/api/chat/<chat_id>/usage"),
+    ("POST", "/api/chat/<chat_id>/method"),  # the app asks for photo or description; the website takes both together
 }
 
 

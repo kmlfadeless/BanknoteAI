@@ -20,6 +20,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Any
 
 import requests
 from PIL import Image, ImageChops, ImageOps
@@ -95,12 +96,12 @@ def _trim(image: Image.Image) -> Image.Image:
 
 def _sign(image: Image.Image) -> Signature:
     grey = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
-    pixels = list(grey.get_flattened_data())
+    pixels = grey.tobytes()  # one byte per pixel
     bits = 0
     for row in range(8):
         for col in range(8):
             bits = bits << 1 | (pixels[row * 9 + col] > pixels[row * 9 + col + 1])
-    colours = tuple(v for pixel in image.resize((8, 4), Image.Resampling.BOX).get_flattened_data() for v in pixel)
+    colours = tuple(image.resize((8, 4), Image.Resampling.BOX).tobytes())  # red, green, blue of each pixel
     return Signature(bits, colours)
 
 
@@ -162,7 +163,7 @@ def available() -> bool:
 @dataclass(frozen=True)
 class Design:
     keypoints: tuple
-    descriptors: object  # numpy array
+    descriptors: Any  # numpy array
     size: tuple[int, int] = (0, 0)  # the picture's width and height before it was scaled down (diagnostics)
 
 
@@ -185,7 +186,7 @@ def design(data: bytes, reference: bool = False) -> Design | None:
         else:
             image.thumbnail((MATCH_SIDE, MATCH_SIDE))
             pixels = np.array(image)
-        keypoints, descriptors = cv2.ORB_create(nfeatures=3000).detectAndCompute(pixels, None)
+        keypoints, descriptors = cv2.ORB.create(nfeatures=3000).detectAndCompute(pixels, None)
     except Exception as error:
         log.info("picture features: %s", type(error).__name__)
         return None
@@ -203,8 +204,8 @@ def matched_points(a: Design, b: Design) -> int:
     good = [m for m, n in (p for p in pairs if len(p) == 2) if m.distance < 0.75 * n.distance]
     if len(good) < 8:
         return 0
-    source = np.float32([a.keypoints[m.queryIdx].pt for m in good])
-    target = np.float32([b.keypoints[m.trainIdx].pt for m in good])
+    source = np.array([a.keypoints[m.queryIdx].pt for m in good], dtype=np.float32)
+    target = np.array([b.keypoints[m.trainIdx].pt for m in good], dtype=np.float32)
     _, mask = cv2.findHomography(source, target, cv2.RANSAC, 6.0)
     return int(mask.sum()) if mask is not None else 0
 

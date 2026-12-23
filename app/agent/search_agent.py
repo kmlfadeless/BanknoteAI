@@ -244,7 +244,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: SearchJob, max
                 agent_run.retrieval.append(result.name)
         if job.settled:
             loop.outcome = "searched" if job.searched else \
-                "clarify" if job.decision["action"] == "clarify" else "finished"
+                "clarify" if job.decision and job.decision["action"] == "clarify" else "finished"
             break
     agent_run.outcome, agent_run.model_calls = loop.outcome, loop.model_calls
     return agent_run

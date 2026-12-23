@@ -154,7 +154,7 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .msg-picker { max-width: 100%; width: 100%; }
 .msg-picker > p { margin: .25rem 0; }
 
-/* --- Buttons in the chat: kind / method tiles, period choices ------------------------------------------------- */
+/* --- Buttons in the chat: kind tiles, period choices ---------------------------------------------------------- */
 .kind-picker { display: flex; gap: 1rem; justify-content: center; margin: 1.25rem 0; flex-wrap: wrap; }
 .kind { display: flex; flex-direction: column; align-items: center; gap: .5rem; width: 11.5rem; padding: 1.1rem 1rem;
         font: inherit; font-family: var(--serif); font-size: 1.05rem; font-weight: 600; color: var(--green);
@@ -170,7 +170,7 @@ main.page { flex: 1; padding-top: 1.75rem; padding-bottom: 2rem; }
 .choice:hover { border-color: var(--gold); background: var(--gold-pale); }
 .choice small { color: var(--muted); font-weight: 400; }
 
-/* --- Upload step (identification by photo) --------------------------------------------------------------------- */
+/* --- The photo panel above the text box ------------------------------------------------------------------------ */
 .photo-panel { margin: .5rem 0 1rem; padding: 1rem; background: var(--card); border: 1px solid var(--line);
                border-radius: 12px; box-shadow: var(--shadow); }
 .photo-drop { display: flex; flex-direction: column; align-items: center; gap: .6rem; padding: 1rem;
@@ -212,10 +212,18 @@ kbd { display: inline-block; min-width: 1.6em; padding: .05rem .4rem; font: 600 
                         border: 0; border-radius: 50%; background: rgba(0, 0, 0, .6); color: #fff; cursor: pointer; }
 .photo-problem { color: var(--danger); margin: .5rem 0 0; }
 .photo-notice { margin: .75rem 0 .5rem; }
-.photo-actions { display: flex; gap: .5rem; }
+/* Beside a question that needs no photo: one line. */
+.photo-panel.compact { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; padding: .5rem .75rem;
+                       box-shadow: none; }
+.photo-panel.compact[hidden] { display: none; }
+.photo-panel.compact :is(.photo-drop-title, .photo-drop small, div.photo-way, .photo-way span) { display: none; }
+.photo-panel.compact .photo-drop { padding: 0; border: 0; }
+.photo-panel.compact .photo-ways { display: block; }
+.photo-panel.compact .photo-way { flex-direction: row; padding: .3rem .7rem; }
+.photo-panel.compact .photo-way .icon { width: 1.2rem; height: 1.2rem; }
+.photo-panel.compact :is(.photo-notice, .photo-previews, .photo-problem) { margin: 0; }
 .msg-photos { display: flex; gap: .4rem; margin-top: .4rem; }
 .msg-photos img { width: 5rem; height: 3.4rem; object-fit: cover; border-radius: 6px; }
-.composer textarea:disabled { background: var(--paper); color: var(--muted); cursor: not-allowed; }
 
 .account-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 
@@ -235,11 +243,6 @@ kbd { display: inline-block; min-width: 1.6em; padding: .05rem .4rem; font: 600 
                      background: var(--card); color: var(--ink); resize: vertical; min-height: 2.9rem; }
 .composer textarea:focus { outline: 2px solid var(--gold-light); border-color: var(--gold); }
 .composer button { white-space: nowrap; }
-/* The upload step on a narrow screen: the (disabled) text box gives its room to a full-width "Send photo". */
-@media (max-width: 36rem) {
-    .composer.photo-mode textarea { display: none; }
-    .composer.photo-mode button { flex: 1; min-height: 2.9rem; }
-}
 
 /* --- Page navigation (Found, My photos) and the chat list's loading ------------------------------------------- */
 .pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .4rem; margin: 1rem 0; }

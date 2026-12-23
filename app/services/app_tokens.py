@@ -166,3 +166,6 @@ class PostgresAppTokens:
         """Expired sign-ins and the name and email kept with them (the service's janitor, every few minutes)."""
         with self._pool.connection() as conn:
             conn.execute("DELETE FROM app_tokens WHERE expires_at <= %s", (self._now(),))
+
+
+AppTokens = InMemoryAppTokens | PostgresAppTokens

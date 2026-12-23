@@ -2,7 +2,7 @@
 
 One run = one customer action: creating the chat, clicking a button or sending a message. The state of a chat is
 kept by the checkpointer (thread id = chat id); `phase` says where the dialogue is:
-choose_kind -> choose_era -> describe or await_photos (-> choose_period) -> results -> selected
+choose_kind -> choose_era -> describe (-> await_photos, choose_period) -> results -> selected
 (choose_method only in chats saved while the start asked the method first).
 
 This module only builds the graph: the nodes are in app/agent/nodes/, the conditional edges in routing.py, what they
@@ -37,12 +37,12 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         """The function with its first argument, the dependencies, filled in. It keeps its name: the graph's node, the
         run in a trace."""
         bound = partial(function, deps)
-        bound.__name__ = function.__name__
+        vars(bound)["__name__"] = function.__name__
         return bound
 
     graph = StateGraph(SearchState, context_schema=ChatContext)
     reply_nodes = (  # each ends the run
-        start.ask_item_kind, start.ask_description, clarify.ask_period, clarify.ask_years,
+        start.ask_item_kind, given(start.ask_description), clarify.ask_period, clarify.ask_years,
         messages.reply_not_english, messages.reply_off_topic,
         given(clarify.ask_clarification), clarify.acknowledge, given(clarify.explain_insufficient),
         given(clarify.ask_more_details),
@@ -52,7 +52,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         currency.report_no_overview, given(answers.answer_question), messages.suggest_new_chat, messages.finish)
     steps = (
         start.set_item_kind, start.set_era, start.set_method,
-        given(messages.read_photos), clarify.set_period, given(messages.analyze_input), messages.defect_notice,
+        given(messages.read_photos), given(messages.settle_photos), clarify.set_period, given(messages.analyze_input), messages.defect_notice,
         given(messages.merge_criteria), given(messages.note_details), given(results.reject_results),
         given(search.identify_item), given(search.search_catalog), given(search.search_more),
         given(search.compare_results), given(search.review_search), given(search.search_follow_up), given(search.rerank_held),
@@ -64,10 +64,10 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
                       "mark_mine", "answer_question", "suggest_new_chat", "finish", "show_considered", "search_more",
-                      "note_details", "rerank_held"]
+                      "note_details", "rerank_held", "read_photos", "settle_photos"]
     graph.add_conditional_edges(
         START, routing.route_start,
-        ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",
+        ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "settle_photos", "set_period", "mark_mine",
          "not_mine", "rerank_held", "pursue_goals",
          "search_more", "verify_candidate", "analyze_input", "reply_not_english"])
     graph.add_edge("set_item_kind", END)
@@ -84,7 +84,8 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
                                 ["merge_criteria", "ask_more_details", "not_mine"])
     graph.add_conditional_edges("merge_criteria", routing.route_on_decision, decided)
     graph.add_conditional_edges("set_period", routing.route_after_period, decided)
-    graph.add_conditional_edges("read_photos", routing.route_after_photos, [*decided, END])
+    for node_name in ("read_photos", "settle_photos"):
+        graph.add_conditional_edges(node_name, routing.route_after_photos, [*decided, END])
     graph.add_edge("identify_item", "search_catalog")
     for search_node in ("search_catalog", "search_more", "search_follow_up"):
         graph.add_conditional_edges(search_node, routing.route_after_search,

@@ -40,28 +40,18 @@
         <span>Coin</span>
     </button>
 </div>
-<div id="method-picker" class="kind-picker" hidden>
-    {% if photos %}<button type="button" class="kind" data-method="photo">
-        <img src="{{ url_for('static', filename='img/photo.svg') }}" alt="">
-        <span>By photo</span>
-        <small>One or two photos</small>
-    </button>{% endif %}
-    <button type="button" class="kind" data-method="description">
-        <img src="{{ url_for('static', filename='img/description.svg') }}" alt="">
-        <span>By description</span>
-        <small>Type it below</small>
-    </button>
-</div>
+{% if photos %}
+{# Photos and words go together: this panel above the text box, one Send button for both. #}
 <div id="photo-panel" class="photo-panel" hidden>
     {# Three ways to add a photo, equally visible. Touch screens show only choosing (or taking) one (style.css). #}
     <div id="photo-drop" class="photo-drop">
-        <p class="photo-drop-title"><strong>Add one or two photos</strong>
+        <p class="photo-drop-title"><strong>Add one or two photos, describe it below, or both</strong>
             <span>The front and the back of one item work best.</span></p>
         <div class="photo-ways">
             <label class="photo-way">
                 <input type="file" id="photo-files" accept="image/jpeg,image/png,image/webp" multiple>
                 {{ icon("folder") }}
-                <strong>Choose files</strong>
+                <strong>Choose photos</strong>
                 <span class="pointer-only">From your computer</span><span class="touch-only">From your photos or camera</span>
             </label>
             <div class="photo-way pointer-only">
@@ -82,17 +72,15 @@
     <p class="photo-notice">{% if store_photos %}Your photos are analyzed by our AI provider and saved with this chat
         (only you see them; <a href="{{ url_for('chat.search_settings') }}">Settings</a>).{% else %}Your photos
         are analyzed by our AI provider and are not stored.{% endif %}</p>
-    <div class="photo-actions">
-        <button type="button" id="photo-describe" class="button secondary">Describe instead</button>
-    </div>
 </div>
+{% endif %}
 <div id="period-picker" class="choice-picker" hidden>
     <button type="button" class="choice" data-period="modern">Modern <small>(last 25 years)</small></button>
     <button type="button" class="choice" data-period="historical">Historical</button>
     <button type="button" class="choice" data-period="unknown">Unknown</button>
 </div>
 <form id="composer" class="composer">
-    <textarea id="text" rows="2" maxlength="2000" placeholder="Describe the banknote or coin…" required></textarea>
+    <textarea id="text" rows="2" maxlength="2000" placeholder="Describe the banknote or coin…"></textarea>
     <button type="submit" id="send" class="button">Send</button>
 </form>
 </section>
@@ -114,7 +102,6 @@
 <script src="{{ url_for('static', filename='chat.js') }}"
         data-url="{{ url_for('chat.send_message', chat_id=chat_id) }}"
         data-kind-url="{{ url_for('chat.choose_kind', chat_id=chat_id) }}"
-        data-method-url="{{ url_for('chat.choose_method', chat_id=chat_id) }}"
         data-photo-url="{{ url_for('chat.submit_photo', chat_id=chat_id) }}"
         data-period-url="{{ url_for('chat.choose_period', chat_id=chat_id) }}"
         data-mine-url="{{ url_for('chat.mark_mine', chat_id=chat_id) }}"

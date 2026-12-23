@@ -154,7 +154,7 @@ class InMemoryResultsStore:
 
     def save(self, chat_id: str, item_ids: list[str]) -> None:
         with self._lock:
-            latest = {}
+            latest: dict[str, int] = {}  # item id -> its last search
             for r in self.rows:
                 if r.chat_id == chat_id and r.item_id in item_ids:
                     latest[r.item_id] = max(latest.get(r.item_id, 0), r.search_no)

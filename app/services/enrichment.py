@@ -20,16 +20,16 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from app.agent import pictures
-from app.agent.schemas import (CatalogIds, CurrencyOverview, ItemDetails, OpenSourceFact, Picture, ResultRef,
+from app.agent.schemas import (CatalogIds, CurrencyOverview, Identification, ItemDetails, OpenSourceFact, Picture, ResultRef,
                                SearchCriteria)
-from app.agent.state import MAX_RESULTS_SHOWN
+from app.agent.state import MAX_RESULTS_SHOWN, ReadState
 from app.services import budget
 
 OPEN_SOURCE_QUERIES = 2  # per fallback source: its best queries
 PHOTO_CHECK_PER_ITEM = 3  # a result's pictures compared with the customer's photos (front and back first)
 
 
-def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) -> dict:
+def attach_pictures(deps, state: ReadState, chat_id: str, enabled: frozenset[str]) -> dict:
     """Open-licence pictures for the shown items, searched with our own data only (the items' names from our LLM,
     the currency's names), matched to the items locally by their file names (record titles) and then compared with
     Numista's pictures (in memory only): a picture that looks different is never used (rejected), one that could
@@ -61,7 +61,7 @@ def attach_pictures(deps, state: dict, chat_id: str, enabled: frozenset[str]) ->
         if verdict:
             checked[ref.numista_id] = verdict
     report = {"queries": queries, "files": len(found), "checked": checked, "rejected": rejected}
-    if deps.photo_check is not None and found:
+    if deps.photo_check is not None and found and not state.get("photo_left_out"):
         by_photo = _check_with_photo(deps, chat_id, shown, found, checked, state["item_kind"])
         if by_photo:
             report["photo_check"] = by_photo
@@ -79,7 +79,7 @@ def _match(deps, chat_id: str, ref: ResultRef, found: list[Picture]) -> tuple[li
         # An AI suggestion: files that name its value, years and currency or country (our model's claim). There
         # is no catalog picture to compare them with: they stay "unverified", and they verify nothing.
         return [p.model_copy(update={"check": "unverified"})
-                for p in pictures.front_and_back(pictures.fitting(_claim(ref), found))], "", 0
+                for p in pictures.front_and_back(pictures.fitting(_claim(ref, ref.identification), found))], "", 0
     item = deps.memory.get(chat_id, ref.catalog_key)
     if item is None:
         return None, "", 0
@@ -193,11 +193,10 @@ def _add_facts(ref: ResultRef, facts: OpenSourceFact) -> bool:
     return True
 
 
-def _claim(ref: ResultRef) -> ItemDetails:
+def _claim(ref: ResultRef, known: Identification) -> ItemDetails:
     """Our model's claim about an AI suggestion, in the shape the file-name matcher reads (our own data only).
     Without its Pick / KM number: a number our model inferred would decide alone (`pictures.fitting`), over the
     issuer, face value and years a file names. The file must fit those instead."""
-    known = ref.identification
     return ItemDetails(id=ref.id, kind=ref.kind, title=known.title, country=known.country, years=known.years() or "",
                        catalog_ids=CatalogIds(), denomination=known.denomination or "",
                        currency=known.currency or "", short_description="", obverse="", reverse="")

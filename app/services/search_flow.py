@@ -17,12 +17,13 @@ import dataclasses
 import functools
 from collections import Counter
 from collections.abc import Callable
+from typing import Any
 
 from app.agent import countries, lookup, replies
 from app.agent.catalog import CatalogError, base_number, catalog_number, issuer_codes, record_url
 from app.agent.periods import search_years
-from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
-from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
+from app.agent.schemas import Identification, ItemDetails, ItemKind, ResultRef, SearchCriteria
+from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, ReadState
 from app.domain.denomination import names_meet, same_unit, stated_value, unit_of
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import shows
@@ -69,9 +70,10 @@ def knowledge_notes(deps, criteria: SearchCriteria, objective: SearchObjective, 
     search never answers with a Kenyan note). Each kind of note only while its tool is on."""
     notes = []
     ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
-    if ids and all(ids) and THEME_NOTES in enabled:
+    known = [i for i in ids if i]
+    if known and len(known) == len(ids) and THEME_NOTES in enabled:
         excluded = [i for i in (theme_data.expand(t).theme_id for t in objective.excluded_themes()) if i]
-        notes += theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 3,
+        notes += theme_data.motifs(known, criteria.countries, criteria.year_from, criteria.year_to, 3,
                                    excluded_places=criteria.excluded_countries, excluded_themes=excluded)
     words = " ".join(v for v in (criteria.place_text, criteria.currency, criteria.denomination, *criteria.other) if v)
     if words.strip() and ISSUER_NOTES in enabled:
@@ -110,11 +112,12 @@ def reference_hypotheses(criteria: SearchCriteria, objective: SearchObjective, k
     """Sourced reference notes of items showing the required themes, as hypotheses with source "reference" (only
     those that fit the customer's place and years; not already proposed by our model)."""
     ids = [theme_data.expand(t).theme_id for t in objective.required_themes()]
-    if not ids or not all(ids) or THEME_NOTES not in enabled:
+    wanted = [i for i in ids if i]
+    if not wanted or len(wanted) != len(ids) or THEME_NOTES not in enabled:
         return []
     out = []
     excluded = [i for i in (theme_data.expand(t).theme_id for t in objective.excluded_themes()) if i]
-    for note in theme_data.motifs(ids, criteria.countries, criteria.year_from, criteria.year_to, 4,
+    for note in theme_data.motifs(wanted, criteria.countries, criteria.year_from, criteria.year_to, 4,
                                   excluded_places=criteria.excluded_countries, excluded_themes=excluded):
         country = countries.name_of(note["places"][0]) if note["places"] else ""
         year_from, year_to = note["years"]
@@ -157,13 +160,13 @@ def _fast_path(plans: list[lookup.Plan], criteria: SearchCriteria, objective: Se
     return None
 
 
-def may_ask(state: dict, objective: SearchObjective, field_name: str) -> bool:
+def may_ask(state: ReadState, objective: SearchObjective, field_name: str) -> bool:
     """A question is allowed while rounds are left and this field was not asked before in this mode."""
     return state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS \
         and not objective.was_asked(field_name, objective.mode)
 
 
-def issuer_question(deps, state: dict, criteria: SearchCriteria, objective: SearchObjective,
+def issuer_question(deps, state: ReadState, criteria: SearchCriteria, objective: SearchObjective,
                     enabled: frozenset[str]) -> str | None:
     """The informative "which issuer?" question, once per mode (then the customer's answer, or "no idea", stands)."""
     if not may_ask(state, objective, "country") or objective.explicit("country") in SETTLED:
@@ -210,19 +213,20 @@ def _replaced(name: str, was: list[str], now: list[str]) -> bool:
         return False
     if name == "period":
         ours, theirs = _span(was), _span(now)
-        return bool(ours and theirs) and not (ours[0] <= theirs[0] and theirs[1] <= ours[1]) \
+        return ours is not None and theirs is not None and not (ours[0] <= theirs[0] and theirs[1] <= ours[1]) \
             and not (theirs[0] <= ours[0] and ours[1] <= theirs[1])
     if name == "denomination":
-        amounts, units = [stated_value(v[0]) for v in (was, now)], [unit_of(v[0]) for v in (was, now)]
+        amounts, unit, other = [stated_value(v[0]) for v in (was, now)], unit_of(was[0]), unit_of(now[0])
         if None not in amounts:
-            return amounts[0] != amounts[1] or same_unit(*units) is False or bool(
-                all(units) and same_unit(*units) is None and not names_meet(units[:1], units[1:]))
+            same = same_unit(unit, other)
+            return amounts[0] != amounts[1] or same is False or bool(
+                unit and other and same is None and not names_meet([unit], [other]))
     if name == "country":
         return not (all(countries.in_regions(c, was) for c in now) or all(countries.in_regions(c, now) for c in was))
     if name == "catalog_number":
-        return base_number(catalog_number(was[0])) != base_number(catalog_number(now[0]))
-    ours, theirs = (set(" ".join(v).split()) for v in (was, now))
-    return not (ours <= theirs or theirs <= ours)
+        return base_number(catalog_number(was[0]) or "") != base_number(catalog_number(now[0]) or "")
+    words, others = (set(" ".join(v).split()) for v in (was, now))
+    return not (words <= others or others <= words)
 
 
 def _span(period: list[str]) -> tuple[int, int] | None:
@@ -233,7 +237,7 @@ def _span(period: list[str]) -> tuple[int, int] | None:
     return (min(years), max(years)) if years else None
 
 
-def reconsidered(state: dict, criteria: SearchCriteria, item_of=None) -> dict[str, list[str]]:
+def reconsidered(state: ReadState, criteria: SearchCriteria, item_of=None) -> dict[str, list[str]]:
     """Rejected items that may be shown again: a fact the rejection was made under has since been corrected, i.e.
     replaced by another value (meaningful new evidence). Item id -> the corrected fields. More details alone never
     undo a rejection ("not this one" stays true), and neither does a relaxed or withdrawn value. One exception: an
@@ -260,13 +264,13 @@ def reconsidered(state: dict, criteria: SearchCriteria, item_of=None) -> dict[st
     return out
 
 
-def still_rejected(state: dict, criteria: SearchCriteria, item_of=None) -> set[str]:
+def still_rejected(state: ReadState, criteria: SearchCriteria, item_of=None) -> set[str]:
     """The rejected items left out of this search (all of them, except those `reconsidered`)."""
     return set(state.get("rejected_item_ids") or []) - set(reconsidered(state, criteria, item_of))
 
 
 # --- One search turn --------------------------------------------------------------------------------------------------
-def _nothing_to_search(deps, state: dict, criteria: SearchCriteria, objective: SearchObjective,
+def _nothing_to_search(deps, state: ReadState, criteria: SearchCriteria, objective: SearchObjective,
                        enabled: frozenset[str], more: bool) -> dict | None:
     """The answer when no search can start: the catalog is switched off, or the issuer has to be asked first."""
     if "search_catalog" not in enabled:  # local-only mode: no catalog request at all
@@ -299,7 +303,7 @@ def planning_criteria(deps, criteria: SearchCriteria, candidates: list[Identific
     return criteria, "customer"
 
 
-def new_plans(deps, kind: str, candidates: list[Identification], planning: SearchCriteria, objective: SearchObjective,
+def new_plans(deps, kind: ItemKind, candidates: list[Identification], planning: SearchCriteria, objective: SearchObjective,
               trace: list[dict]) -> list[lookup.Plan]:
     """The possible requests of a new message, best first (app/agent/lookup.py)."""
     def resolve(text, year_from, year_to):
@@ -312,7 +316,7 @@ def new_plans(deps, kind: str, candidates: list[Identification], planning: Searc
     return plans
 
 
-def _earlier_plans(state: dict, plan_index: int | None, plan_words: str) -> tuple[list[lookup.Plan], list[int]]:
+def _earlier_plans(state: ReadState, plan_index: int | None, plan_words: str) -> tuple[list[lookup.Plan], list[int]]:
     """(the plans of the last search, those done), the chosen text search with the review step's title words."""
     plans = [lookup.Plan(**p) for p in state.get("search_plans", [])]
     done = list(state.get("plans_done") or [])
@@ -322,7 +326,7 @@ def _earlier_plans(state: dict, plan_index: int | None, plan_words: str) -> tupl
     return plans, done
 
 
-def _no_example(state: dict, criteria: SearchCriteria, objective: SearchObjective, last_search: dict) -> dict:
+def _no_example(state: ReadState, criteria: SearchCriteria, objective: SearchObjective, last_search: dict) -> dict:
     """A thematic search without a hypothesis: nothing we could check a page against, so a request would list
     unrelated items. Narrowing the place is the useful question, while it is open."""
     update = {"search_plans": [], "plans_done": [], "search_failed": False, "catalog_hits": [],
@@ -354,15 +358,15 @@ def _no_plan_left(reuse: Callable[[list[lookup.Plan]], list[dict]], repeated: li
             "last_search": last_search | {"requests": 0, "no_plan_left": True, "skipped_equivalent": len(repeated)}}
 
 
-def _agent_decision(deps, state: dict, criteria: SearchCriteria, objective: SearchObjective, job: SearchJob,
+def _agent_decision(deps, state: ReadState, criteria: SearchCriteria, objective: SearchObjective, job: SearchJob,
                     context: ToolContext, last_search: dict) -> tuple[dict, bool]:
     """The search agent's choice: (the decision, whether to go on). Its question or its stop is final; only after a
     failure, or a question it may not ask, does a safe deterministic search replace it (`safe_fallback`)."""
     run = search_agent.run(deps.search_model, deps.registry, context, job)
     last_search["agent"] = run.to_dict() | {"tool_calls": context.calls}
-    decision = {"by": "model", "outcome": run.outcome, "code": run.outcome}
+    decision: dict[str, Any] = {"by": "model", "outcome": run.outcome, "code": run.outcome}
     if run.outcome == "clarify":
-        if may_ask(state, objective, job.decision.get("field") or "other"):
+        if may_ask(state, objective, (job.decision or {}).get("field") or "other"):
             return decision, False
         decision |= {"outcome": "clarify_refused", "code": "question_already_asked_or_no_rounds_left"}
         job.decision = None  # a repeated question is not a decision: treated like a failure below
@@ -376,7 +380,7 @@ def _agent_decision(deps, state: dict, criteria: SearchCriteria, objective: Sear
     return decision, True
 
 
-def _remember_page(deps, state: dict, chat_id: str, executed: list[lookup.Plan], planning: SearchCriteria,
+def _remember_page(deps, state: ReadState, chat_id: str, executed: list[lookup.Plan], planning: SearchCriteria,
                    hits: list[lookup.Hit], kept: list[lookup.Hit]) -> dict:
     """The request that ran (at most one) and its page, so that it is never paid again. The whole page goes to
     short-term memory, also what is left out of the results (not in `kept`): with a record missing it would look
@@ -388,7 +392,7 @@ def _remember_page(deps, state: dict, chat_id: str, executed: list[lookup.Plan],
         if executed else {}
 
 
-def _kept_hits(state: dict, criteria: SearchCriteria, hits: list[lookup.Hit]) -> list[lookup.Hit]:
+def _kept_hits(state: ReadState, criteria: SearchCriteria, hits: list[lookup.Hit]) -> list[lookup.Hit]:
     """Without the records the customer rejected and those of a country they ruled out."""
     rejected = still_rejected(state, criteria, {h.item.id: h.item for h in hits}.get)
     excluded = set(criteria.excluded_countries)
@@ -396,7 +400,7 @@ def _kept_hits(state: dict, criteria: SearchCriteria, hits: list[lookup.Hit]) ->
             and not issuer_codes(h.item) & excluded]
 
 
-def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
+def run_search(deps, state: ReadState, user_id: str, chat_id: str, enabled: frozenset[str], more: bool,
                objective: SearchObjective, plan_index: int | None = None, plan_words: str = "") -> dict:
     """One search turn as a state update: plan, choose, at most one request, remember it. more: the next plan of the
     last search. plan_index: the plan the review step chose (`follow_up_search`): run as the turn's automatic
@@ -499,7 +503,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
 
 
 # --- The review step: after an automatic search that was not clear, our model chooses the next step ----------------
-def should_review(deps, state: dict, objective: SearchObjective) -> bool:
+def should_review(deps, state: ReadState, objective: SearchObjective) -> bool:
     """Once per message, after its automatic search only (not "One more search", not the follow-up), when the
     identification is not clear: app/agent/review_agent.py."""
     code = (state.get("search_decision") or {}).get("code")
@@ -512,7 +516,7 @@ def should_review(deps, state: dict, objective: SearchObjective) -> bool:
 REVIEWED_NEAR_MISSES = 3
 
 
-def _review_results(state: dict) -> list[dict]:
+def _review_results(state: ReadState) -> list[dict]:
     """The listed results for the review model: list number, our own name and numbers, our labels (D27). After them the
     near misses that are not listed (they contradict what the customer said): only what does not fit."""
     near = [{"near_miss_not_listed": True, "does_not_fit": c["conflicts"]}
@@ -533,7 +537,7 @@ def _review_results(state: dict) -> list[dict]:
     return out + near
 
 
-def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str],
+def review(deps, state: ReadState, user_id: str, chat_id: str, enabled: frozenset[str],
            objective: SearchObjective) -> dict:
     """The review step's decision as a state update. search: the plan to run (`follow_up_search`); ask: the
     question (results held when there are any); show (or any failure): nothing changes."""
@@ -574,11 +578,11 @@ def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str
             update |= {"held_hits": list(state["catalog_hits"]),
                        "held_identifications": list(state.get("identifications") or [])}
         if decision["field"] == "other_side" and job.photos and state.get("method") == "photo":
-            update["phase"] = "await_photos"  # the upload step for the other side (or "Describe instead")
+            update["phase"] = "await_photos"  # asked for a photo of the other side (words do too)
     return update
 
 
-def follow_up_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str],
+def follow_up_search(deps, state: ReadState, user_id: str, chat_id: str, enabled: frozenset[str],
                      objective: SearchObjective) -> dict:
     """The review step's search: the turn gets ONE more catalog search for it (at most two automatic requests per
     message). What the first search found stays in the ranking with the new records."""
@@ -604,7 +608,7 @@ def merged_hits(new: list[dict], earlier: list[dict]) -> list[dict]:
         + [h for h in earlier if h["id"] not in seen]
 
 
-def not_rejected(deps, state: dict, chat_id: str, hits: list[dict]) -> list[dict]:
+def not_rejected(deps, state: ReadState, chat_id: str, hits: list[dict]) -> list[dict]:
     """Hits kept from an earlier message, without what the customer rejected or ruled out since."""
     criteria = SearchCriteria(**state.get("criteria", {}))
     rejected = still_rejected(state, criteria, lambda item_id: deps.memory.get(chat_id, item_id))
@@ -623,7 +627,7 @@ def _page_name(key: tuple) -> str:
     return "page:" + "|".join(key)
 
 
-def page_update(deps, state: dict, chat_id: str, key: tuple, items: list[ItemDetails], found_by: str) -> dict:
+def page_update(deps, state: ReadState, chat_id: str, key: tuple, items: list[ItemDetails], found_by: str) -> dict:
     """The state update after a successful request: its key and its page by id. An empty page is a result too: short-term
     memory remembers it like the records of another, so an equivalent request is not sent again until it expires."""
     if not items:
@@ -641,7 +645,7 @@ def trim_pages(pages: dict) -> dict:
     return {k: v for k, v in pages.items() if not v or k in full}
 
 
-def cached_page(deps, state: dict, chat_id: str, key: tuple) -> list[ItemDetails] | None:
+def cached_page(deps, state: ReadState, chat_id: str, key: tuple) -> list[ItemDetails] | None:
     """The page of an equivalent request made earlier in this chat, while short-term memory has all of it ([]: it was
     empty); None when it was never made or has expired (then it may be requested again)."""
     hits = (state.get("searched_pages") or {}).get("|".join(key))
@@ -651,7 +655,7 @@ def cached_page(deps, state: dict, chat_id: str, key: tuple) -> list[ItemDetails
     return None if any(i is None for i in items) else items
 
 
-def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, planning: SearchCriteria,
+def _reuse(deps, state: ReadState, chat_id: str, criteria: SearchCriteria, planning: SearchCriteria,
            plans: list[lookup.Plan]) -> list[dict]:
     """The hits of equivalent earlier requests, while short-term memory still has them (no new request). Whether a
     record answers the customer's own catalogue number depends on what they say now, not on who asked for it then."""
@@ -672,7 +676,7 @@ def _reuse(deps, state: dict, chat_id: str, criteria: SearchCriteria, planning: 
 
 
 # --- The customer's explicit check of one AI suggestion -------------------------------------------------------------
-def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: frozenset[str]) -> dict:
+def verify_candidate(deps, state: ReadState, chat_id: str, number: int, enabled: frozenset[str]) -> dict:
     """ONE targeted lookup for the AI suggestion listed as `number`: its catalogue number if our model gave one,
     else its country's page for its years (never a text search: it cannot check this suggestion). An equivalent
     request made earlier in the chat is not paid again while its page is in short-term memory. The suggestion keeps
@@ -757,7 +761,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
     return update | _verified(refs, state, ref, item, log | {"code": "matched"}, text, model_text)
 
 
-def _verified(refs: list[ResultRef], state: dict, checked: ResultRef, item: ItemDetails | None, log: dict,
+def _verified(refs: list[ResultRef], state: ReadState, checked: ResultRef, item: ItemDetails | None, log: dict,
               text: str, model_text: str | None = None) -> dict:
     """The list again, the checked suggestion replaced in place (same id, same number), a new revision."""
     revision = state.get("result_revision", 0) + 1

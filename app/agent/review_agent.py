@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.agent import countries, lookup, prompts
 from app.agent.tool_loop import ToolLoop
@@ -137,7 +138,7 @@ def run(model, registry: ToolRegistry, context: ToolContext, job: ReviewJob) -> 
         for call in calls:
             result = loop.run_tool(call, refused="a decision was already made in this step"
                                    if job.decision is not None else None)
-            step = {"tool": result.name, "outcome": result.status}
+            step: dict[str, Any] = {"tool": result.name, "outcome": result.status}
             if result.name == "search_again":
                 step["option"] = result.args.get("option")
             elif result.name == "ask_before_showing":

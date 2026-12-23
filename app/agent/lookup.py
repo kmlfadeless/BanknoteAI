@@ -319,18 +319,19 @@ def _group(candidate: Identification, codes: list[str]) -> tuple:
 def fits_period(candidate: Identification, criteria: SearchCriteria, this_year: int | None = None) -> bool:
     """The customer's years (with some tolerance), or else the era: "Modern" leaves out series that stopped being
     issued long ago (a 1935 dollar, though still legal tender), "Old" those first issued in recent decades."""
-    if not (candidate.year_from or candidate.year_to):
+    first = candidate.year_from or candidate.year_to
+    if not first:
         return True
     this_year = this_year or date.today().year
     if not (criteria.year_from or criteria.year_to):
         if criteria.era == "current":  # no end year: still issued
             return candidate.year_to is None or candidate.year_to >= this_year - CURRENT_SPAN
         if criteria.era == "old":
-            return (candidate.year_from or candidate.year_to) <= this_year - OLD_AGE + PERIOD_TOLERANCE
+            return first <= this_year - OLD_AGE + PERIOD_TOLERANCE
         return True
     low, high = search_years(criteria.year_from, criteria.year_to, None, this_year)  # one end only: open
-    c_low, c_high = candidate.year_from or candidate.year_to, candidate.last_year(this_year)  # no end: still issued
-    return c_low <= high + PERIOD_TOLERANCE and c_high >= low - PERIOD_TOLERANCE
+    last = candidate.last_year(this_year) or first  # no end: still issued
+    return low is None or high is None or (first <= high + PERIOD_TOLERANCE and last >= low - PERIOD_TOLERANCE)
 
 
 def _years(criteria: SearchCriteria, candidates: list[Identification],
@@ -340,12 +341,12 @@ def _years(criteria: SearchCriteria, candidates: list[Identification],
     1994-1995: 1989-1996, not 1946-1996); the candidates' span when the customer gave no period."""
     this_year = this_year or date.today().year
     customer = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
-    starts = [c.year_from or c.year_to for c in candidates if c.year_from or c.year_to]
-    ends = [c.last_year(this_year) or c.year_from for c in candidates if c.year_from or c.year_to]
-    if not starts:
+    spans = [(first, c.last_year(this_year) or first) for c in candidates if (first := c.year_from or c.year_to)]
+    if not spans:
         return customer
-    low, high = min(starts) - PERIOD_TOLERANCE, min(max(ends) + PERIOD_TOLERANCE, this_year)
-    if customer[0] is None:
+    low = min(first for first, _ in spans) - PERIOD_TOLERANCE
+    high = min(max(last for _, last in spans) + PERIOD_TOLERANCE, this_year)
+    if customer[0] is None or customer[1] is None:
         return low, high
     low, high = max(low, customer[0]), min(high, customer[1])
     return (low, high) if low <= high else customer

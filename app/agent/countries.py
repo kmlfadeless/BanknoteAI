@@ -17,6 +17,8 @@ a place it does not know is kept in the customer's words (`SearchCriteria.place_
 
 from __future__ import annotations
 
+from app.domain.years import span
+
 import json
 import re
 from collections.abc import Iterable
@@ -44,9 +46,10 @@ class Country:
 
     def active_in(self, year_from: int | None, year_to: int | None) -> bool:
         """Did the country exist in (part of) the customer's period? No period: yes."""
-        if year_from is None and year_to is None:
+        period = span(year_from, year_to)
+        if period is None:
             return True
-        low, high = year_from or year_to, year_to or year_from
+        low, high = period
         return any((start is None or high >= start) and (end is None or low <= end)
                    for start, end in self.periods or ((self.year_from, self.year_to),))
 
@@ -184,6 +187,15 @@ def may_be_one_place(ours: Iterable[str], theirs: Iterable[str]) -> bool:
     return bool(ours & theirs) or used_in(ours, theirs) or used_in(theirs, ours)
 
 
+def more_exact(theirs: Iterable[str], ours: Iterable[str]) -> bool:
+    """Do `theirs` name a former state or a territory of the countries of today that `ours` name? "A Russian note" may be
+    Soviet; the item itself says so."""
+    entries, named = [e for code in theirs if (e := country(code))], [e for code in ours if (e := country(code))]
+    return bool(entries and named) and all(e.status == "current" for e in named) and all(
+        e.status in ("historical", "territory")
+        and any(n.code in e.related or e.code in n.related for n in named) for e in entries)
+
+
 def in_regions(code: str, regions: list[str]) -> bool:
     entry = country(code)
     return bool(entry and set(entry.regions) & set(regions))
@@ -228,7 +240,7 @@ def match_issuer(name: str) -> tuple[str | None, bool]:
 def is_main_name(code: str, name: str) -> bool:
     """Is the catalog's name our main name of the country (not one of its keywords)?"""
     entry = country(code)
-    return bool(entry) and _normalize(_without_years(name)).strip() == _normalize(entry.name).strip()
+    return entry is not None and _normalize(_without_years(name)).strip() == _normalize(entry.name).strip()
 
 
 def identify_issuer(name: str) -> str | None:

@@ -32,6 +32,7 @@ from app.agent.catalog import best_matches, catalog_number, is_zero_euro, match_
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, SearchCriteria
 from app.domain.denomination import face_value
+from app.domain.years import span
 from app.integrations.numista_transport import MeteredTransport
 from app.services.budget import DETAILS, FIGURES, METADATA, SEARCH
 from app.services.quota import InMemoryQuota, Quota
@@ -289,9 +290,8 @@ class NumistaCatalog:
             if issuer["years"] is None:
                 return 1
             low, high = issuer["years"]
-            if year_from or year_to:
-                p_low, p_high = year_from or year_to, year_to or year_from
-                return 0 if low <= p_high and (high or 9999) >= p_low else 2
+            if period := span(year_from, year_to):
+                return 0 if low <= period[1] and (high or 9999) >= period[0] else 2
             if entry is None:
                 return 1
             return 0 if entry.active_in(low, high or 9999) else 2

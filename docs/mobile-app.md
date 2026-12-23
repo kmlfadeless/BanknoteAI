@@ -86,10 +86,10 @@ button as a fallback); `/found?page=N` and `/photos?page=N` have Previous / Next
 | `POST /api/chats/new` | | `{"id"}` of a new chat |
 | `GET /api/chat/<id>` | | the chat page's view (messages, phase, goals, …), its title, whether "By photo" is offered and whether photos are saved |
 | `POST /api/chat/<id>/kind` | `{"kind", "wants": {"history", "buy"}}` | Banknote or Coin, with the start choices |
-| `POST /api/chat/<id>/method` | `{"method"}` | By photo / By description |
+| `POST /api/chat/<id>/method` | `{"method"}` | By photo / By description. Optional: photos and words are taken without it. The website no longer calls it; kept for installed apps |
 | `POST /api/chat/<id>/period` | `{"period"}` | Modern / Historical / Unknown |
 | `POST /api/chat/<id>/messages` | `{"text"}` | a message |
-| `POST /api/chat/<id>/photo` | multipart, field `photos`, one or two files | a search by photo |
+| `POST /api/chat/<id>/photo` | multipart, field `photos` (one or two files) and optional field `text` | a search by photo, together with the customer's words; taken in the phases `describe` and `await_photos`. `photo_question: true` in an answer or a chat's view: photo and words contradict each other, and the customer is asked which is right. Any typed answer works; the website's two buttons send the messages "The photo is right" and "My description is right" |
 | `POST /api/chat/<id>/mine`, `/not-mine`, `/verify`, `/details`, `/figures`, `/history`, `/offers` | `{"number", "revision"}` | Confirm match, Not this one, Check in catalog, More details, Show printing figures, History, Where to buy |
 | `POST /api/chat/<id>/more` | `{"revision"}` (optional) | One more search |
 | `POST /api/chat/<id>/show-held` | `{}` | show the kept results while a question is open |

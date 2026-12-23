@@ -7,23 +7,24 @@ from __future__ import annotations
 from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
 
-from app.agent import evidence
+from app.agent import evidence, vision
 from app.agent.dependencies import Dependencies, tools_on
-from app.agent.schemas import CurrencyOverview, Identification, ResultRef, ai_id
+from app.agent.schemas import CriteriaUpdate, CurrencyOverview, Identification, ResultRef, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
-from app.agent.state_view import analysis_of, criteria_of, drafted, to_draft, typed_answer
+from app.agent.state_view import analysis_of, criteria_of, drafted, kind_of, to_draft, typed_answer
 from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
 from app.services.enrichment import attach_pictures
 
-BUTTON_TEXTS = {"Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
+BUTTON_TEXTS = {evidence.PHOTO_RIGHT, evidence.WORDS_RIGHT, "Banknote", "Coin", "By description", "Modern", "Historical", "Old", "Unknown", "I don't know",
                 "Modern (still issued)", "Modern (last 25 years)"}  # the older label: chats saved before
 
 
 def _customer_words(state: SearchState) -> str:
     """The customer's own typed messages (not the button labels), oldest first: the hypotheses see corrections."""
     words = [str(m.content) for m in state["messages"] if isinstance(m, HumanMessage)
-             and str(m.content) not in BUTTON_TEXTS and not str(m.content).startswith(("Number ", "Check number "))]
+             and str(m.content) not in BUTTON_TEXTS
+             and not (state.get("photo_left_out") and vision.is_summary(str(m.content))) and not str(m.content).startswith(("Number ", "Check number "))]
     return "\n".join(words[-6:])
 
 
@@ -34,13 +35,15 @@ def identify_item(deps: Dependencies, state: SearchState, runtime: Runtime[ChatC
     if state.get("photo_hypotheses"):  # read from the customer's photos (read_photos): no identification call
         found = evidence.keep_specific(  # the same item seen before: its more specific hypothesis stays
             [Identification.model_validate(i) for i in state.get("identifications") or []],
-            [Identification.model_validate(i) for i in state["photo_hypotheses"]])
+            [Identification.model_validate(i) for i in state["photo_hypotheses"] or []])
     else:
         # A currency they are not sure of is no fact to start from; their own words, which the model gets too, still say it.
         facts = criteria.model_copy(update={"currency": None}) if "currency" in objective.soft_fields() else criteria
-        found = deps.brain.identify(state["item_kind"], facts, objective=objective.summary(),
-                                    description=_customer_words(state))
-        if found is None:  # the model failed: the hypotheses made from the same facts stay (a change of the
+        read = deps.brain.identify(kind_of(state), facts, objective=objective.summary(),
+                                   description=_customer_words(state))
+        if read is not None:
+            found = read
+        else:  # the model failed: the hypotheses made from the same facts stay (a change of the
             # facts has dropped them already: apply_message), and the lookup works without any
             found = [i for i in map(Identification.model_validate, state.get("identifications") or [])
                      if i.source != "reference"]
@@ -67,7 +70,7 @@ def search_more(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCon
     if held and not found.get("search_failed"):
         found |= restored | {"catalog_hits": search_flow.merged_hits(found.get("catalog_hits") or [], held),
                              "held_hits": None, "held_identifications": None}
-    return found | {"more_search": None}
+    return found | {"more_search": None, "photo_conflict": None}
 
 
 def review_search(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -90,16 +93,16 @@ def rerank_held(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCon
     merge for both; another item is searched anew by the router instead). Without what the customer rejected since."""
     held, record = state.get("held_identifications"), None
     if held and state.get("photo_hypotheses"):
-        held, record = evidence.merge_photos(held, state["photo_hypotheses"])
+        held, record = evidence.merge_photos(held, state["photo_hypotheses"] or [])
     elif held and typed_answer(state):
-        held, record = evidence.merge_text(held, analysis_of(state).criteria_update, criteria_of(state),
-                                           state["item_kind"])
+        held, record = evidence.merge_text(held, analysis_of(state).criteria_update or CriteriaUpdate(), criteria_of(state),
+                                           kind_of(state))
     return {**({"clarification": record} if record else {}),
             "catalog_hits": search_flow.not_rejected(deps, state, runtime.context.chat_id, state.get("held_hits") or []),
             "held_hits": None, "show_held": None,
             **({"identifications": held} if held is not None else {}), "held_identifications": None,
             "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
-            "review_next": None}
+            "review_next": None, "photo_conflict": None}
 
 
 def compare_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -120,9 +123,9 @@ def name_items(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCont
     if not unnamed:
         return {"naming": {"unnamed": 0}}
     plan = state.get("overview_plan") if draft.get("overview") else None
-    asked_llm = not (plan and plan.get("info"))
-    info = deps.brain.overview(state["item_kind"], criteria_of(state)) if asked_llm \
-        else CurrencyOverview(**plan["info"])
+    known = plan.get("info") if plan else None
+    asked_llm = not known
+    info = CurrencyOverview(**known) if known else deps.brain.overview(kind_of(state), criteria_of(state))
     notes = info.identifications() if info else []
     named = 0
     for ref in unnamed:

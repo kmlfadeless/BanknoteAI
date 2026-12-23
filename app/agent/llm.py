@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from typing import Literal, Protocol
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda, ensure_config
 from langchain_core.utils.function_calling import convert_to_openai_function
 from openai import LengthFinishReasonError
@@ -48,7 +48,7 @@ def data_message(**data) -> HumanMessage:
 
 
 class Brain(Protocol):
-    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
+    def analyze(self, messages: Sequence[BaseMessage], phase: str, kind: str | None, items: str,
                 objective: dict | None = None) -> InputAnalysis | None:
         """objective: SearchObjective.summary() (our own data: mode, themes, statuses, the fields we asked).
         None: the message could not be read (the model failed)."""
@@ -204,6 +204,7 @@ class LlmBrain:
         """The model's answer after `read`, or None when there is none. shorter: added to the instructions for ONE more
         attempt when an answer was cut off at the output limit (a model looping in JSON mode). Never more."""
         system, *rest = messages
+        last: Exception = NoAnswer()
         for attempt, extra in enumerate(("", shorter) if shorter else ("",), 1):
             try:
                 answer = model.invoke([SystemMessage(str(system.content) + extra), *rest])
@@ -225,7 +226,7 @@ class LlmBrain:
         """For the developer log: the step and the exception's type, with the chat of the running graph."""
         failures.record((ensure_config().get("configurable") or {}).get("thread_id"), f"model: {role}", error)
 
-    def analyze(self, messages: list[AnyMessage], phase: str, kind: str | None, items: str,
+    def analyze(self, messages: Sequence[BaseMessage], phase: str, kind: str | None, items: str,
                 objective: dict | None = None) -> InputAnalysis | None:
         objective = objective or {}
         if is_first_description(phase, items, objective) and messages:

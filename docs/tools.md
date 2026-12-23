@@ -121,7 +121,7 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `browse_currency` | catalog | flag (the graph runs it) | a currency overview page |
 | `get_identification` | local | yes (QA) | our own identification of a listed item and how certain it is (an unverified AI suggestion, a contradicted record) |
 | `compare_identifications` | local | yes (QA) | differences between listed items, our data only |
-| `analyze_photo` | model | flag (never a model) | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
+| `analyze_photo` | model | flag (never a model) | the switch for search by photo; the photos are read before the graph run ([images.md](images.md)) |
 | `find_pictures` | external | flag (the graph runs it, app/tools/graph.py) | Wikimedia Commons pictures (and Smithsonian Open Access when configured) |
 | `convert_calendar_year` | local | yes | plugin |
 | `compare_with_photo` | external | yes (ranking) | our local comparison of the customer's photo with each result's catalog picture: a verdict (same design, another design, inconclusive, not compared) |

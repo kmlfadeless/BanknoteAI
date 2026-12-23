@@ -16,11 +16,12 @@ explain that the information is insufficient. The round limit is a safety net, n
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
 from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, SearchCriteria
+from app.agent.state import ReadState
 from app.domain.denomination import amount_only, canonical_unit, names_meet, unit_of, written_unit
 from app.domain.objective import (
     FIELDS,
@@ -420,7 +421,8 @@ def answered_fields(obj: SearchObjective, criteria: SearchCriteria, update: Crit
                     short: bool, changes: dict) -> tuple[list[str], list[str]]:
     """(unrestricted, unknown): the fields the message says do not matter or are not known. An answer that names none
     ("any", "I don't know") is about the fields we asked for."""
-    unrestricted, unknown = list(update.unrestricted_fields), list(update.unknown_fields)
+    unrestricted: list[str] = list(update.unrestricted_fields)
+    unknown: list[str] = list(update.unknown_fields)
     if short:  # a short answer only concerns what we asked (or, nothing asked, fields without a value)
         allowed = obj.asked or [f for f in FIELDS if not has_value(criteria, obj, f)]
         unrestricted = [f for f in unrestricted if f in allowed]
@@ -530,7 +532,7 @@ def _soften_themes(obj: SearchObjective, terms: list[str]) -> bool:
 
 
 def _next_mode(obj: SearchObjective, criteria: SearchCriteria, short: bool, proposed: SearchMode | None,
-               changes: dict, intent: str, update: CriteriaUpdate, given: list[str] = ()) -> SearchMode:
+               changes: dict, intent: str, update: CriteriaUpdate, given: Collection[str] = ()) -> SearchMode:
     current = obj.mode
     if short:  # "any", "I don't know": an answer, never a new objective
         if proposed and proposed != current:
@@ -650,13 +652,13 @@ def ask_record(objective: SearchObjective, decision: Decision) -> SearchObjectiv
     return obj
 
 
-def objective_of(state: dict) -> SearchObjective:
+def objective_of(state: ReadState) -> SearchObjective:
     """The chat's search objective; chats saved before objectives existed get one from their criteria."""
     data = state.get("objective")
     return SearchObjective(**data) if data else objective_from_legacy(state)
 
 
-def objective_from_legacy(state: dict) -> SearchObjective:
+def objective_from_legacy(state: ReadState) -> SearchObjective:
     """A chat saved before objectives existed: identification, with what its criteria imply."""
     obj = SearchObjective(mode=SearchMode.CURRENCY_OVERVIEW if state.get("overview") else SearchMode.IDENTIFICATION,
                           mode_source="legacy")

@@ -116,7 +116,9 @@ def load_motifs(path: Path = DATA / "motifs.json") -> KnowledgeData:
 
 
 def problems_in_themes(themes: ThemeData, motifs: KnowledgeData, countries: CountryData) -> list[str]:
-    problems, ids, owner = [], set(), {}
+    problems: list[str] = []
+    ids: set[str] = set()
+    owner: dict[str, str] = {}
     for theme in themes.themes:
         if theme.id in ids:
             problems.append(f"duplicate theme {theme.id}")
@@ -132,9 +134,9 @@ def problems_in_themes(themes: ThemeData, motifs: KnowledgeData, countries: Coun
     for record in motifs.records:
         if record.kind != "motif" or not record.themes:
             problems.append(f"{record.id}: a motif record needs kind 'motif' and themes")
-        for theme in record.themes:
-            if theme not in ids:
-                problems.append(f"{record.id}: unknown theme {theme}")
+        for name in record.themes:
+            if name not in ids:
+                problems.append(f"{record.id}: unknown theme {name}")
     return problems
 
 

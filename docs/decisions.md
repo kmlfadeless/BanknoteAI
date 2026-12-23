@@ -217,9 +217,9 @@ expect. Paging reads the database only: it never triggers Numista, OpenRouter, T
 *Why:* the lists grow without bound; a cursor keeps the chat list stable while active chats move to the top, and
 older clients keep working ([mobile-app.md](mobile-app.md)).
 
-**D32. One Send button for photos.**
-In the photo step the composer's Send button sends the photos ("Send photo" / "Send 2 photos"); the separate Search
-button was removed. The upload panel offers three ways (choose files, drag and drop, paste with Ctrl+V / ⌘+V); a
+**D32. One Send button for photos and words.**
+The composer's Send button sends the photos, the words or both ("Send photo" / "Send 2 photos" without words); there is
+no separate Search button. The upload panel offers three ways (choose files, drag and drop, paste with Ctrl+V / ⌘+V); a
 touch device shows only what works there.
 *Why:* one way to send in every step; the label says what will be sent.
 
@@ -319,3 +319,12 @@ OpenRouter says that some providers treat strict only as a strong hint.
 *When to look again:* when the usage records show schema failures, or providers that ignore the schema. Then: every field
 required and nullable where optional, `additionalProperties: false`, no `maxItems` for Claude, Pydantic kept, and
 `OfferVerdicts` first (the smallest useful schema).
+
+**D46. No choice between photo and description: one step takes both.**
+After the era the assistant asks for photos, a description, or both. Sent together they make one search. Where they
+contradict each other on country, face value, currency or year and the customer is not unsure, the customer is asked which is right before
+anything is searched ([images.md](images.md#photos-and-words-together)).
+*Why:* the choice cost a click and kept out what the other way could add. A contradiction cannot be settled by a rule:
+the photo's reading is our model's inference, and the customer may confuse a value or a year. A search with the wrong one
+costs a catalogue request and shows the wrong items; the question costs one click and no model call.
+The Android app keeps its two buttons until it is changed: `/method` and `photo_offered` stay in the API.

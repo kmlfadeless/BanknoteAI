@@ -74,16 +74,16 @@ class LocalComparator:
             if a and b and item.record == "full" and a == b:
                 score += 3
                 reasons.append(f"same {name}")
-        ours = countries.find_places(identification.country)
+        places = countries.find_places(identification.country)
         code = countries.identify_issuer(item.country)
-        if issuer_codes(item) & set(ours.countries):
+        if issuer_codes(item) & set(places.countries):
             score += 2
             reasons.append("same country")
-        elif code and (code in ours.related or any(code in (countries.country(c).related if countries.country(c)
-                                                            else ()) for c in ours.countries)):
+        elif code and (code in places.related or any(
+                (entry := countries.country(c)) is not None and code in entry.related for c in places.countries)):
             score += 1
             reasons.append("related country")
-        elif not ours.countries and not code and words(identification.country) & words(item.country):
+        elif not places.countries and not code and words(identification.country) & words(item.country):
             score += 2  # neither is in our country list (a fantasy or little-known issuer): compared by name
             reasons.append("same country")
         value = compare_denominations(identification.denomination, item.denomination, identification.unit_aliases,

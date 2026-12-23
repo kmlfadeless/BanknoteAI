@@ -79,7 +79,7 @@ def test_the_customer_chooses_an_allowed_model(chat, client):
 
 def test_help_and_usage_pages(chat, client):
     page = client.get("/help").get_data(as_text=True)
-    assert "Save my photos" in page and "Source: Numista" in page and "By photo" in page
+    assert "Save my photos" in page and "Source: Numista" in page and "add one or two photos" in page
     assert "russia" not in page.lower()  # the examples name other countries
     assert client.get(f"/api/chat/{chat.id}/usage").status_code == 200
     assert client.get("/api/chat/someone-elses/usage").status_code == 404
@@ -222,6 +222,26 @@ def test_only_the_publishing_job_may_write_and_it_runs_no_code_of_the_repository
     for name in ("publish", "deploy"):
         assert "refs/heads/main" in jobs[name]["if"] and "kmlfadeless/BanknoteAI" in jobs[name]["if"]
     assert jobs["publish"]["needs"] == "image" and jobs["deploy"]["needs"] == "publish"
+
+
+@pytest.mark.skipif(not (ROOT / ".github").is_dir(), reason="not in the image: checked in the repository's test runs")
+def test_the_checks_come_before_a_release_and_a_run_on_main_is_never_cancelled():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    on_main = "github.ref == 'refs/heads/main'"
+    assert workflow["concurrency"] == {"group": f"checks-${{{{ {on_main} && github.run_id || github.ref }}}}",
+                                       "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}"}
+    assert workflow["jobs"]["deploy"]["concurrency"] == {"group": "banknote-production", "cancel-in-progress": False}
+    names = [step.get("name", "") for step in workflow["jobs"]["image"]["steps"]]
+    order = ["Secret scan (all commits)", "Build", "Checks and tests", "Check that the app starts", "Save the image"]
+    assert [n for n in names if n in order] == order
+    steps = {step["name"]: step for step in workflow["jobs"]["image"]["steps"] if "name" in step}
+    assert not any("continue-on-error" in steps[name] or "if" in steps[name] for name in order[:-1])
+    [checkout] = [step for step in workflow["jobs"]["image"]["steps"] if "checkout" in step.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 0 and steps[order[0]]["run"] == "sh scripts/secrets.sh history"
+    checks = steps["Checks and tests"]["run"]
+    assert "scripts/check.sh lint" in checks and "sh scripts/test-offline.sh ||" in checks  # without arguments: all tests
+    assert steps["Build the test image"]["with"]["cache-to"].startswith(f"${{{{ {on_main} && ")  # a branch never writes it
+    assert "cache-to" not in steps["Build"]["with"] and "push" not in steps["Build"]["with"]
 
 
 def test_a_customer_gets_a_daily_limit_of_ai_model_calls():

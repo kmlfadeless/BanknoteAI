@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from app.agent import countries
 from app.agent.catalog import issuer_codes, words, years_overlap
 from app.agent.schemas import CriteriaUpdate, ItemDetails, ResultRef, SearchCriteria
+from app.agent.state import ReadState
 from app.agent.state_view import analysis_of, criteria_of, shown
 from app.domain.denomination import amount_only, item_value, names_meet, same_unit, stated_value, unit_of, unit_of_record
 from app.domain.objective import SearchObjective
@@ -135,7 +136,7 @@ def described(items: dict[int, tuple[ResultRef, ItemDetails | None]], update: Cr
     return Choice([], True, names, disputed, latest, earlier)
 
 
-def on_the_list(deps, state: dict, chat_id: str) -> Choice | None:
+def on_the_list(deps, state: ReadState, chat_id: str) -> Choice | None:
     """`described` for the list on screen and the message just read (state: with its details already applied)."""
     items = {n: (ref, deps.memory.get(chat_id, ref.catalog_key) if ref.catalog_key else None)
              for n, ref in shown(state).items()}

@@ -138,7 +138,7 @@ def test_details_beside_another_intent_are_kept(deps, intent, again):
 
 def test_photos_that_show_nothing_usable_are_asked_for_again(deps):
     update = messages.read_photos(deps, state("await_photos", photo_readings=[]))
-    assert "phase" not in update and update["photo_readings"] is None and update["messages"]
+    assert update["phase"] == "await_photos" and update["photo_readings"] is None and update["messages"]
 
 
 # --- clarify ----------------------------------------------------------------------------------------------------------
@@ -189,7 +189,7 @@ def test_a_search_is_one_call_with_the_customers_tools(deps, monkeypatch, node, 
     update = node(deps, state(more_search=True, review={"action": "ask"}), run)
     [(args, kwargs)] = calls
     assert args[2:] == ("user-1", "chat-1", frozenset({"search_catalog"})) and kwargs["more"] is more
-    assert update == ({"more_search": None} if more else {
+    assert update == ({"more_search": None, "photo_conflict": None} if more else {
         "follow_up_done": False, "held_hits": None, "held_identifications": None, "review": None, "review_next": None})
 
 
@@ -257,6 +257,15 @@ def test_the_others_are_shown_from_short_term_memory_only(deps):
     update = results.show_considered(deps, given, RUN)
     assert [r["id"] for r in update["results"]] == ["x1"] and update["result_revision"] == 2
     assert "Catalog t" not in str(update)  # no catalog data in the state
+
+
+def test_a_record_that_expires_while_the_page_is_made_is_left_out(deps, monkeypatch):
+    item = ItemDetails(id="x2", kind="banknote", title="t", country="c", years="1961", denomination="50", currency="demo",
+                       short_description="", obverse="", reverse="")
+    asked = iter([item, item, None, item])  # both there when the page is chosen, the first gone when it is written
+    monkeypatch.setattr(deps.memory, "get", lambda chat_id, item_id: next(asked))
+    given = state("results", considered=[{"id": "x1"}, {"id": "x2"}], result_revision=1)
+    assert [(r["id"], r["number"]) for r in results.show_considered(deps, given, RUN)["results"]] == [("x2", 1)]
 
 
 def test_no_results_offers_another_search_only_when_one_is_left():

@@ -120,7 +120,7 @@ def _check_placeholders(name: str, text: str, expected: set[str]) -> None:
             raise PromptError(f"{name}: write {{{field}}} without a format or conversion")
     used = {field for field, _, _ in fields}
     if used != expected:
-        raise PromptError(f"{name} uses the placeholders {sorted(used)}, its contract is {sorted(expected)}")
+        raise PromptError(f"{name} uses the placeholders {sorted(map(str, used))}, its contract is {sorted(expected)}")
 
 
 def __getattr__(name: str) -> str:

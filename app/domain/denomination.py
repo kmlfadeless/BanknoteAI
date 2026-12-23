@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from collections.abc import Callable
+from difflib import SequenceMatcher
 
 _GROUPED = re.compile(r"(?<![\d/])(?!0[.,])\d{1,3}(?:([,.'’   ])\d{3})(?:\1\d{3})*(?![\d/])")
 _FRACTION = re.compile(r"(?<![\d/])(\d+)\s*/\s*(\d+)(?![\d/])")
@@ -226,6 +228,61 @@ ISO_CODES = {"hryvnia": ("uah",), "karbovanets": ("uak",), "ruble": ("rub", "rur
 def canonical_unit(word: str | None) -> str | None:
     """The table's name of a printed unit: "Hryven" -> "hryvnia"; None if not in the table."""
     return _CANONICAL.get(fold(word)) if word else None
+
+
+# To see that two texts name different money (`currency_names`, `other_currency`). Any other name is compared by its spelling
+# (`same_name`): only names whose forms do not begin alike are listed here, and two names that do begin alike.
+_IRREGULAR = ("thaler taler talers", "guilder guilders gulden florin florins", "lats lati latu",
+              "litas litai litu", "kuna kune", "lek leke", "real reais reis milreis", "sol soles", "peso pesos piso",
+              "yuan renminbi", "riyal riyals rial rials", "shekel shekels sheqel sheqalim", "tugrik tugriks togrog", "som sum",
+              "lev leva", "leu lei", "pound sterling quid", "dollar buck bucks", "mark dm", "pfennig reichspfennig rentenpfennig", "rupee rupie rupien", "karbovanets kupon coupon coupons",
+              "bolivar bolivars bolivares", "boliviano bolivianos", "zaire zaires", "baht bahts tical ticals", "tael taels liang",
+              "heller haler halere", "kreuzer krajczar", "grosz grosze groszy", "ban bani", "stotinka stotinki", "lepton lepta")
+# "Crown" is the English name of all of these.
+_CROWNS = dict.fromkeys("crown crowns koruna korun koruny korona".split(), "krone")
+_CURRENCIES = {**{name: names.split()[0] for names in _IRREGULAR for name in names.split()}, **_CROWNS, **_CANONICAL}
+_CODES = {code.upper(): unit for unit, codes in ISO_CODES.items() for code in codes}
+# A part of a currency, not a currency beside it.
+_PARTS = {"kopek", "shah", "cent", "pfennig", "paisa", "penny", "shilling", "groschen", "centime", "ore", "jiao", "fen",
+          "heller", "kreuzer", "grosz", "ban", "stotinka", "lepton", "centavo", "centimo", "filler", "para", "sen", "satang"}
+_NO_NAME = {*_FILLERS, *("money currency cash change coin coins note notes banknote banknotes bill bills token tokens notgeld "
+                         "scrip old gold silver paper local national foreign official military emergency unknown and").split()}
+
+
+def currency_names(text: str | None, is_place: Callable[[str], object] = lambda word: False) -> set[str]:
+    """The names of money in a text, spelled one way: "US Dollar" or "USD" -> {"dollar"}, "10 pengő" -> {"pengo"}. Without a
+    name we know, every word that may be one; is_place leaves out "Hungarian" of "Hungarian pengő". Empty: nothing to
+    compare, also for another script or a code we do not know."""
+    words = re.findall(r"[^\W\d_]+", re.sub(r"['’‘`ʻʼ]", "", text or ""))
+    known = {_CURRENCIES.get(fold(word)) or _CODES.get(word) for word in words} - {None}
+    if known:
+        return {name for name in known if name}
+    return {fold(word) for word in words if len(word) > 2 and fold(word).isascii() and fold(word) not in _NO_NAME
+            and not (word.isupper() and len(word) == 3) and not is_place(word)}
+
+
+def _one_money(a: str, b: str) -> bool:
+    if a == b or (a in _CURRENCIES and b in _CURRENCIES):
+        return a == b
+    return any(_alike(x, y) for x in _spellings(a) for y in _spellings(b))
+
+
+def _alike(a: str, b: str) -> bool:
+    """Two spellings of one name, more widely than `same_name`: "kip" / "kips", "ducat" / "dukat", "shilling" / "shilingi"."""
+    a, b = (name.replace("c", "k").removesuffix("s") for name in (a, b))
+    return a == b or same_name(a, b) or (min(len(a), len(b)) >= 6 and SequenceMatcher(None, a, b).ratio() >= 0.85)
+
+
+def _spellings(name: str) -> list[str]:
+    return [name, *(spelling for spelling, known in _CURRENCIES.items() if known == name)]
+
+
+def other_currency(a: set[str], b: set[str], units: bool) -> bool:
+    """Do two sets of names (`currency_names`) mean different money? units: both are the units of a face value (50 kopeks are
+    not 50 rubles). Else one may be the currency and the other a part of it: unknown, no difference."""
+    if not a or not b or any(_one_money(x, y) for x in a for y in b):
+        return False
+    return units or not any(_one_money(name, part) for name in a | b for part in _PARTS)
 
 
 def _close(a: str, b: str) -> bool:

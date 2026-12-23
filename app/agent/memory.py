@@ -36,7 +36,7 @@ class ShortTermMemory:
         self._clock = clock
         self._chats: dict[str, tuple[float, dict[str, ItemDetails]]] = {}
         self._absent: dict[str, set[str]] = {}  # ids the catalog answered "no such record" for (our ids only)
-        self._kept: dict[str, dict[str, object]] = {}  # keep / recall: other short-lived data of the chat
+        self._kept: dict[str, dict[str, dict]] = {}  # keep / recall: other short-lived data of the chat
         self._lock = threading.Lock()
 
     def put(self, chat_id: str, items: list[ItemDetails]) -> None:
@@ -74,7 +74,7 @@ class ShortTermMemory:
             self._expire()
             return chat_id in self._chats and item_id in self._absent.get(chat_id, set())
 
-    def keep(self, chat_id: str, key: str, value: object) -> None:
+    def keep(self, chat_id: str, key: str, value: dict) -> None:
         with self._lock:
             self._expire()
             _, stored = self._chats.get(chat_id, (0.0, {}))
@@ -84,7 +84,7 @@ class ShortTermMemory:
             while len(kept) > MAX_KEPT_PER_CHAT:
                 kept.pop(next(iter(kept)))
 
-    def recall(self, chat_id: str, key: str) -> object | None:
+    def recall(self, chat_id: str, key: str) -> dict | None:
         with self._lock:
             self._expire()
             if chat_id not in self._chats:

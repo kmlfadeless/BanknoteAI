@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
@@ -13,12 +14,21 @@ from app.agent.catalog import Catalog
 from app.agent.compare import Comparator
 from app.agent.llm import Brain
 from app.agent.memory import ShortTermMemory
+from app.agent.middleware import QAContext
 from app.agent.results import ResultsStore
 from app.agent.schemas import Picture
 from app.agent.state import ChatContext, SearchState
 from app.knowledge.retriever import search_knowledge
+from app.services.offers import OfferSearch
+from app.services.quota import ModelAllowance
 from app.tools import build_registry
 from app.tools.registry import ToolRegistry
+
+
+class AnsweringAgent(Protocol):
+    """Answers a question about the chat's items (app/agent/qa_agent.py)."""
+
+    def invoke(self, payload: dict, context: QAContext) -> dict: ...
 
 
 @dataclass
@@ -26,7 +36,7 @@ class Dependencies:
     brain: Brain
     tools: dict[str, BaseTool]
     store: ResultsStore  # every result shown, with its visibility (Found list)
-    qa_agent: object  # compiled create_agent graph (anything with .invoke(input, context=...))
+    qa_agent: AnsweringAgent  # compiled create_agent graph (anything with .invoke(input, context=...))
     catalog: Catalog
     memory: ShortTermMemory
     comparator: Comparator
@@ -52,8 +62,8 @@ class Dependencies:
     picture_similarity: Callable[[list, list[str]], dict] | None = None
     # The goals agent (app/agent/goal_agent.py, runs with `search_model`): the shop providers, the customer's daily
     # shop allowance (both providers together) and their profile country (user id -> code; Germany by default).
-    offer_search: object | None = None
-    shop_allowance: object | None = None
+    offer_search: OfferSearch | None = None
+    shop_allowance: ModelAllowance | None = None
     country_of: Callable[[str], str] | None = None
 
 

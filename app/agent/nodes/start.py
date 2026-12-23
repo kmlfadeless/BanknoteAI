@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from langgraph.runtime import Runtime
+
 from app.agent import replies
+from app.agent.dependencies import Dependencies, tools_on
 from app.agent.render import say
-from app.agent.state import SearchState
-from app.agent.state_view import criteria_of
+from app.agent.state import ChatContext, SearchState
+from app.agent.state_view import criteria_of, kind_of
 from app.domain.objective import ConstraintStatus, SearchObjective
 from app.services import dialogue
 
@@ -17,14 +22,14 @@ def ask_item_kind(state: SearchState) -> dict:
 
 def set_item_kind(state: SearchState) -> dict:
     """A click on Banknote or Coin: the kind came with the run's input. Next: Modern / Historical / Unknown."""
-    return {**say(replies.ASK_ERA.format(kind=state["item_kind"])), "phase": "choose_era",
+    return {**say(replies.ASK_ERA.format(kind=kind_of(state))), "phase": "choose_era",
             "method": "description", "objective": SearchObjective().model_dump(mode="json")}
 
 
 def set_era(state: SearchState) -> dict:
     """A click on Modern / Historical / Unknown at the start: program logic, no LLM. The period counts as asked,
-    so the dialogue policy never asks it again; then the free-text description."""
-    era = {"modern": "current", "historical": "old", "old": "old", "unknown": "unknown"}[state["period_choice"]]
+    so the dialogue policy never asks it again; then the photos or the description."""
+    era = {"modern": "current", "historical": "old", "old": "old", "unknown": "unknown"}[state["period_choice"] or "unknown"]
     objective = dialogue.ask_record(SearchObjective(), dialogue.Decision("ask_period", ["period"], "start"))
     objective.asked = []
     if era == "unknown":
@@ -37,8 +42,8 @@ def set_era(state: SearchState) -> dict:
 def set_method(state: SearchState) -> dict:
     """A click on "By photo" (after the era, before a description): the upload step. "By description" back from
     it, or in chats saved while the start asked the method first: the description. Program logic, no LLM."""
-    kind = state["item_kind"]
-    update = {"method_choice": None, "photo_offered": False, "photo_readings": None}
+    kind = kind_of(state)
+    update: dict[str, Any] = {"method_choice": None, "photo_offered": False, "photo_readings": None}
     if state.get("phase") == "choose_method":
         update["objective"] = SearchObjective().model_dump(mode="json")
     if state.get("method_choice") == "photo":
@@ -47,5 +52,8 @@ def set_method(state: SearchState) -> dict:
             "method": "description"}
 
 
-def ask_description(state: SearchState) -> dict:
-    return say(replies.ASK_DESCRIPTION.format(kind=state["item_kind"]))
+def ask_description(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """What to send: photos, words or both; words only where this deployment reads no photos."""
+    photos = "analyze_photo" in tools_on(deps, runtime)
+    return say((replies.ASK_PHOTOS_OR_DESCRIPTION if photos else replies.ASK_DESCRIPTION).format(
+        kind=kind_of(state)))

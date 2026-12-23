@@ -14,7 +14,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from langchain.agents.middleware import (
     AgentMiddleware,
@@ -24,7 +24,7 @@ from langchain.agents.middleware import (
     ToolCallRequest,
     hook_config,
 )
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
@@ -110,7 +110,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
 
     # --- wrap_model_call: what the model sees (our instructions; this chat's facts as data; the trimmed history).
     def wrap_model_call(
-        self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+        self, request: ModelRequest[QAContext], handler: Callable[[ModelRequest[QAContext]], ModelResponse]
     ) -> ModelResponse:
         context: QAContext = request.runtime.context
         offered = [getattr(t, "name", "") for t in request.tools]
@@ -118,7 +118,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
         if context.goal_note:  # our own words: the ticked goals and the country's name from our list
             system += "\n" + context.goal_note
         started = time.monotonic()
-        response = handler(request.override(system_prompt=system, messages=[
+        response = handler(request.override(system_message=SystemMessage(system), messages=[
             HumanMessage(context.data()), *request.messages[-MAX_MESSAGES_TO_MODEL:]]))
         log.info("qa model call took %.2fs", time.monotonic() - started)
         return response
@@ -136,7 +136,7 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
         self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], ToolMessage | Command]
     ) -> ToolMessage | Command:
         call = request.tool_call
-        context: QAContext = request.runtime.context
+        context = cast(QAContext, request.runtime.context)  # LangChain's type does not carry the agent's schema
         # For the logs: a name the model made up is never written there.
         name = known_tool(call["name"], self._registry.names() if self._registry is not None
                           else {getattr(request.tool, "name", None)})
@@ -169,6 +169,6 @@ class BanknoteQAMiddleware(AgentMiddleware[AgentState, QAContext]):
         return result
 
     @staticmethod
-    def _failed(call: dict) -> ToolMessage:
+    def _failed(call: ToolCall) -> ToolMessage:
         return ToolMessage(content=json.dumps(failed_tool()), tool_call_id=call["id"], name=call["name"],
                            status="error")

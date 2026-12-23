@@ -149,7 +149,7 @@ def _install_record_factory() -> None:
             record.msg, record.args = MASK, None
         return record
 
-    factory.redacting = True
+    vars(factory)["redacting"] = True
     logging.setLogRecordFactory(factory)
 
 

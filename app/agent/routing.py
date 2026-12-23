@@ -9,14 +9,18 @@ from langgraph.graph import END
 
 from app.agent import evidence
 from app.agent.dependencies import Dependencies, has_goals
+from app.agent.schemas import CriteriaUpdate
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, SearchState
 from app.agent.state_view import (
     AFTER_RESULTS,
+    BEFORE_RESULTS,
     analysis_of,
     criteria_of,
     decision_of,
     drafted,
+    kind_of,
     last_customer_text,
+    photos_in_question,
     plans_left,
     typed_answer,
 )
@@ -54,10 +58,14 @@ def route_start(state: SearchState) -> str:
         return "set_item_kind"
     if state.get("phase") == "choose_era" and state.get("period_choice"):
         return "set_era"
-    if state.get("method_choice") or state.get("phase") == "choose_method":
+    if state.get("method_choice"):
         return "set_method"
-    if state.get("phase") == "await_photos" and state.get("photo_readings"):
-        return "read_photos"
+    if state.get("photo_readings"):  # words sent with the photos are read first: read_photos applies both
+        return "analyze_input" if state.get("photo_text") and looks_english(last_customer_text(state)) \
+            else "read_photos"
+    if photos_in_question(state) and (evidence.chosen_source(last_customer_text(state))
+                                      or dialogue.bare_reply(last_customer_text(state))):
+        return "settle_photos"  # "the photo is right": no model call
     if state.get("phase") == "choose_period" and state.get("period_choice"):
         return "set_period"
     if state.get("phase") in AFTER_RESULTS and state.get("mine_number"):
@@ -76,6 +84,8 @@ def route_start(state: SearchState) -> str:
 
 
 def route_after_analysis(state: SearchState) -> str:
+    if state.get("photo_readings"):  # whatever the words are, the photos sent with them are used
+        return "defect_notice" if analysis_of(state).mentions_defect else "read_photos"
     if state.get("analysis") is None:
         return END  # the message could not be read: answered already
     analysis = analysis_of(state)
@@ -86,13 +96,13 @@ def route_after_analysis(state: SearchState) -> str:
         return "defect_notice"
     if analysis.intent == "off_topic":
         return "reply_off_topic"
-    if phase in ("describe", "choose_period", "choose_era"):  # the period or description typed, no click
+    if phase in (*BEFORE_RESULTS, "choose_period", "choose_era"):  # the period or description typed, no click
         if analysis.intent == "question" and not analysis.search_mode:
             # A general numismatic question (nothing to find yet): our QA agent and its knowledge tools answer
             # the question as asked; details it states are kept first.
             update = analysis.criteria_update
             return "note_details" if update is not None and update.states_something() else "answer_question"
-        return "merge_criteria"
+        return "settle_photos" if photos_in_question(state) else "merge_criteria"
     update = analysis.criteria_update
     if analysis.intent in KEEPS_DETAILS and update is not None and update.states_something():
         return "note_details"  # the details first, then the message's own intent (route_after_note)
@@ -134,8 +144,8 @@ def route_on_decision(state: SearchState) -> str:
     decision = decision_of(state)
     if state.get("held_hits"):  # the answer to the review step's question: rank the kept results again
         if typed_answer(state) and not evidence.continues(state.get("held_identifications"), evidence.text_claims(
-                state.get("held_identifications") or [], analysis_of(state).criteria_update, criteria_of(state),
-                state["item_kind"]), by_years=True):
+                state.get("held_identifications") or [], analysis_of(state).criteria_update or CriteriaUpdate(), criteria_of(state),
+                kind_of(state)), by_years=True):
             return "identify_item"  # another item, or other years than the kept results were looked up for
         return "rerank_held"
     if decision.action == "ask_period" and criteria_of(state).era == "old":
@@ -147,7 +157,10 @@ def route_on_decision(state: SearchState) -> str:
 
 def route_after_photos(state: SearchState) -> str:
     """Photos read: our hypotheses from them are searched at once (the photos are the full description); none
-    (no country could be read): the clarification policy, as after a description. Unusable photos: done."""
+    (no country could be read, or the customer's words say it is another item): the clarification policy, as after a
+    description. Nothing usable, or the customer has to say whether the photo or the description is right: done."""
+    if state.get("photo_conflict"):
+        return END
     if state.get("held_hits") and state.get("phase") != "await_photos" and evidence.continues(
             state.get("held_identifications"), state.get("photo_hypotheses")):
         return "rerank_held"  # a photo of the other side, asked by the review step: rank the kept results

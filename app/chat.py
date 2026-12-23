@@ -1,7 +1,8 @@
 import re
-from functools import wraps
-
 from datetime import UTC, datetime
+from functools import wraps
+from io import BytesIO
+from typing import cast
 
 from flask import (Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, session,
                    url_for)
@@ -31,6 +32,14 @@ def _service():
     return current_app.extensions.get("chat_service")
 
 
+def _customer() -> str:
+    """The id of the signed-in customer (a view behind `login_required`)."""
+    user = current_user()
+    if user is None:
+        abort(401)
+    return user["id"]
+
+
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -50,7 +59,7 @@ def chats():
     """The latest chat (the chat list is beside it), or a new one for a first visit."""
     if _service() is None:
         return render_template("chat_unavailable.html"), 503
-    latest = _service().latest_chat(current_user()["id"])
+    latest = _service().latest_chat(_customer())
     return redirect(url_for("chat.show_chat", chat_id=latest) if latest else url_for("chat.new_chat"))
 
 
@@ -60,7 +69,7 @@ def new_chat():
     if _service() is None:
         return render_template("chat_unavailable.html"), 503
     try:
-        return redirect(url_for("chat.show_chat", chat_id=_service().new_chat(current_user()["id"])))
+        return redirect(url_for("chat.show_chat", chat_id=_service().new_chat(_customer())))
     except SignedOut:  # the account was removed at this moment
         return redirect(url_for("auth.login"))
 
@@ -71,7 +80,7 @@ def show_chat(chat_id):
     service = _service()
     if service is None:
         return render_template("chat_unavailable.html"), 503
-    user_id = current_user()["id"]
+    user_id = _customer()
     if not service.owns(user_id, chat_id):
         abort(404)
     first = service.chats_page(user_id, CHATS_PER_PAGE)  # the rest of the list is loaded as it is scrolled
@@ -90,7 +99,7 @@ def chat_list_page():
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     try:
-        data = service.chats_page(current_user()["id"], CHATS_PER_PAGE, request.args.get("before"))
+        data = service.chats_page(_customer(), CHATS_PER_PAGE, request.args.get("before"))
     except ChatStateError as error:
         return jsonify(error=str(error)), 400
     html = render_template("_chat_items.html", chats=data["chats"], chat_id=request.args.get("current"))
@@ -104,10 +113,10 @@ def delete_chat(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     keep_found = bool((request.get_json(silent=True) or {}).get("keep_found")) if request.is_json else False
-    return _run(lambda: service.delete_chat(current_user()["id"], chat_id, keep_found)
+    return _run(lambda: service.delete_chat(_customer(), chat_id, keep_found)
                 or {"redirect": url_for("chat.chats")})
 
 
@@ -122,7 +131,7 @@ def remove_from_found():
     item_id = _json_field("item_id") or None  # also for an AI suggestion, which has no N#
     if not chat_id:
         return jsonify(error="No entry given."), 400
-    service.remove_from_found(current_user()["id"], chat_id, None if item_id else numista_id, item_id)
+    service.remove_from_found(_customer(), chat_id, None if item_id else numista_id, item_id)
     return jsonify(ok=True)
 
 
@@ -136,7 +145,7 @@ def _is_developer() -> bool:
 def chat_log(chat_id):
     """Developers only: the chat's developer log as a JSON file (our own data only, see app/agent/devlog.py)."""
     service = _service()
-    if service is None or not _is_developer() or not service.owns(current_user()["id"], chat_id):
+    if service is None or not _is_developer() or not service.owns(_customer(), chat_id):
         abort(404)
     name = f"chat-{chat_id[:8]}-{datetime.now(UTC):%Y%m%d-%H%M}.json"
     return Response(devlog.to_json(service.developer_log(chat_id)), mimetype="application/json",
@@ -151,12 +160,12 @@ def send_message(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     text = _json_field("text")
     if not text.strip():
         return jsonify(error="Empty message."), 400
-    return _run(lambda: service.send(current_user()["id"], chat_id, text))
+    return _run(lambda: service.send(_customer(), chat_id, text))
 
 
 @bp.route("/api/chat/<chat_id>/kind", methods=["POST"])
@@ -166,22 +175,22 @@ def choose_kind(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     wants = (request.get_json(silent=True) or {}).get("wants") if request.is_json else None
-    return _run(lambda: service.choose_kind(current_user()["id"], chat_id, _json_field("kind"), wants))
+    return _run(lambda: service.choose_kind(_customer(), chat_id, _json_field("kind"), wants))
 
 
 @bp.route("/api/chat/<chat_id>/method", methods=["POST"])
 @login_required
 def choose_method(chat_id):
-    """The "By photo" (not available yet) / "By description" buttons."""
+    """The app's "By photo" / "By description" buttons (the website takes photos and words together)."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
-    return _run(lambda: service.choose_method(current_user()["id"], chat_id, _json_field("method")))
+    return _run(lambda: service.choose_method(_customer(), chat_id, _json_field("method")))
 
 
 @bp.route("/api/chat/<chat_id>/period", methods=["POST"])
@@ -191,9 +200,9 @@ def choose_period(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
-    return _run(lambda: service.choose_period(current_user()["id"], chat_id, _json_field("period")))
+    return _run(lambda: service.choose_period(_customer(), chat_id, _json_field("period")))
 
 
 @bp.route("/api/chat/<chat_id>/mine", methods=["POST"])
@@ -203,10 +212,10 @@ def mark_mine(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.mark_mine(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+    return _run(lambda: service.mark_mine(_customer(), chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/not-mine", methods=["POST"])
@@ -216,10 +225,10 @@ def not_mine(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.not_mine(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+    return _run(lambda: service.not_mine(_customer(), chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/show-held", methods=["POST"])
@@ -229,9 +238,9 @@ def show_held(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
-    return _run(lambda: service.show_held(current_user()["id"], chat_id))
+    return _run(lambda: service.show_held(_customer(), chat_id))
 
 
 @bp.route("/api/chat/<chat_id>/verify", methods=["POST"])
@@ -241,10 +250,10 @@ def verify_candidate(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.verify(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+    return _run(lambda: service.verify(_customer(), chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/more", methods=["POST"])
@@ -254,10 +263,10 @@ def more_search(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.more_search(current_user()["id"], chat_id, body.get("revision")))
+    return _run(lambda: service.more_search(_customer(), chat_id, body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/details", methods=["POST"])
@@ -267,10 +276,10 @@ def item_details(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.details(chat_id, body.get("number"), current_user()["id"], body.get("revision")))
+    return _run(lambda: service.details(chat_id, body.get("number"), _customer(), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/offers", methods=["POST"])
@@ -281,10 +290,10 @@ def item_offers(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.where_to_buy(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+    return _run(lambda: service.where_to_buy(_customer(), chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/history", methods=["POST"])
@@ -294,10 +303,10 @@ def item_history(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.item_history(current_user()["id"], chat_id, body.get("number"), body.get("revision")))
+    return _run(lambda: service.item_history(_customer(), chat_id, body.get("number"), body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/pictures", methods=["POST"])
@@ -307,20 +316,21 @@ def enrich_pictures(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.enrich_pictures(current_user()["id"], chat_id, body.get("revision")))
+    return _run(lambda: service.enrich_pictures(_customer(), chat_id, body.get("revision")))
 
 
 @bp.route("/api/chat/<chat_id>/photo", methods=["POST"])
 @login_required
 def submit_photo(chat_id):
-    """One or two photos of the upload step (multipart field "photos"). Read in memory only: never saved."""
+    """One or two photos (multipart field "photos"), alone or with the customer's words (field "text", optional). Read in
+    memory only: saved only with "Save my photos"."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     if (request.content_length or 0) > MAX_UPLOAD:
         return jsonify(error="Please send at most two photos of up to 8 MB each."), 413
@@ -329,9 +339,10 @@ def submit_photo(chat_id):
         return jsonify(error="Please send one or two photos."), 400
     photos = []
     for f in files:  # `read` would copy: the request's own buffer is taken over, so a waiting upload is held once
-        photos.append(f.stream.getvalue())
+        photos.append(cast(BytesIO, f.stream).getvalue())
         f.close()
-    return _run(lambda: service.submit_photos(current_user()["id"], chat_id, photos))
+    return _run(lambda: service.submit_photos(_customer(), chat_id, photos,
+                                              request.form.get("text", "")))
 
 
 @bp.route("/api/chat/<chat_id>/progress")
@@ -339,7 +350,7 @@ def submit_photo(chat_id):
 def progress(chat_id):
     """What the running request is doing (the waiting animation asks about once a second)."""
     service = _service()
-    if service is None or not service.owns(current_user()["id"], chat_id):
+    if service is None or not service.owns(_customer(), chat_id):
         abort(404)
     return jsonify(service.progress.of(chat_id))
 
@@ -351,10 +362,10 @@ def printing_figures(chat_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    if not service.owns(current_user()["id"], chat_id):
+    if not service.owns(_customer(), chat_id):
         abort(404)
     body = (request.get_json(silent=True) or {}) if request.is_json else {}
-    return _run(lambda: service.printing_figures(chat_id, body.get("number"), current_user()["id"],
+    return _run(lambda: service.printing_figures(chat_id, body.get("number"), _customer(),
                                                  body.get("revision")))
 
 
@@ -405,7 +416,7 @@ def found():
     service = _service()
     if service is None:
         return render_template("found.html", entries=[], page=1, pages=1, total=0)
-    data = service.found_page(current_user()["id"], _page_arg() or 1)
+    data = service.found_page(_customer(), _page_arg() or 1)
     return render_template("found.html", entries=data["entries"], page=data["page"], pages=data["pages"],
                            total=data["total"])
 
@@ -417,7 +428,7 @@ def search_settings():
     service = _service()
     if service is None:
         return render_template("chat_unavailable.html"), 503
-    user_id = current_user()["id"]
+    user_id = _customer()
     return render_template("search_settings.html", models=service.model_view(user_id),
                            store_photos=service.stores_photos(user_id), photos=service.photos_available(user_id),
                            timezone=service.timezone_of(user_id), timezones=timezones.names(),
@@ -439,7 +450,7 @@ def clear_account():
         return jsonify(error="The assistant is not configured."), 503
     if not _confirmed("clear"):
         return jsonify(error="Please confirm."), 400
-    service.clear_account(current_user()["id"])
+    service.clear_account(_customer())
     return jsonify(redirect=url_for("chat.search_settings"))
 
 
@@ -452,7 +463,7 @@ def remove_account():
         return jsonify(error="The assistant is not configured."), 503
     if not _confirmed("remove"):
         return jsonify(error="Please confirm."), 400
-    service.remove_account(current_user()["id"])
+    service.remove_account(_customer())
     session.clear()
     return jsonify(redirect=url_for("main.index"))
 
@@ -465,7 +476,7 @@ def save_photo_setting():
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     on = (request.get_json(silent=True) or {}).get("store") if request.is_json else None
-    return _run(lambda: service.set_store_photos(current_user()["id"], on))
+    return _run(lambda: service.set_store_photos(_customer(), on))
 
 
 @bp.app_template_filter("local_time")
@@ -484,7 +495,7 @@ def save_timezone():
         return jsonify(error="The assistant is not configured."), 503
     zone = (request.get_json(silent=True) or {}).get("timezone") if request.is_json else None
     try:
-        return jsonify(service.set_timezone(current_user()["id"], zone))
+        return jsonify(service.set_timezone(_customer(), zone))
     except ChatStateError as error:
         return jsonify(error=str(error)), 400
 
@@ -498,7 +509,7 @@ def save_country():
         return jsonify(error="The assistant is not configured."), 503
     code = (request.get_json(silent=True) or {}).get("country") if request.is_json else None
     try:
-        return jsonify(service.set_country(current_user()["id"], code))
+        return jsonify(service.set_country(_customer(), code))
     except ChatStateError as error:
         return jsonify(error=str(error)), 400
 
@@ -507,7 +518,7 @@ def save_country():
 def photo_menu():
     """"My photos" is in the menu only while the customer has at least one saved photo."""
     service = _service() if current_user() else None
-    return {"has_photos": bool(service and service.has_photos(current_user()["id"]))}
+    return {"has_photos": bool(service and service.has_photos(_customer()))}
 
 
 @bp.route("/photos")
@@ -517,7 +528,7 @@ def my_photos():
     service = _service()
     if service is None:
         return render_template("photos.html", photos=[], page=1, pages=1, total=0)
-    data = service.photos_page(current_user()["id"], _page_arg() or 1)
+    data = service.photos_page(_customer(), _page_arg() or 1)
     return render_template("photos.html", photos=data["photos"], page=data["page"], pages=data["pages"],
                            total=data["total"])
 
@@ -528,7 +539,7 @@ def remove_photo(photo_id):
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    return _run(lambda: service.remove_photo(current_user()["id"], photo_id))
+    return _run(lambda: service.remove_photo(_customer(), photo_id))
 
 
 @bp.route("/api/chat/<chat_id>/photos/<photo_id>")
@@ -537,7 +548,7 @@ def saved_photo(chat_id, photo_id):
     """A photo the customer saved with this chat (their own only); ?size=thumb: a small version for lists."""
     service = _service()
     thumb = request.args.get("size") == "thumb"
-    jpeg = service.photo(current_user()["id"], chat_id, photo_id, thumb) if service else None
+    jpeg = service.photo(_customer(), chat_id, photo_id, thumb) if service else None
     if jpeg is None:
         abort(404)
     return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "private, max-age=3600",
@@ -553,7 +564,7 @@ def save_model_choice():
         return jsonify(error="The assistant is not configured."), 503
     model_id = (request.get_json(silent=True) or {}).get("model") if request.is_json else None
     try:
-        return jsonify(service.choose_model(current_user()["id"], model_id))
+        return jsonify(service.choose_model(_customer(), model_id))
     except ChatStateError as error:
         return jsonify(error=str(error)), 400
 
@@ -563,7 +574,7 @@ def save_model_choice():
 def chat_usage(chat_id):
     """This chat's usage so far (the owner only): messages, model calls, tokens, cost, catalog requests."""
     service = _service()
-    if service is None or not service.owns(current_user()["id"], chat_id):
+    if service is None or not service.owns(_customer(), chat_id):
         abort(404)
     return jsonify(service.usage_of(chat_id))
 
@@ -571,7 +582,7 @@ def chat_usage(chat_id):
 # --- What the pages show, as JSON: for the Android app (docs/mobile-app.md); the website renders the same data. ---
 def _iso(row: dict, key: str) -> dict:
     value = row.get(key)
-    return row | {key: value.isoformat() if hasattr(value, "isoformat") else value}
+    return row | {key: value.isoformat() if isinstance(value, datetime) else value}
 
 
 @bp.route("/api/chats")
@@ -582,11 +593,11 @@ def api_chats():
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    user_id = current_user()["id"]
+    user_id = _customer()
     limit = request.args.get("limit")
     try:
         if limit is None:
-            data = {"chats": service.chats(user_id), "next": None}
+            data: dict = {"chats": service.chats(user_id), "next": None}
         else:
             data = service.chats_page(user_id, min(max(int(limit), 1), 50), request.args.get("before"))
     except ValueError:
@@ -603,7 +614,7 @@ def api_new_chat():
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
     try:
-        return jsonify(id=service.new_chat(current_user()["id"]))
+        return jsonify(id=service.new_chat(_customer()))
     except SignedOut as error:
         return jsonify(error=str(error)), 401
 
@@ -611,11 +622,12 @@ def api_new_chat():
 @bp.route("/api/chat/<chat_id>")
 @login_required
 def api_chat(chat_id):
-    """What the chat page shows: the messages and the phase (as the page's view), and whether "By photo" is offered."""
+    """What the chat page shows: the messages and the phase (as the page's view), and whether
+    the app offers "By photo"."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    user_id = current_user()["id"]
+    user_id = _customer()
     if not service.owns(user_id, chat_id):
         abort(404)
     title = service.chat_title(user_id, chat_id)
@@ -631,7 +643,7 @@ def api_found():
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    page = service.found_page(current_user()["id"], _page_arg())
+    page = service.found_page(_customer(), _page_arg())
     dumped = []
     for entry in page["entries"]:
         data = entry.model_dump(mode="json", exclude={"user_id"})
@@ -650,7 +662,7 @@ def api_photos():
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    data = service.photos_page(current_user()["id"], _page_arg())
+    data = service.photos_page(_customer(), _page_arg())
     return jsonify(photos=[_iso(p, "created_at") for p in data["photos"]], page=data["page"], pages=data["pages"],
                    per_page=data["per_page"], total=data["total"])
 
@@ -663,7 +675,7 @@ def api_settings():
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
-    user_id = current_user()["id"]
+    user_id = _customer()
     return jsonify(models=service.model_view(user_id), store_photos=service.stores_photos(user_id),
                    photos=service.photos_available(user_id), has_photos=service.has_photos(user_id),
                    timezone=service.timezone_of(user_id), country=service.country_of(user_id),

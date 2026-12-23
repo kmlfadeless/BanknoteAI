@@ -260,7 +260,7 @@ class VisionAnalyzer:
         model = self._source.for_role("vision") if hasattr(self._source, "for_role") else self._source
         reader = model.with_structured_output(compact_schema(SameNote))
         image = lambda b64: {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}  # noqa: E731
-        content: list[dict] = [{"type": "text", "text": f"The customer's photo{'s' if len(photos) > 1 else ''}:"}]
+        content: list[str | dict] = [{"type": "text", "text": f"The customer's photo{'s' if len(photos) > 1 else ''}:"}]
         content += [image(p) for p in photos]
         for number, reference in enumerate(references, 1):
             content += [{"type": "text", "text": f"Reference picture {number}:"}, image(reference)]
@@ -344,8 +344,14 @@ def criteria_update(found: list[list[PhotoReading]]) -> CriteriaUpdate:
                               currency=_first(group, "currency"), year_from=year_from,
                               year_to=year_to if year_to and year_from and year_to >= year_from else None,
                               sides=_sides(group))
-    places = [issuer(g) for g in found]
-    return CriteriaUpdate(place=" or ".join(dict.fromkeys(places)) if all(places) else None)
+    places = [place for g in found if (place := issuer(g))]
+    return CriteriaUpdate(place=" or ".join(dict.fromkeys(places)) if len(places) == len(found) else None)
+
+
+def name_of(group: list[PhotoReading]) -> str:
+    """The item on the photo(s) by the title read, else by its facts."""
+    value = " ".join(t for t in (_first(group, "denomination"), _first(group, "currency")) if t)
+    return _first(group, "title") or ", ".join(t for t in (value, issuer(group)) if t)
 
 
 def identification(group: list[PhotoReading]) -> Identification | None:
@@ -355,7 +361,7 @@ def identification(group: list[PhotoReading]) -> Identification | None:
         return None
     value, currency = _first(group, "denomination"), _first(group, "currency")
     year_from, year_to = _first(group, "year_from"), _first(group, "year_to")
-    title = _first(group, "title") or ", ".join(t for t in (" ".join(t for t in (value, currency) if t), country) if t)
+    title = name_of(group)
     side_text = {r.side: ", ".join(r.features[:3]) for r in group if r.features}
     return Identification(title=title, country=country, denomination=value, currency=currency,
                           year_from=year_from, year_to=year_to if year_to and year_from and year_to >= year_from
@@ -367,6 +373,11 @@ def identification(group: list[PhotoReading]) -> Identification | None:
 
 PHOTO_DESCRIPTION = evidence.PHOTO_DESCRIPTION
 SIDE_WORDS = {"obverse": "front", "reverse": "back", "unknown": ""}
+
+
+def is_summary(text: str) -> bool:
+    """A message of a chat that `summary` wrote."""
+    return bool(re.match(r"Photo \d(?: \(\w+\))?: ", text))
 
 
 def summary(readings: list[PhotoReading], kind: str) -> str:

@@ -1,6 +1,6 @@
 """Customer photos: the upload limits, the one way pictures are re-encoded, and the analyzer interface. The analyzer of the app is the vision model
 (app/agent/vision.py `VisionAnalyzer`); `DisabledImageAnalyzer` is the stand-in when there is none (tests), and then
-the "By photo" button is not offered. Customer photos are separate from the open-licence illustrations of results
+photos are not offered. Customer photos are separate from the open-licence illustrations of results
 (app/agent/pictures.py)."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 import io
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Protocol
+from typing import Any, Protocol
 
 from PIL import Image
 
@@ -55,6 +55,8 @@ class ImageAnalyzer(Protocol):
 
     def available(self) -> bool: ...
 
+    def read(self, photo_b64: str, kind: str, config: dict | None = None) -> Any: ...  # vision.PhotoReading
+
 
 class DisabledImageAnalyzer:
     """No analyzer: never reads anything, never pretends to."""
@@ -63,3 +65,6 @@ class DisabledImageAnalyzer:
 
     def available(self) -> bool:
         return False
+
+    def read(self, photo_b64: str, kind: str, config: dict | None = None) -> Any:
+        raise RuntimeError("no image analyzer")
