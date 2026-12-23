@@ -25,8 +25,8 @@ and looks for shop offers. English only.
 
 1. Sign in with Google, then **New chat** → **Banknote** or **Coin** (optionally tick **Tell me about its history**
    and/or **I want to buy one**) → **Modern**, **Historical** or **Unknown**.
-2. Describe the item in your own words or type its catalogue number (P-222, KM# 123, N# 201951), or choose
-   **By photo** and send one or two photos (front and back): choose files, drag and drop, or paste an image.
+2. Send one or two photos (front and back: choose them, drag and drop, or paste an image), describe the item in your
+   own words or by its catalogue number (P-222, KM# 123, N# 201951), or do both in one message.
 3. The result list shows each match with pictures and how sure the agent is (strong, tentative, ambiguous, weak).
    **Confirm match** keeps it in **Found**; **Not this one** says it is not yours; **More details** shows the
    catalogue's description; **History** and **Where to buy** ask the assistant for the item's story and checked shop

@@ -574,7 +574,7 @@ def review(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str
             update |= {"held_hits": list(state["catalog_hits"]),
                        "held_identifications": list(state.get("identifications") or [])}
         if decision["field"] == "other_side" and job.photos and state.get("method") == "photo":
-            update["phase"] = "await_photos"  # the upload step for the other side (or "Describe instead")
+            update["phase"] = "await_photos"  # asked for a photo of the other side (words do too)
     return update
 
 

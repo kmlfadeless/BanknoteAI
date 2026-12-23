@@ -217,9 +217,9 @@ expect. Paging reads the database only: it never triggers Numista, OpenRouter, T
 *Why:* the lists grow without bound; a cursor keeps the chat list stable while active chats move to the top, and
 older clients keep working ([mobile-app.md](mobile-app.md)).
 
-**D32. One Send button for photos.**
-In the photo step the composer's Send button sends the photos ("Send photo" / "Send 2 photos"); the separate Search
-button was removed. The upload panel offers three ways (choose files, drag and drop, paste with Ctrl+V / ⌘+V); a
+**D32. One Send button for photos and words.**
+The composer's Send button sends the photos, the words or both ("Send photo" / "Send 2 photos" without words); there is
+no separate Search button. The upload panel offers three ways (choose files, drag and drop, paste with Ctrl+V / ⌘+V); a
 touch device shows only what works there.
 *Why:* one way to send in every step; the label says what will be sent.
 
@@ -319,3 +319,10 @@ OpenRouter says that some providers treat strict only as a strong hint.
 *When to look again:* when the usage records show schema failures, or providers that ignore the schema. Then: every field
 required and nullable where optional, `additionalProperties: false`, no `maxItems` for Claude, Pydantic kept, and
 `OfferVerdicts` first (the smallest useful schema).
+
+**D46. No choice between photo and description: one step takes both.**
+After the era the assistant asks for photos, a description, or both. Sent together they make one search. Where they
+disagree the customer's words count, and the reply says so ([images.md](images.md#photos-and-words-together)).
+*Why:* the choice cost a click and kept out what the other way could add. The words win because the photo's reading is our
+model's inference, the same rule as for answers after a search. The disagreement is said because either may be wrong.
+The Android app keeps its two buttons until it is changed: `/method` and `photo_offered` stay in the API.

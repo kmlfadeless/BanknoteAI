@@ -1,6 +1,6 @@
 """Customer photos: the upload limits, the one way pictures are re-encoded, and the analyzer interface. The analyzer of the app is the vision model
 (app/agent/vision.py `VisionAnalyzer`); `DisabledImageAnalyzer` is the stand-in when there is none (tests), and then
-the "By photo" button is not offered. Customer photos are separate from the open-licence illustrations of results
+photos are not offered. Customer photos are separate from the open-licence illustrations of results
 (app/agent/pictures.py)."""
 
 from __future__ import annotations

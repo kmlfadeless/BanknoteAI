@@ -122,7 +122,7 @@ The question agent stays on LangChain's `create_agent`. One call traced end to e
 - the answer to a question (question agent), and a free photo picture's resemblance (vision `same_note`).
 
 **Code decides** (never a model):
-- the start buttons (banknote or coin, era, photo or description), **Confirm match**, **Not this one**, **More
+- the start buttons (banknote or coin, era) and the merging of photos and words sent together, **Confirm match**, **Not this one**, **More
   details**, **Show printing figures**, **One more search**, **Check in catalog**, the skip button of an open
   question, Save to Found; all of these run without an LLM call;
 - the dialogue policy: when to ask which field (fixed information gain per field, never the same field twice, at
@@ -228,7 +228,8 @@ Details and the exclusion rules: [agent-graph.md](agent-graph.md#ai-suggestions-
 When the review agent's question is answered, the answer becomes a **claim about the held item** and is merged into
 the held hypotheses with one precedence rule (plain code, no model call):
 - compatible facts are added; years inside the held range narrow it;
-- a reading of our model (a photo) never replaces an established fact (`merge_photos`);
+- a reading of our model (a photo) never replaces an established fact (`merge_photos`), nor what the customer writes in
+  the same message (`with_photo`; the table in [images.md](images.md#photos-and-words-together));
 - a field the customer is unsure of, or approximate years, is not applied (`text_claim` lists it as `uncertain`);
 - the customer's certain statement, an explicit correction included, replaces our model's inference (`merge_text`);
 - another face value or country (and, for typed years, years outside those the results were looked up for) is

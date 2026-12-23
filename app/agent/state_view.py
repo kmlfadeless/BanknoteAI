@@ -9,6 +9,7 @@ from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, SearchS
 from app.domain.objective import SearchObjective
 from app.services import dialogue
 
+BEFORE_RESULTS = ("choose_method", "describe", "await_photos")  # the item is asked for: words, photos or both
 AFTER_RESULTS = ("results", "selected")  # "selected": chats from before the list kept its details folded
 
 

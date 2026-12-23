@@ -2,7 +2,7 @@
 
 One run = one customer action: creating the chat, clicking a button or sending a message. The state of a chat is
 kept by the checkpointer (thread id = chat id); `phase` says where the dialogue is:
-choose_kind -> choose_era -> describe or await_photos (-> choose_period) -> results -> selected
+choose_kind -> choose_era -> describe (-> await_photos, choose_period) -> results -> selected
 (choose_method only in chats saved while the start asked the method first).
 
 This module only builds the graph: the nodes are in app/agent/nodes/, the conditional edges in routing.py, what they
@@ -42,7 +42,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     graph = StateGraph(SearchState, context_schema=ChatContext)
     reply_nodes = (  # each ends the run
-        start.ask_item_kind, start.ask_description, clarify.ask_period, clarify.ask_years,
+        start.ask_item_kind, given(start.ask_description), clarify.ask_period, clarify.ask_years,
         messages.reply_not_english, messages.reply_off_topic,
         given(clarify.ask_clarification), clarify.acknowledge, given(clarify.explain_insufficient),
         given(clarify.ask_more_details),
@@ -64,7 +64,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
                       "mark_mine", "answer_question", "suggest_new_chat", "finish", "show_considered", "search_more",
-                      "note_details", "rerank_held"]
+                      "note_details", "rerank_held", "read_photos"]
     graph.add_conditional_edges(
         START, routing.route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",

@@ -150,6 +150,69 @@ def merge(held: list[dict], seen: list[Identification], replace: frozenset[str] 
     return out, {"added": sorted(added), "replaced": sorted(replaced)}
 
 
+# --- Photos and words of one message ------------------------------------------------------------------------------
+def contradicts(said: CriteriaUpdate, seen: Identification) -> bool:
+    """Do the customer's words sent with a photo name another item than the photo shows: another face value or country,
+    or a country they rule out? Not where they are unsure: then the photo settles it."""
+    unsure = {*said.uncertain_fields, *said.unknown_fields}
+    theirs = _places(seen.country)
+    if said.not_place and _places(said.not_place) & theirs:
+        return True
+    if "denomination" not in unsure and not compatible(said.denomination, None, seen.denomination, None):
+        return True
+    return "country" not in unsure and not compatible(None, said.place, None, seen.country) \
+        and not countries.one_place_by_two_names(_places(said.place), theirs)
+
+
+def overruled(said: CriteriaUpdate, seen: Identification) -> bool:
+    """The item may be the one described, but the words correct its country or years ("Soviet", where the photo was read
+    as Russian): what the photo shows stays, our hypothesis of what it is does not."""
+    ours, theirs = _places(said.place), _places(seen.country)
+    other_country = "country" not in said.uncertain_fields and bool(ours and theirs) and not ours & theirs \
+        and not countries.more_exact(theirs, ours)
+    return other_country or years_differ(said, seen)
+
+
+def years_differ(said: CriteriaUpdate, seen: Identification) -> bool:
+    """The customer's years, stated as certain, and the photo's have none in common."""
+    ours, theirs = _said_years(said), _years(seen)
+    return bool(ours and theirs and "period" not in said.uncertain_fields
+                and (theirs[1] < ours[0] or theirs[0] > ours[1]))
+
+
+def _said_years(said: CriteriaUpdate) -> tuple[int, int] | None:
+    low, high = said.year_from or said.year_to, said.year_to or said.year_from
+    return (low, high) if low and high else None
+
+
+def with_photo(said: CriteriaUpdate, seen: CriteriaUpdate) -> CriteriaUpdate:
+    """One set of facts from the customer's words and the photos sent with them (`contradicts` checked first). The words
+    count where both state a fact; the photo adds what the words leave out, settles what the customer is unsure of, and
+    may be more exact: the unit of a bare number, the year within their period, the former state for today's country."""
+    unsure = {*said.uncertain_fields, *said.unknown_fields}
+    ours, theirs = _places(said.place), _places(seen.place)
+    facts: dict = {"sides": [*said.sides, *seen.sides]}
+    settled = set()
+    if seen.place and (not said.place or "country" in unsure or (
+            ours and not ours & theirs and countries.more_exact(theirs, ours))):
+        facts["place"] = seen.place
+        settled.add("country")
+    bare = stated_value(said.denomination) is not None and unit_of(said.denomination) is None
+    if seen.denomination and (not said.denomination or "denomination" in unsure or (
+            bare and not said.currency and stated_value(said.denomination) == stated_value(seen.denomination))):
+        facts["denomination"] = seen.denomination
+        settled.add("denomination")
+    if seen.currency and (not said.currency or "currency" in unsure):
+        facts["currency"] = seen.currency
+        settled.add("currency")
+    ours, theirs = _said_years(said), _said_years(seen)
+    if theirs and (not ours or "period" in unsure or (ours[0] <= theirs[0] and theirs[1] <= ours[1])):
+        facts |= {"year_from": seen.year_from, "year_to": seen.year_to, "era": None}
+        settled.add("period")
+    return said.model_copy(update=facts | {
+        name: [f for f in getattr(said, name) if f not in settled] for name in ("uncertain_fields", "unknown_fields")})
+
+
 # --- The answer as a claim ---------------------------------------------------------------------------------------
 def _with_year(title: str, year_from: int, year_to: int) -> str:
     """"10 Hryven, Ukraine" -> "10 Hryven 2013, Ukraine" (a name that already has a year is kept)."""

@@ -138,7 +138,7 @@ def test_details_beside_another_intent_are_kept(deps, intent, again):
 
 def test_photos_that_show_nothing_usable_are_asked_for_again(deps):
     update = messages.read_photos(deps, state("await_photos", photo_readings=[]))
-    assert "phase" not in update and update["photo_readings"] is None and update["messages"]
+    assert update["phase"] == "await_photos" and update["photo_readings"] is None and update["messages"]
 
 
 # --- clarify ----------------------------------------------------------------------------------------------------------

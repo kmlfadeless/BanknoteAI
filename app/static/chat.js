@@ -1,5 +1,5 @@
-// Chat page: renders the history, deletes the chat, the buttons (banknote / coin, photo / description, modern / old / don't know) and
-// sends messages as JSON.
+// Chat page: renders the history, deletes the chat, the buttons (banknote / coin, modern / old / don't know) and
+// sends what the customer writes (JSON), or their photos with or without words (a form).
 // Assistant text supports **bold**, [links](https://...) and line breaks.
 (() => {
   const script = document.currentScript;
@@ -9,18 +9,16 @@
   const kindPicker = document.getElementById("kind-picker");
   const kindWants = document.getElementById("kind-wants"); // "Tell me about its history", "I want to buy one"
   let wants = {}; // what was ticked at the start of this chat (from the server)
-  const methodPicker = document.getElementById("method-picker");
   const periodPicker = document.getElementById("period-picker");
-  const photoPanel = document.getElementById("photo-panel");
+  const photoPanel = document.getElementById("photo-panel"); // null: this deployment reads no photos
   const photoFiles = document.getElementById("photo-files");
   const photoPreviews = document.getElementById("photo-previews");
   const photoProblem = document.getElementById("photo-problem");
-  const photoDescribe = document.getElementById("photo-describe");
-  // One primary action: the composer's Send button sends the text, or (in the upload step) the chosen photos.
+  // One primary action: the composer's Send button sends the text, the chosen photos, or both.
   const sendButton = document.getElementById("send");
-  let photos = []; // the photos chosen in the upload step (sent with the Send button)
+  let photos = []; // the photos chosen (sent with the Send button)
   const placeholder = input.placeholder;
-  // The keys for pasting a photo (shown as keycaps in the upload step); touch screens get no keyboard hints.
+  // The keys for pasting a photo (shown as keycaps in the panel); touch screens get no keyboard hints.
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const PASTE_KEYS = MAC ? "⌘+V" : "Ctrl+V";
   const TOUCH_ONLY = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
@@ -748,9 +746,11 @@
     if (chatList.scrollTop + chatList.clientHeight >= chatList.scrollHeight - 120) moreChats();
   }, { passive: true });
 
-  // Kind: only its buttons. Period: its buttons, and the text box for typing the years instead. Before the first
-  // description: By photo / By description, and the text box. The upload step: the photo panel; the text box
-  // takes no text then.
+  // Kind: only its buttons. Period: its buttons, and the text box for typing the years instead. While the item is asked
+  // for: the photo panel and the text box, for photos, words or both. The panel is large for the first message and when
+  // a photo is asked for, and one line beside any other question.
+  const ASKS_FOR_ITEM = ["choose_method", "describe", "await_photos"]; // as BEFORE_RESULTS on the server
+  const takesPhotos = () => Boolean(photoPanel) && ASKS_FOR_ITEM.includes(phaseNow);
   let phaseNow = null;
   let photoOffered = false;
   function showPhase(phase) {
@@ -758,30 +758,30 @@
     if (phase !== "results" && phase !== "selected") lockPickers();
     kindPicker.hidden = phase !== "choose_kind";
     kindWants.hidden = phase !== "choose_kind";
-    methodPicker.hidden = phase !== "choose_method" && !(phase === "describe" && photoOffered);
     periodPicker.hidden = phase !== "choose_period" && phase !== "choose_era";
-    photoPanel.hidden = phase !== "await_photos";
-    const awaiting = phase === "await_photos";
-    input.disabled = awaiting; // the upload step takes photos only (or "Describe instead")
-    form.classList.toggle("photo-mode", awaiting);
-    input.placeholder = !awaiting ? placeholder
-      : TOUCH_ONLY ? "Add a photo above, then press Send photo"
-        : `Add a photo above (or paste it: ${PASTE_KEYS}), then press Send photo`;
+    const compact = phase === "describe" && !photoOffered;
+    if (photoPanel) {
+      photoPanel.hidden = !takesPhotos();
+      photoPanel.classList.toggle("compact", compact);
+      if (!takesPhotos() && photos.length) { photos = []; showPhotos(); }
+    }
+    const paste = TOUCH_ONLY ? "" : ` (or paste them: ${PASTE_KEYS})`;
+    input.placeholder = !takesPhotos() ? placeholder
+      : compact ? `Answer here, or add photos above${paste}…` : `Add photos above${paste}, describe it here, or both…`;
     updateSend();
-    const picker = phase === "choose_kind" ? kindPicker : phase === "choose_method" ? methodPicker : null;
-    form.hidden = picker !== null;
-    if (!picker && !awaiting) input.focus({ preventScroll: true });
+    form.hidden = phase === "choose_kind";
+    if (!form.hidden && !(TOUCH_ONLY && takesPhotos())) input.focus({ preventScroll: true });
   }
 
-  // The Send button: "Send" for text; in the upload step "Send photo" / "Send 2 photos", active (green) only once a
+  // The Send button: "Send" for text, also with photos; "Send photo" / "Send 2 photos" for photos alone. Green once a
   // photo is chosen, disabled while a message is on its way.
   function updateSend(label = null) {
-    const photoMode = phaseNow === "await_photos";
-    const ready = photoMode && photos.length > 0;
-    sendButton.textContent = label || (!photoMode ? "Send" : photos.length === 2 ? "Send 2 photos" : "Send photo");
-    sendButton.classList.toggle("confirm", ready);
-    sendButton.disabled = waiting || (photoMode && !ready);
+    const alone = photos.length > 0 && !input.value.trim();
+    sendButton.textContent = label || (!alone ? "Send" : photos.length === 2 ? "Send 2 photos" : "Send photo");
+    sendButton.classList.toggle("confirm", photos.length > 0);
+    sendButton.disabled = waiting;
   }
+  input.addEventListener("input", () => { if (!waiting) updateSend(); });
 
   // Following the conversation. While the customer waits, the page stays at the bottom: the waiting steps grow,
   // the answer replaces them (unless the customer scrolls up to read). An answer taller than the window is shown
@@ -806,13 +806,16 @@
 
   // The buttons of the question just answered go away at once (also when the answer was typed); the reply decides
   // what comes next. One request at a time.
-  async function post(url, body, userText, controls, done = null, extra = null) {
+  // extra: the photos' thumbnails, shown in the customer's message; words: what was written with them, a message of its
+  // own (as the server keeps it).
+  async function post(url, body, userText, controls, done = null, extra = null, words = "") {
     if (waiting) return;
     waiting = true;
     following = true;
-    [kindPicker, methodPicker, periodPicker, photoPanel].forEach((p) => (p.hidden = true));
+    [kindPicker, periodPicker, photoPanel].forEach((p) => { if (p) p.hidden = true; });
     const sent = add("user", userText);
     if (extra) sent.appendChild(extra);
+    const written = words ? add("user", words) : null;
     const pending = working();
     toBottom();
     controls.forEach((c) => (c.disabled = true));
@@ -854,7 +857,11 @@
     } catch (error) {
       waiting = false;
       pending.remove();
-      if (extra) sent.remove(); // the photos stay selected for another try
+      if (extra) { // the photos stay selected and the words in the text box, for another try
+        sent.remove();
+        written?.remove();
+        if (!input.value) input.value = words;
+      }
       showPhase(phaseNow); // the buttons come back: the question is still open
       add("assistant", `Something went wrong: ${error.message}`, "error");
       if (following) toBottom();
@@ -888,21 +895,7 @@
            button.querySelector("span").textContent, kindButtons),
     ),
   );
-  // By photo: the upload step (from the server). By description before the first description: just the text box.
-  const methodButtons = [...methodPicker.querySelectorAll("button")];
-  methodButtons.forEach((button) =>
-    button.addEventListener("click", () => {
-      if (button.dataset.method === "description" && phaseNow === "describe") {
-        methodPicker.hidden = true;
-        input.focus();
-        return;
-      }
-      post(script.dataset.methodUrl, { method: button.dataset.method }, button.querySelector("span").textContent,
-           methodButtons);
-    }),
-  );
-
-  // The upload step: one or two photos, chosen or dropped anywhere on the page; previews with a remove button.
+  // The photos: one or two, chosen or dropped anywhere on the page; previews with a remove button.
   // Checked here for a quick answer, and again on the server. Never sent anywhere but our server.
   const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
   const PHOTO_BYTES = 8 * 1024 * 1024;
@@ -938,8 +931,8 @@
     }
     showPhotos(problem);
   }
-  photoFiles.addEventListener("change", () => { addPhotos(photoFiles.files); photoFiles.value = ""; });
-  const draggingFiles = (event) => phaseNow === "await_photos" && [...event.dataTransfer.types].includes("Files");
+  photoFiles?.addEventListener("change", () => { addPhotos(photoFiles.files); photoFiles.value = ""; });
+  const draggingFiles = (event) => takesPhotos() && !waiting && [...event.dataTransfer.types].includes("Files");
   document.addEventListener("dragover", (event) => {
     if (!draggingFiles(event)) return;
     event.preventDefault();
@@ -956,7 +949,7 @@
   });
   // Pasted from the clipboard (Ctrl+V / Cmd+V anywhere on the page): one image per paste, or several at once.
   document.addEventListener("paste", (event) => {
-    if (phaseNow !== "await_photos" || !event.clipboardData) return;
+    if (!takesPhotos() || waiting || !event.clipboardData) return;
     const images = [...event.clipboardData.items]
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
@@ -965,9 +958,9 @@
     event.preventDefault();
     addPhotos(images);
   });
-  function sendPhotos() {
-    if (!photos.length || waiting) return;
+  function sendPhotos(words) {
     const body = new FormData();
+    if (words) body.append("text", words);
     photos.forEach((file) => body.append("photos", file));
     const thumbs = document.createElement("div");
     thumbs.className = "msg-photos";
@@ -978,13 +971,11 @@
       thumbs.appendChild(img);
     });
     const text = photos.length === 1 ? "1 photo" : `${photos.length} photos`;
-    const sending = post(script.dataset.photoUrl, body, text, [sendButton, photoDescribe],
-                         () => { photos = []; showPhotos(); }, thumbs);
+    const sending = post(script.dataset.photoUrl, body, text, [sendButton],
+                         () => { photos = []; showPhotos(); }, thumbs, words);
     updateSend("Sending…");
     return sending;
   }
-  photoDescribe.addEventListener("click", () =>
-    post(script.dataset.methodUrl, { method: "description" }, "By description", [sendButton, photoDescribe]));
 
   const periodButtons = [...periodPicker.querySelectorAll("button")];
   periodButtons.forEach((button) =>
@@ -1039,10 +1030,11 @@
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (phaseNow === "await_photos") return sendPhotos();
+    if (waiting) return;
     const text = input.value.trim();
-    if (!text) return;
+    if (!text && !photos.length) return;
     input.value = "";
+    if (photos.length) return sendPhotos(text);
     post(script.dataset.url, { text }, text, [sendButton]);
   });
 

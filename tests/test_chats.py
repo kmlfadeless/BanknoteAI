@@ -257,8 +257,8 @@ def test_photos_are_uploaded_as_a_form_and_refused_when_unavailable(chat, client
     refused = client.post(f"/api/chat/{chat.id}/photo", data={"photos": (io.BytesIO(photo()), "a.jpg")})
     assert refused.status_code == 409 and "not available" in refused.get_json()["error"]
     chat.service.image_analyzer = FakeAnalyzer(red=FRONT, blue=BACK)
-    assert 'data-method="photo"' in client.get(f"/chat/{chat.id}").get_data(as_text=True)
-    client.post(f"/api/chat/{chat.id}/method", json={"method": "photo"})
+    page = client.get(f"/chat/{chat.id}").get_data(as_text=True)  # no choice of a way: photos and words together
+    assert 'id="photo-panel"' in page and "data-method" not in page
     three = [(io.BytesIO(photo()), f"{n}.jpg") for n in range(3)]
     assert client.post(f"/api/chat/{chat.id}/photo", data={"photos": three}).status_code == 400
     answer = client.post(f"/api/chat/{chat.id}/photo", data={"photos": [(io.BytesIO(photo("red")), "front.jpg"),

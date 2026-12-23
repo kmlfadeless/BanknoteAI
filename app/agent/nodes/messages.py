@@ -14,7 +14,7 @@ from app.agent.periods import valid_years
 from app.agent.render import say
 from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis, SearchCriteria
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
+from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
 from app.domain.denomination import stated_value
 from app.domain.objective import SearchMode
 from app.services import dialogue, selection
@@ -37,9 +37,14 @@ def analyze_input(deps: Dependencies, state: SearchState) -> dict:
     # The analyzer sees what we know so far (our own data: the objective, the criteria, the fields we asked):
     # one structured call reads the message in that context; local code below validates and applies it.
     known = objective_of(state).summary() | {"details": criteria_facts(criteria_of(state))}
-    history = [render.for_model(m) for m in state["messages"]]  # without N# and record links (D27)
-    analysis = deps.brain.analyze(history, state["phase"], state.get("item_kind"), items,
-                                  objective=known)
+    said = state["messages"]
+    if with_photos := bool(state.get("photo_readings")):  # what the photos show is not what the customer says
+        said = [*said[:-2], said[-1]]
+    history = [render.for_model(m) for m in said]  # without N# and record links (D27)
+    phase = "describe" if state["phase"] in BEFORE_RESULTS else state["phase"]
+    analysis = deps.brain.analyze(history, phase, state.get("item_kind"), items, objective=known)
+    if analysis is None and with_photos:
+        return {"analysis": None}  # read_photos goes on with the photos and says so
     if analysis is None:  # the model failed: the search, an open question and kept results stay as they are
         return {**say(replies.ANALYSIS_FAILED), "analysis": None}
     return {"analysis": analysis.model_dump(), "search_failed": False, "agent_question": None,
@@ -188,7 +193,7 @@ def apply_message(deps: Dependencies, state: SearchState, scan_text: bool = True
 def merge_criteria(deps: Dependencies, state: SearchState) -> dict:
     """The message describes, refines or corrects the search: apply it, then the policy's next step."""
     result, _ = apply_message(deps, state)
-    if state["phase"] in ("choose_period", "choose_era"):  # typed instead of clicking
+    if state["phase"] not in AFTER_RESULTS:  # typed instead of a click or a photo
         result["phase"] = "describe"
     if state["phase"] in AFTER_RESULTS and result["dialogue"]["decision"]["action"] != "acknowledge":
         result |= {"selected_item_ids": [], "pending_question": None}  # a fresh list follows
@@ -223,28 +228,80 @@ def note_details(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCo
     return result
 
 
+def _words_with_photos(state: SearchState) -> tuple[InputAnalysis | None, bool]:
+    """The reading of what the customer wrote with the photos, when it describes the item; and whether the words had to
+    be left out (another language, off topic, not read). "What is this?" adds nothing, but is no misunderstanding."""
+    if not state.get("photo_text"):
+        return None, False
+    analysis = analysis_of(state) if state.get("analysis") else None
+    if analysis is None or analysis.intent in ("not_english", "off_topic"):
+        return None, True
+    stated = analysis.criteria_update is not None and analysis.criteria_update.states_something()
+    return (analysis if stated or analysis.search_mode else None), False
+
+
+def _span(year_from: int | None, year_to: int | None) -> str:
+    return "–".join(str(y) for y in dict.fromkeys((year_from, year_to)) if y)
+
+
+def _photos_that_fit(found: list[list[vision.PhotoReading]], said: CriteriaUpdate) \
+        -> tuple[list[list[vision.PhotoReading]], list[str]]:
+    """The items on the photos the customer's words (said) can be about, and what to tell them where the two disagree."""
+    fitting, notes = [], []
+    for group in found:
+        seen = vision.identification(group)
+        if seen and evidence.contradicts(said, seen):
+            notes.append(replies.PHOTO_DISAGREES.format(seen=seen.title))
+            continue
+        if seen and evidence.years_differ(said, seen):
+            notes.append(replies.PHOTO_YEARS_DISAGREE.format(seen=_span(seen.year_from, seen.year_to),
+                                                             said=_span(said.year_from, said.year_to)))
+        fitting.append(group)
+    return fitting, notes
+
+
 def read_photos(deps: Dependencies, state: SearchState) -> dict:
     """The photos' readings (app/agent/vision.py; read by the service before this run) as a description: the
     facts they show are applied like the customer's words, and each item on them is a hypothesis for the
-    search (no further LLM call). Nothing usable: say why and wait for other photos."""
+    search (no further LLM call). Words sent with them (read by analyze_input) are applied in the same step: they count
+    where both state a fact (`evidence.with_photo`), and a photo of another item than they describe is left out, which is
+    said. Nothing usable at all: say why and wait for other photos or words."""
     kind = state["item_kind"]
     readings = [vision.PhotoReading.model_validate(r) for r in state.get("photo_readings") or []]
     found = vision.groups(readings, kind)
+    typed, left_out = _words_with_photos(state)
     # Why a photo of this message was not read (a code per failed call, for the developer log; no retry).
-    failed = {"photo_failures": [r.failure for r in readings if r.failure] or None}
+    done = {"photo_failures": [r.failure for r in readings if r.failure] or None, "photo_readings": None,
+            "photo_text": None}
+    reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
+    if not found and typed is None:
+        return {**say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), **done, "phase": "await_photos"}
+    said = (typed.criteria_update if typed else None) or CriteriaUpdate()
+    fitting, notes = _photos_that_fit(found, said)
+    if left_out:
+        notes.insert(0, replies.TEXT_LEFT_OUT)
     if not found:
-        reasons = "; ".join(dict.fromkeys(r.why_not(kind) for r in readings)) or "nothing could be read"
-        return {**say(replies.PHOTOS_UNREADABLE.format(reasons=reasons, kind=kind)), "photo_readings": None,
-                **failed}
-    analysis = InputAnalysis(intent="describe", criteria_update=vision.criteria_update(found))
-    result, _ = apply_message(deps, {**state, "analysis": analysis.model_dump(), "phase": "describe"}, scan_text=False)
-    hypotheses = [i.model_dump() for i in (vision.identification(g) for g in found) if i]
+        notes.append(replies.PHOTOS_LEFT_OUT.format(reasons=reasons))
+    update = vision.criteria_update(fitting) if fitting else CriteriaUpdate()
+    if typed:
+        update = evidence.with_photo(said, update)
+    intent = "correct" if typed and typed.intent == "correct" else "describe"
+    analysis = InputAnalysis(intent=intent, criteria_update=update, search_mode=typed.search_mode if typed else None)
+    # Words that were left out are not scanned for facts either: the message before them is the photos' reading.
+    messages = state["messages"][:-1] if left_out else state["messages"]
+    result, _ = apply_message(deps, {**state, "messages": messages, "analysis": analysis.model_dump(),
+                                     "phase": "describe"}, scan_text=typed is not None)
+    hypotheses = [i.model_dump() for i in (vision.identification(g) for g in fitting)
+                  if i and not evidence.overruled(said, i)]
+    if typed and hypotheses:  # the customer's certain facts count in our hypotheses too
+        hypotheses, _ = evidence.merge_text(hypotheses, said, SearchCriteria(**result["criteria"]), kind)
     if "identifications" in result:  # the photo's facts changed the criteria: stale hypotheses go, except the
         # earlier ones this photo continues (another side of the same item: identify_item keeps the more
         # specific one, completed). Another face value, country or period: dropped as before.
         result["identifications"] = [i.model_dump() for i in evidence.still_held(
             [Identification.model_validate(i) for i in state.get("identifications") or []],
             [Identification.model_validate(h) for h in hypotheses])]
-    return {**result, "analysis": analysis.model_dump(), "phase": "describe", "photo_readings": None, **failed,
-            "photo_offered": False, "photo_hypotheses": hypotheses, "search_failed": False,
-            "agent_question": None, "search_decision": None}
+    return {**(say("\n\n".join(dict.fromkeys(notes))) if notes else {}), **result, **done,
+            "analysis": analysis.model_dump(), "phase": "describe", "photo_offered": False,
+            "photo_hypotheses": hypotheses, "search_failed": False, "agent_question": None, "search_decision": None,
+            **({"method": "photo"} if fitting else {})}

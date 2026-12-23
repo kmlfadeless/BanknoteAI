@@ -6,16 +6,16 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
 
 ## Flow
 
-1. Banknote / Coin, then Modern / Historical / Unknown. Until the first description the page offers
-   **By photo** / **By description** (`photo_offered` in the state).
-2. **By photo** (`POST /api/chat/<id>/method`, graph node `set_method`): phase `await_photos`. The page shows the
-   upload panel with three ways to add one or two photos: **Choose files**, **Drag & drop** (anywhere on the page)
-   and **Paste image** (Ctrl+V, or ⌘+V on Apple devices, shown as keycaps); a touch device shows only the ways that
-   work there. Previews can be removed; "Describe instead" leaves the photo step. The text box takes no text, and
-   the server refuses typed messages in this phase.
-3. **Send** (the composer's Send button, labelled "Send photo" or "Send 2 photos"; there is no separate Search
-   button; `POST /api/chat/<id>/photo`, multipart field `photos`, one or two files):
-   `ChatService.submit_photos`:
+1. Banknote / Coin, then Modern / Historical / Unknown. Then the assistant asks for photos, a description, or both;
+   there is no choice of a way first.
+2. The page shows a panel above the text box with three ways to add one or two photos: **Choose photos**, **Drag &
+   drop** (anywhere on the page) and **Paste image** (Ctrl+V, or ⌘+V on Apple devices, shown as keycaps); a touch
+   device shows only the ways that work there. Previews can be removed. Beside a later question the panel is one line;
+   it is large again when a photo is asked for (phase `await_photos`: the other side, or a better photo). Photos are
+   taken until a list is shown (`state_view.BEFORE_RESULTS`), words always.
+3. **Send** (one button; "Send photo" or "Send 2 photos" when there are no words; `POST /api/chat/<id>/photo`,
+   multipart field `photos`, one or two files, and the optional field `text`; words alone go to
+   `POST /api/chat/<id>/messages`): `ChatService.submit_photos`:
    - `vision.prepare`: JPEG, PNG or WebP by content, at most 8 MB and 24 megapixels (WebP and CMYK 12); shrunk to at
      most 1280 px, turned upright and re-encoded as JPEG (EXIF with location, comments and all other metadata removed).
      It runs inside the chat's action, after the limit of parallel actions, the check of the step and the daily
@@ -23,7 +23,8 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
      (`app/domain/images.py` `decode`; why: [operations.md](operations.md), "Memory").
    - One structured call per photo (`VisionAnalyzer.read`, in parallel, within the turn's `photo_reads` budget of
      2, counted in the usage as role "vision"). A failed call is an unread photo, not a failed chat.
-   - The customer's turn is saved as what was read ("Photo 1 (front): 20 dollars, Demo Republic, 2003. …").
+   - The customer's turn is saved as what was read ("Photo 1 (front): 20 dollars, Demo Republic, 2003. …"), and the
+     words as a second message.
 4. Graph node `read_photos`: the readings become a description.
    - Front and back of one item (`vision.groups`: same country and face value, or not contradicting): one set of
      facts (`CriteriaUpdate`, with both sides) and one hypothesis.
@@ -39,9 +40,31 @@ LLM (role `vision`: the default model, or the customer's chosen model if `LLM_MO
      The catalog names some issuers with a state's dates ("Russian Socialist Federative Soviet Republic
      (1917-1922)"), not its notes': within our country data's years the country's own issuer is still asked, not a
      related one (`NumistaCatalog._issuer_of`).
-   - Nothing usable (blurred, not a banknote, a coin in a banknote chat): the reasons, and the upload step stays.
+   - Nothing usable (blurred, not a banknote, a coin in a banknote chat) and no usable words: the reasons, and the
+     chat waits for other photos or words (`await_photos`).
    - `identify_item` uses the photo hypotheses instead of the identification call; then the usual search,
      ranking, pictures and result cards.
+
+### Photos and words together
+
+One message, one search. `analyze_input` reads the words first, without seeing the photos' reading (else the model
+would take it for something the customer said); `read_photos` then makes one set of facts of both
+(`evidence.with_photo`), in plain code:
+
+| Words and photo | What happens |
+|---|---|
+| Only one of them says something | it is used |
+| Both say the same, one more exactly ("1" / "1 ruble", "the 1960s" / 1961, "Russian" / Soviet Union) | the more exact one |
+| The customer is unsure ("maybe Ukrainian") | the photo settles it |
+| Another face value or country (`evidence.contradicts`) | the words count, nothing of that photo is used, and the reply names what the photo looks like. Of two photos, the one that fits is kept |
+| Other years | the customer's years count, the rest of the photo stays, and the reply says so |
+| The words cannot be used (another language, off topic, not read) | the photos alone, and the reply says so |
+| No photo can be read | the words alone, and the reply says why |
+
+It costs one model call more than photos alone. A photo sent in a later message is newer than the earlier words: its
+facts replace theirs, as a later description would.
+
+### After the search
 
 5. Pictures of the results (`app/services/enrichment.py`): Commons pictures that fit a catalog result by their
    names but that Numista's picture could not confirm (not downloadable, no picture; or, for a strong match without
@@ -74,6 +97,6 @@ stored." What is kept is the typed reading (`photo_readings` in the developer lo
 - `app/agent/vision.py`: `prepare`, `PhotoReading`, `VisionAnalyzer`, `groups`, `criteria_update`,
   `identification`, `summary`.
 - `app/domain/images.py`: the upload limits and `DisabledImageAnalyzer` (the stand-in when there is no vision
-  model, e.g. in tests: then "By photo" is not offered).
+  model, e.g. in tests: then the page takes words only).
 - `analyze_photo`: a capability flag in the tool registry (on when the deployment has image recognition). Program
   logic only: never offered to a model.

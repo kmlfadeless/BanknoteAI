@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from langgraph.runtime import Runtime
+
 from app.agent import replies
+from app.agent.dependencies import Dependencies, tools_on
 from app.agent.render import say
-from app.agent.state import SearchState
+from app.agent.state import ChatContext, SearchState
 from app.agent.state_view import criteria_of
 from app.domain.objective import ConstraintStatus, SearchObjective
 from app.services import dialogue
@@ -23,7 +26,7 @@ def set_item_kind(state: SearchState) -> dict:
 
 def set_era(state: SearchState) -> dict:
     """A click on Modern / Historical / Unknown at the start: program logic, no LLM. The period counts as asked,
-    so the dialogue policy never asks it again; then the free-text description."""
+    so the dialogue policy never asks it again; then the photos or the description."""
     era = {"modern": "current", "historical": "old", "old": "old", "unknown": "unknown"}[state["period_choice"]]
     objective = dialogue.ask_record(SearchObjective(), dialogue.Decision("ask_period", ["period"], "start"))
     objective.asked = []
@@ -47,5 +50,8 @@ def set_method(state: SearchState) -> dict:
             "method": "description"}
 
 
-def ask_description(state: SearchState) -> dict:
-    return say(replies.ASK_DESCRIPTION.format(kind=state["item_kind"]))
+def ask_description(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
+    """What to send: photos, words or both; words only where this deployment reads no photos."""
+    photos = "analyze_photo" in tools_on(deps, runtime)
+    return say((replies.ASK_PHOTOS_OR_DESCRIPTION if photos else replies.ASK_DESCRIPTION).format(
+        kind=state["item_kind"]))

@@ -13,10 +13,27 @@ ASK_PHOTOS = (
     "Please add one or two photos of the {kind} below: ideally the front and the back. Then press **Send photo**."
 )
 
+ASK_PHOTOS_OR_DESCRIPTION = (
+    "Please show me the {kind}, describe it, or do both. Add one or two photos below (ideally the front and the back), "
+    "and write anything you know: the country, face value, year, colors, words printed on it and what is shown. Leave "
+    "out what you are not sure of."
+)
+
 PHOTOS_UNREADABLE = (
     "I could not use these photos: {reasons}. Please try again with a sharp, well-lit photo of the whole {kind}, or "
     "describe it in words instead."
 )
+
+# Photos and words sent together, when one of them could not be used or they disagree.
+PHOTOS_LEFT_OUT = "I could not use the photos ({reasons}), so I go by your description."
+TEXT_LEFT_OUT = (
+    "I could not use your text as a description, so I go by the photos only. You can add details at any time, in English."
+)
+PHOTO_DISAGREES = (
+    "The photo looks like **{seen}**, which does not match your description, so I go by your words. If the photo is "
+    "right, please correct the details."
+)
+PHOTO_YEARS_DISAGREE = "The photo looks like {seen}, but you wrote {said}: I go by your years."
 
 ASK_DESCRIPTION = (
     "Please describe the {kind} in your own words. Anything you know helps: the country, face value, year, colors, "

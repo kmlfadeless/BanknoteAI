@@ -184,6 +184,21 @@ def may_be_one_place(ours: Iterable[str], theirs: Iterable[str]) -> bool:
     return bool(ours & theirs) or used_in(ours, theirs) or used_in(theirs, ours)
 
 
+def one_place_by_two_names(ours: Iterable[str], theirs: Iterable[str]) -> bool:
+    """A country and its predecessor or successor: "a Russian note" may be Soviet."""
+    def names(places: set[str], others: set[str]) -> bool:
+        return any(others & set(entry.related) for code in places if (entry := country(code)))
+    ours, theirs = set(ours), set(theirs)
+    return names(ours, theirs) or names(theirs, ours)
+
+
+def more_exact(theirs: Iterable[str], ours: Iterable[str]) -> bool:
+    """Do `theirs` name a former state or a territory where `ours` name only a country of today?"""
+    entries = [e for code in theirs if (e := country(code))]
+    return bool(entries) and all(e.status in ("historical", "territory") for e in entries) \
+        and all((e := country(code)) is not None and e.status == "current" for code in ours)
+
+
 def in_regions(code: str, regions: list[str]) -> bool:
     entry = country(code)
     return bool(entry and set(entry.regions) & set(regions))

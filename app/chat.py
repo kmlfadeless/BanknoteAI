@@ -175,7 +175,7 @@ def choose_kind(chat_id):
 @bp.route("/api/chat/<chat_id>/method", methods=["POST"])
 @login_required
 def choose_method(chat_id):
-    """The "By photo" (not available yet) / "By description" buttons."""
+    """The app's "By photo" / "By description" buttons (the website takes photos and words together)."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
@@ -316,7 +316,8 @@ def enrich_pictures(chat_id):
 @bp.route("/api/chat/<chat_id>/photo", methods=["POST"])
 @login_required
 def submit_photo(chat_id):
-    """One or two photos of the upload step (multipart field "photos"). Read in memory only: never saved."""
+    """One or two photos (multipart field "photos"), alone or with the customer's words (field "text", optional). Read in
+    memory only: saved only with "Save my photos"."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503
@@ -331,7 +332,8 @@ def submit_photo(chat_id):
     for f in files:  # `read` would copy: the request's own buffer is taken over, so a waiting upload is held once
         photos.append(f.stream.getvalue())
         f.close()
-    return _run(lambda: service.submit_photos(current_user()["id"], chat_id, photos))
+    return _run(lambda: service.submit_photos(current_user()["id"], chat_id, photos,
+                                              request.form.get("text", "")))
 
 
 @bp.route("/api/chat/<chat_id>/progress")
@@ -611,7 +613,8 @@ def api_new_chat():
 @bp.route("/api/chat/<chat_id>")
 @login_required
 def api_chat(chat_id):
-    """What the chat page shows: the messages and the phase (as the page's view), and whether "By photo" is offered."""
+    """What the chat page shows: the messages and the phase (as the page's view), and whether
+    the app offers "By photo"."""
     service = _service()
     if service is None:
         return jsonify(error="The assistant is not configured."), 503

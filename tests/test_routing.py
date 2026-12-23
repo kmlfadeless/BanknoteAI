@@ -40,8 +40,13 @@ def deps(model=None, **fields):
     ({"phase": "choose_era", "period_choice": "modern"}, "set_era"),
     ({"phase": "choose_era"}, "analyze_input"),  # typed instead of a click
     ({"phase": "describe", "method_choice": "photo"}, "set_method"),
-    ({"phase": "choose_method"}, "set_method"),
+    ({"phase": "choose_method", "method_choice": "photo"}, "set_method"),
+    ({"phase": "choose_method"}, "analyze_input"),  # an old chat: described at once
     ({"phase": "await_photos", "photo_readings": [{}]}, "read_photos"),
+    ({"phase": "describe", "photo_readings": [{}]}, "read_photos"),
+    ({"phase": "describe", "photo_readings": [{}], "photo_text": True}, "analyze_input"),  # the words first
+    ({"phase": "describe", "photo_readings": [{}], "photo_text": True, "messages": [HumanMessage("зелёная банкнота")]},
+     "read_photos"),  # no model call for words in another script
     ({"phase": "await_photos"}, "analyze_input"),
     ({"phase": "choose_period", "period_choice": "old"}, "set_period"),
     ({"phase": "results", "mine_number": 1}, "mark_mine"),
@@ -72,6 +77,10 @@ def test_text_in_another_script_is_answered_without_a_model(text, node):  # Engl
     ("describe", read("not_english"), "reply_not_english"),
     ("results", read("describe", mentions_defect=True), "defect_notice"),
     ("results", read("off_topic"), "reply_off_topic"),
+    ("await_photos", read("describe"), "merge_criteria"),  # words instead of the photo asked for
+    *[("describe", {"photo_readings": [{}], **words}, "read_photos") for words in (
+        {"analysis": None}, read("describe"), read("not_english"), read("off_topic"), read("question"))],
+    ("describe", {"photo_readings": [{}], **read("describe", mentions_defect=True)}, "defect_notice"),
     ("describe", read("describe"), "merge_criteria"),
     ("choose_period", read("refine"), "merge_criteria"),
     ("choose_era", read("question"), "answer_question"),

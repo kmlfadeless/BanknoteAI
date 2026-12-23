@@ -46,8 +46,9 @@ flowchart TD
     start -->|new chat, no message| askkind[ask_item_kind] --> E1([END])
     start -->|Banknote or Coin button| setkind[set_item_kind] --> E1
     start -->|Modern, Historical or Unknown at the start| setera[set_era] --> askdesc[ask_description] --> E1
-    start -->|By photo or By description| setmethod[set_method] --> E1
+    start -->|By photo or By description, only in the Android app| setmethod[set_method] --> E1
     start -->|photos already read by the vision model| photos["read_photos: see picture 3"]
+    start -->|photos with words in English| analyze
     start -->|period buttons when asked later| setperiod["set_period: see picture 3"]
     start -->|Confirm match| mine["mark_mine: see picture 4"]
     start -->|Not this one under the only result| notmine[not_mine] --> E1
@@ -67,6 +68,7 @@ every other reply node end the run.
 ```mermaid
 flowchart TD
     analyze["analyze_input, LLM: InputAnalysis"] --> ra{route_after_analysis}
+    ra -->|sent with photos| photos["read_photos: picture 3"]
     ra -->|not English| notenglish[reply_not_english]
     ra -->|defects mentioned| defect[defect_notice] --> ra2{"route_after_analysis again"}
     ra -->|off topic| offtopic[reply_off_topic]
@@ -93,7 +95,7 @@ flowchart TD
     intent -->|done| finish[finish]
 ```
 
-Before a list (phases `describe`, `choose_period`, `choose_era`) a description goes to `merge_criteria`; a general
+Before a list (phases `describe`, `await_photos`, `choose_period`, `choose_era`) a description goes to `merge_criteria`; a general
 question goes to `answer_question`, through `note_details` first when it also states details. After `defect_notice`
 the same routing continues (without the first two branches). The reply nodes (`reply_not_english`, `reply_off_topic`,
 `show_considered`, `not_mine`, `ask_more_details`, `suggest_new_chat`, `finish`, `answer_question`) end the run.
@@ -464,12 +466,12 @@ The presentation policy then sorts the page:
 |---|---|---|
 | `choose_kind` | click **Banknote** or **Coin** (only the buttons; text is refused) | `choose_era` |
 | `choose_era` | click **Modern**, **Historical** or **Unknown** | `describe` |
-| `describe` | describe; or click **By photo** (`await_photos`); answer clarifying questions | `choose_period`, `results` |
-| `await_photos` | send one or two photos (`read_photos`), or go back to the description | `describe`, `results` |
+| `describe` | send one or two photos, a description, or both; answer clarifying questions | `await_photos`, `choose_period`, `results` |
+| `await_photos` | the same; a photo was asked for (the other side, or a better one) | `describe`, `results` |
 | `choose_period` | click **Modern (last 25 years)**, **Historical** or **Unknown**; or type the years | `describe`, then the search |
 | `results` | open **More details** on any item (one catalog request the first time, no graph run); click **Confirm match** (no LLM) or say "number 3 is mine": Found keeps only that; **Not this one** under the only result; **Check in catalog** under an AI suggestion; **One more search** while a plan is left; **History** / **Where to buy** (the goals agent); ask about the items; add details or say "none of these" (search again); stop | again `results`, or `describe` |
 | `selected` | only in chats from before the list showed every item's details: treated like `results` | |
-| `choose_method` | only in chats saved while the start asked photo or description first: treated by `set_method` | `describe`, `await_photos` |
+| `choose_method` | only in chats saved while the start asked photo or description first: treated like `describe` | `describe`, `await_photos`, `results` |
 
 A **different** item (another country, a coin instead of the banknote) gets "please start a new chat".
 
@@ -478,7 +480,7 @@ A **different** item (another country, a coin instead of the banknote) gets "ple
 | Rule | Where |
 |---|---|
 | Banknote or coin first, before any input | a new chat runs the graph once: `ask_item_kind` → buttons with pictures; the click goes to `POST /api/chat/<id>/kind` → `set_item_kind`. No LLM |
-| Photo or description | **By photo** after the era buttons, before the first description (`POST /api/chat/<id>/method` → `set_method`); the photos go to `POST /api/chat/<id>/photo`, are read by the vision model before the run, and `read_photos` applies the readings ([images.md](images.md)) |
+| Photo or description | either or both, in one step after the era buttons: photos, with or without words, go to `POST /api/chat/<id>/photo` and are read by the vision model before the run; `read_photos` applies the readings and the words together ([images.md](images.md)). The Android app still asks for the way first (`POST /api/chat/<id>/method` → `set_method`) |
 | English only | local check first (mostly non-Latin letters → `reply_not_english`, no LLM call); other languages in Latin script are recognised by the analyzer (intent `not_english`). Inscriptions quoted from the item may be in any script |
 | Off-topic message | intent `off_topic` → `reply_off_topic` (phase unchanged) |
 | Too broad / too many results: ask more | the dialogue policy asks the most informative open field (never twice; never what the customer called unknown or "any"); more than 8 results in an identification → `ask_clarification`; at most 3 rounds, then search if searchable, else `explain_insufficient` |

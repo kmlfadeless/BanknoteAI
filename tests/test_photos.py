@@ -280,8 +280,6 @@ def upload_step(chat, **by_color):
 
 def test_front_and_back_are_searched_as_one_item_without_an_identification_call(chat):
     analyzer = upload_step(chat, red=FRONT, blue=BACK)
-    with pytest.raises(ChatStateError):  # while waiting for photos, the text box takes no text
-        chat.service.send("user-1", chat.id, "a banknote")
     reply = chat.service.submit_photos("user-1", chat.id, [photo("red", exif=True), photo("blue")])
     state = chat.state()
     assert reply["phase"] == "results" and [r["numista_id"] for r in state["results"]][0] == "N#D2"
@@ -326,7 +324,8 @@ def test_a_photo_is_decoded_only_for_an_action_that_may_run(chat, monkeypatch):
     monkeypatch.setattr(vision, "prepare", lambda data: decoded_photos.append(1) or prepare(data))
     chat.start(era="unknown")
     chat.service.image_analyzer = FakeAnalyzer(red=FRONT)
-    with pytest.raises(ChatStateError, match="By photo"):  # not the upload step
+    chat.service._graph.update_state({"configurable": {"thread_id": chat.id}}, {"phase": "choose_period"})
+    with pytest.raises(ChatStateError, match="Photos can be added"):  # another question is open
         chat.service.submit_photos("user-1", chat.id, [photo()])
     with pytest.raises(ChatStateError, match="does not exist"):  # another customer's chat
         chat.service.submit_photos("user-2", chat.id, [photo()])
@@ -351,12 +350,13 @@ def test_photos_are_refused_out_of_turn_and_when_switched_off(chat):
     with pytest.raises(ChatStateError, match="not available"):  # the disabled analyzer: no "By photo"
         chat.service.choose_method("user-1", chat.id, "photo")
     chat.service.image_analyzer = FakeAnalyzer(red=FRONT)
-    with pytest.raises(ChatStateError, match="By photo"):  # not in the upload step
-        chat.service.submit_photos("user-1", chat.id, [photo()])
     chat.say("Demo Republic dollars", intent="describe", criteria_update={"place": "Demo Republic"})
     assert chat.service.view(chat.id)["photo_offered"] is False  # described: the offer is gone
     with pytest.raises(ChatStateError):
         chat.service.choose_method("user-1", chat.id, "photo")
+    chat.service._graph.update_state({"configurable": {"thread_id": chat.id}}, {"phase": "results"})
+    with pytest.raises(ChatStateError, match="before a list"):
+        chat.service.submit_photos("user-1", chat.id, [photo()])
 
 
 def test_the_vision_reads_stay_within_the_turn_budget():
@@ -459,7 +459,7 @@ def test_uploads_never_use_the_small_tmp_and_a_request_has_a_size_limit(chat, cl
         monkeypatch.setattr(tempfile, name, no_disk)
     monkeypatch.setattr("werkzeug.formparser.SpooledTemporaryFile", no_disk)
     taken = []
-    monkeypatch.setattr(chat.service, "submit_photos", lambda user, chat_id, photos: taken.extend(photos) or {})
+    monkeypatch.setattr(chat.service, "submit_photos", lambda user, chat_id, photos, text: taken.extend(photos) or {})
     large = b"x" * (3 * 1024 * 1024)
     url = f"/api/chat/{chat.id}/photo"
     sent = client.post(url, data={"photos": [(io.BytesIO(large), "a.jpg"), (io.BytesIO(large), "b.jpg")]})

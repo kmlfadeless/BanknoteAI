@@ -33,7 +33,7 @@ from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
 from app.agent.schemas import FoundEntry, ResultRef
 from app.agent.state import RUN_INPUTS, ChatContext
-from app.agent.state_view import AFTER_RESULTS, plans_left, shown
+from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, plans_left, shown
 from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
 from app.integrations.open_sources import configured_sources
@@ -349,8 +349,8 @@ class ChatService:
         return self.image_analyzer.available() and (tools is None or "analyze_photo" in tools)
 
     def choose_method(self, user_id: str, chat_id: str, method: str) -> dict:
-        """A click on "By photo" (offered after the era, until the first description), or "By description" back
-        from the upload step. Program logic: no LLM call."""
+        """The app's "By photo" (offered after the era, until the first description), or "By description" back from the
+        upload step. The website has no such buttons: photos and words are sent together. No LLM call."""
         if method not in METHODS:
             raise ChatStateError("Choose how to identify the item.")
         if method == "photo" and not self.photos_available(user_id):
@@ -364,18 +364,20 @@ class ChatService:
         return self._run(user_id, chat_id, {"messages": [HumanMessage(f"By {method}")], "method_choice": method},
                          lambda phase: True, "The way to identify was already chosen.", allowed_state=allowed)
 
-    def submit_photos(self, user_id: str, chat_id: str, photos: list[bytes]) -> dict:
-        """One or two photos of the upload step: each is checked and shrunk in memory, read by ONE vision call
-        (within the turn's photo_reads budget, counted in the usage), and the readings are searched like a
-        description (graph node read_photos). The bytes are never stored, logged or traced."""
+    def submit_photos(self, user_id: str, chat_id: str, photos: list[bytes], text: str = "") -> dict:
+        """One or two photos, alone or with the customer's words (text): each photo is checked and shrunk in memory, read
+        by ONE vision call (within the turn's photo_reads budget, counted in the usage), and the readings are searched
+        like a description, together with the words (graph node read_photos). The bytes are never stored, logged or
+        traced."""
+        written = plain_text(text).strip()[:MAX_MESSAGE_LENGTH]
         if not self.photos_available(user_id):
             raise ChatStateError("Identification by photo is not available.")
         if not 1 <= len(photos) <= MAX_IMAGES:
             raise ChatStateError("Please send one or two photos.")
 
         def read(state: dict, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
-            # Decoded only here: after the limit of parallel actions, inside the chat's lock, for a chat that waits for
-            # photos and a customer with allowance left. A photo we do not take ends the action; nothing is charged.
+            # Decoded only here: after the limit of parallel actions, inside the chat's lock, for a chat that takes
+            # photos now and a customer with allowance left. A photo we do not take ends the action; nothing is charged.
             try:
                 prepared = [vision.prepare(p) for p in photos]
             except vision.PhotoRejected as error:
@@ -413,10 +415,12 @@ class ChatService:
             text = vision.summary(readings, kind)
             title = next((g[0].title for g in vision.groups(readings, kind) if g[0].title), None)
             message = HumanMessage(text, additional_kwargs={"photos": [p.id for p in saved]} if saved else {})
-            return {"messages": [message], "photo_readings": [r.model_dump() for r in readings]}, \
-                make_title(title or text)
-        return self._run(user_id, chat_id, None, lambda phase: phase == "await_photos",
-                         "Please choose \"By photo\" first.", prepare=read)
+            # The words last, as a message of their own: they are the customer's, the other one is our reading.
+            return {"messages": [message, *([HumanMessage(written)] if written else [])], "analysis": None,
+                    "photo_readings": [r.model_dump() for r in readings], "photo_text": bool(written)}, \
+                make_title(title or written or text)
+        return self._run(user_id, chat_id, None, lambda phase: phase in BEFORE_RESULTS,
+                         "Photos can be added while I am asking for the item, before a list is shown.", prepare=read)
 
     def choose_period(self, user_id: str, chat_id: str, period: str) -> dict:
         """A click on Modern / Historical / Unknown: at the start, or when the dialogue asks about the period.
@@ -736,7 +740,7 @@ class ChatService:
         if not text:
             raise ChatStateError("Empty message.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(text)]},
-                         lambda phase: phase not in ("choose_kind", "choose_method", "await_photos"),
+                         lambda phase: phase != "choose_kind",
                          "Please choose with the buttons first.", title=make_title(text))
 
     def developer_log(self, chat_id: str) -> dict:
