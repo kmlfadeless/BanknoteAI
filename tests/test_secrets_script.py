@@ -26,10 +26,10 @@ def repo(tmp_path):
     return root
 
 
-def scan(repo, **env):
+def scan(repo, *args, **env):
     path = f"{repo.parent / 'bin'}:{os.environ['PATH']}"
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(["sh", "scripts/secrets.sh"], check=False, cwd=repo, env=clean | {"PATH": path} | env,
+    return subprocess.run(["sh", "scripts/secrets.sh", *args], check=False, cwd=repo, env=clean | {"PATH": path} | env,
                           capture_output=True, text=True, timeout=20)
 
 
@@ -66,3 +66,22 @@ def test_git_data_outside_the_folder_is_refused(repo):
     shutil.rmtree(repo / ".git")
     (repo / ".git").write_text("gitdir: /elsewhere\n")  # a linked worktree
     assert refused(scan(repo))
+
+
+@pytest.mark.parametrize("args, scopes", [
+    ((), ["--pre-commit --staged"]), (("history",), [""]), (("all",), ["", "--pre-commit --staged", "--pre-commit"])])
+def test_what_is_scanned(repo, args, scopes):
+    run = scan(repo, *args)
+    calls = " ".join(run.stdout.split("\ngit\n", 1)[1].splitlines()).split(" git ")
+    assert run.returncode == 0 and [c.split("--redact")[0].strip() for c in calls] == scopes
+
+
+def test_every_scan_runs_and_one_finding_is_enough_to_fail(repo):
+    docker = repo.parent / "bin" / "docker"
+    docker.write_text('#!/bin/sh\necho scan\ncase "$*" in *--staged*) exit 1;; esac\n')
+    run = scan(repo, "all")
+    assert run.returncode == 1 and run.stdout.count("scan\n") == 3
+
+
+def test_an_unknown_scope_is_refused(repo):
+    assert scan(repo, "everything").returncode == 2

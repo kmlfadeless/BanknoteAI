@@ -1,17 +1,36 @@
 #!/bin/sh
-# Secret detection in the staged changes (pre-commit hook). Rules: .gitleaks.toml. Uses the gitleaks on the PATH when it
-# can run (not installed, or blocked by the system: next), otherwise the official Docker image. Any failure stops the
-# commit. CI scans the whole history with the same IMAGE, read from this file
-# (.github/workflows/deploy.yml, `secrets-scan`); Renovate updates it (.github/renovate.json5).
+# Secret detection. Rules: .gitleaks.toml. Uses the gitleaks on the PATH when it can run (not installed, or blocked by the
+# system: next), otherwise the official Docker image; Renovate updates IMAGE (.github/renovate.json5).
+#   (nothing)   the staged changes: the pre-commit hook. Any failure stops the commit.
+#   history     every commit: CI (.github/workflows/deploy.yml)
+#   all         every commit, the staged changes and the other changes of tracked files (`make secrets`, `make review`)
+# Usage: sh scripts/secrets.sh [history|all]
 set -eu
 cd "$(dirname "$0")/.."
 IMAGE=zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-set -- git --pre-commit --staged --redact --no-banner --verbose --config .gitleaks.toml .
+OPTIONS="--redact --no-banner --verbose --config .gitleaks.toml ."
+case "${1-}" in
+  "") set -- "--pre-commit --staged" ;;
+  history) set -- "" ;;
+  all) set -- "" "--pre-commit --staged" "--pre-commit" ;;
+  *) echo "usage: sh scripts/secrets.sh [history|all]" >&2; exit 2 ;;
+esac
+
+# Every scan runs, also after one that found something.
+scan() {
+  failed=0
+  for scope in "$@"; do
+    # shellcheck disable=SC2086  # words without spaces in them
+    gitleaks_run git $scope $OPTIONS || failed=1
+  done
+  exit "$failed"
+}
 
 # `git --help` fails when gitleaks cannot start and also when it is too old for the `git` command (before 8.19).
 if gitleaks git --help > /dev/null 2>&1; then
   echo "native gitleaks $(gitleaks version)"
-  exec gitleaks "$@"
+  gitleaks_run() { gitleaks "$@"; }
+  scan "$@"
 fi
 
 echo "gitleaks in Docker"
@@ -25,5 +44,8 @@ unsupported() { echo "$1: secret detection needs a native gitleaks here" >&2; ex
 index=${GIT_INDEX_FILE-.git/index}
 { [ -f "$index" ] && [ ! -L "$index" ] && [ "$(dirname -- "$index")" -ef .git ]; } || unsupported "git index '$index' not in .git"
 export MSYS_NO_PATHCONV=1  # Git Bash on Windows: keep container paths as they are
-exec docker run --rm --network none -v "$(pwd -W 2>/dev/null || pwd):/repo:ro" -w /repo \
-  -e "GIT_INDEX_FILE=/repo/.git/$(basename -- "$index")" "$IMAGE" "$@"
+gitleaks_run() {
+  docker run --rm --network none -v "$(pwd -W 2>/dev/null || pwd):/repo:ro" -w /repo \
+    -e "GIT_INDEX_FILE=/repo/.git/$(basename -- "$index")" "$IMAGE" "$@"
+}
+scan "$@"

@@ -141,10 +141,30 @@ make start                # web + PostgreSQL in Docker, http://localhost:5000
 make help                 # every command
 ```
 
-`make stop`, `make restart`, `make logs` and `make build` manage the containers. `make knowledge` validates the
-reference data and builds the retrieval index offline. Without `OPENROUTER_API_KEY` the chat pages say the assistant
+Without `OPENROUTER_API_KEY` the chat pages say the assistant
 is not configured. `FLASK_SECRET_KEY` must be at least 32 random characters: with none, a short one or the placeholder of `.env.example`
 the app starts only with `FLASK_DEBUG=1` (or in tests). The local app answers on this computer only (`127.0.0.1`).
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `make start` | builds and starts the app with PostgreSQL |
+| `make stop` | stops both; the database volume stays |
+| `make restart` | stops, then starts them: a changed `.env`, `config.local.yaml` or Compose file applies |
+| `make logs`, `make build` | follow the app's logs; build the images without starting |
+| `make test-image` | builds the test image. **Every command below needs it**, except where noted; build it again after a dependency change |
+| `make test` | the complete offline test suite |
+| `make test-unit`, `make test-integration` | one half of it |
+| `make review` | every quality and security check, without the tests; changes no file |
+| `make lint`, `make typecheck`, `make secrets`, `make quality-report`, `make audit` | the checks of `make review` one by one (`typecheck` is a part of `lint`; `secrets` needs only Gitleaks or Docker) |
+| `make lint-fix` | lets Ruff change what it can fix safely |
+| `make hooks`, `make hooks-run` | install the pre-commit hooks once per clone; run them on all files (need uv, not the test image) |
+| `make api-fixtures` | writes made-up responses of the JSON API to `tests/fixtures/api`, for the Android app's tests |
+| `make knowledge` | validates the reference data and builds the retrieval index, offline |
+| `make lock` | updates `uv.lock` after a change in `pyproject.toml` (uv runs in Docker, not in the test image) |
+| `make renovate-check` | validates `.github/renovate.json5` with Renovate's own image (needs the network, not the test image) |
+| `make test-llm`, `make test-llm-extended`, `make llm-budget`, `make llm-budget-reset`, `make compare-prompts` | live model tests, see [Tests](#tests). **The first two cost money** |
 
 ### Dependencies
 
@@ -214,21 +234,21 @@ Offline (no keys, no network, no cost). Build the test image once:
 
 ```sh
 make test-image           # builds banknoteai-test (needs the network for the packages)
-make test                 # unit tests: -m "not integration and not llm"
-make test-integration     # graph, chat service, web app and a throwaway PostgreSQL
+make test                 # everything: unit and integration tests
+make test-unit            # only the unit tests: no graph run, service, web app or database
+make test-integration     # only graph, chat service, web app and a throwaway PostgreSQL
 ```
 
-Both run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
+All run `scripts/test-offline.sh`: the container is on an internal Docker network without a route out, the `.env`
 is hidden behind an empty file, a throwaway PostgreSQL runs in memory, models are scripted and HTTP sessions are
 fakes; `tests/conftest.py` also blocks every outbound socket. CI (`deploy.yml`) runs the same
-script, with the database, on the production image plus the development packages, tests and scripts (the Dockerfile's
+script as `make test`, on the production image plus the development packages, tests and scripts (the Dockerfile's
 `test` stage). The production image has the app only.
 
-**Code quality.** `make lint` (Ruff, duplicated code, configuration and prompt files) must pass in CI. `make hooks`
-installs pre-commit hooks with the same checks plus secret detection (needs uv, and Gitleaks or Docker).
-CI also scans the whole history for secrets before it builds the image. `make quality-report` (complexity, module
-size, possibly unused code) and `make audit` (known vulnerabilities) only report. Checks and rules:
-[docs/code-quality.md](docs/code-quality.md).
+**Code quality.** `make review` runs all checks. Blocking, here and in CI: `make lint` (Ruff, duplicated code, types,
+configuration and prompt files) and `make secrets` (Gitleaks). Only reported: `make quality-report` (complexity, module
+size, possibly unused code) and `make audit` (known vulnerabilities). `make hooks` installs pre-commit hooks with the
+fast ones. Checks, rules and the CI jobs: [docs/code-quality.md](docs/code-quality.md).
 
 **Live model tests (optional, they cost money).** `make test-llm` (`scripts/test-live.sh`) sends real requests to
 OpenRouter with the key from `.env`; nothing else is reachable (synthetic catalogue, no Numista, Commons, Google or

@@ -24,7 +24,7 @@
 
   customManagers: [
     {
-      // Gitleaks: used by the pre-commit hook and, read from the same line, by CI.
+      // Gitleaks: the script runs it for the pre-commit hook, `make secrets` and CI.
       customType: "regex",
       managerFilePatterns: ["/^scripts/secrets\\.sh$/"],
       matchStrings: ["(?:^|\\n)IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})"],

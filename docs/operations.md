@@ -291,9 +291,9 @@ names, list numbers, outcomes and time.
 
 ## Tests
 
-- `make test` / `make test-integration` run `scripts/test-offline.sh`: an internal Docker network without a route
+- `make test` (everything), `make test-unit` and `make test-integration` run `scripts/test-offline.sh`: an internal Docker network without a route
   out, an empty `.env` and `BANKNOTEAI_NO_DOTENV=1`, no `config.local.yaml` (`BANKNOTEAI_NO_LOCAL_CONFIG=1`), a throwaway PostgreSQL in memory, fake HTTP sessions and
-  scripted models. `make test` is `-m "not integration and not llm"`; `make test-integration` is `-m integration`
+  scripted models. `make test-unit` is `-m "not integration and not llm"`; `make test-integration` is `-m integration`
   (`tests/conftest.py` marks a test `integration` when it uses the `chat`, `fx`, `client`, `pool` or `app` fixture).
 - `tests/test_acceptance.py` covers the brief's acceptance list.
 - `make test-llm` (`scripts/test-live.sh`): live model tests in `tests/live`, only when invoked, never in CI (they

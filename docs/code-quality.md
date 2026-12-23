@@ -8,16 +8,17 @@ development dependencies and run in the test image; settings are in `pyproject.t
 
 | Command | Tools | In CI |
 |---|---|---|
+| `make review` | all of the below that change nothing: `lint`, `secrets`, `quality-report`, `audit`. Every check runs, also after one that failed; it fails when `lint` or `secrets` does | – |
 | `make lint` | Ruff (unused code, common mistakes, security, complexity), Pylint R0801 (duplicated code), mypy (types), and the check of `config.yaml` and all prompt versions | **blocks** |
 | `make typecheck` | only mypy, a part of `make lint` | – |
-| – | Gitleaks: secrets in the whole git history (job `secrets-scan`) | **blocks**, before the image is built |
+| `make secrets` | Gitleaks: secrets in the whole git history, the staged changes and the other changes of tracked files. A file git does not know yet is scanned when it is staged | **blocks** (the history), before the image is built |
 | `make hooks` | the pre-commit hooks below, for this clone | – |
 | `make quality-report` | Radon (complexity), module sizes, Vulture (possibly unused code), shorter duplicates | advisory, on the run's summary page |
 | `make audit` | pip-audit (known vulnerabilities, needs the network) | advisory, with a warning |
 | `make lint-fix` | Ruff's safe fixes | – |
 
-Run `make test-image` first, and again after a dependency change: the tools, and the packages `make audit` checks, are
-the ones in that image. The optional `e5` packages are not in it, so they are not audited.
+Run `make test-image` first, and again after a dependency change: the tools (all but Gitleaks), and the packages
+`make audit` checks, are the ones in that image. The optional `e5` packages are not in it, so they are not audited.
 
 ## Pre-commit hooks
 
@@ -38,9 +39,9 @@ staged changes, and a finding stops the commit:
   used, pinned by digest. With neither, the commit stops. The container sees only the repository folder, so a linked
   worktree, an index or objects outside `.git` need the native one; the commit stops otherwise.
 - Made-up credentials in tests are allowed one by one in `.gitleaks.toml`, for the hook and for CI.
-- CI scans the full history again, so a skipped hook does not let a secret through to an image. **A secret that was
+- CI scans the full history again (`scripts/secrets.sh history`), so a skipped hook does not let a secret through to an image. **A secret that was
   pushed is exposed all the same: revoke it**, removing the commit is not enough.
-- The Gitleaks version is only in `scripts/secrets.sh`; CI reads it from there and Renovate updates it
+- The Gitleaks version is only in `scripts/secrets.sh`, which CI runs too; Renovate updates it
   ([dependencies.md](dependencies.md)).
 - `make hooks-run` runs all hooks on all files. Gitleaks then still looks at staged changes only.
 - `SKIP=duplicates git commit …` leaves one hook out; CI still runs the first three.

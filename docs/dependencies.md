@@ -19,7 +19,7 @@ Each version is written once. What must agree reads it from there, or changes in
 |---|---|---|
 | Python | `Dockerfile` (stage `base`) and `requires-python` | one pull request changes both (group "Python"). A build fails when they differ |
 | PostgreSQL | `docker-compose.yml` | `scripts/test-offline.sh` reads it, on your computer and in CI. **Production has its own copy, see below** |
-| Gitleaks | `scripts/secrets.sh` | the pre-commit hook; CI reads the same line |
+| Gitleaks | `scripts/secrets.sh` | the pre-commit hook, `make secrets` and CI, which all run this script |
 
 **Indirect packages** get no routine pull requests of their own: they move when a direct package needs it, by
 `make lock ARGS="--upgrade-package <name>"`, or by a security fix. The 7-day age is checked for the proposed package, not for
