@@ -64,7 +64,7 @@ class SearchJob:
     error: CatalogError | None = None
     objective: dict = field(default_factory=dict)  # SearchObjective.summary(): our own data
     decision: dict | None = None  # {"action": "clarify", "field", "question"} | {"action": "finish", "reason"}
-    already_searched: set = field(default_factory=set)  # request keys paid for earlier in this chat
+    already_searched: set = field(default_factory=set)  # request keys of this chat whose page short-term memory has
     earlier_hits: Callable[[lookup.Plan], list[dict]] | None = None  # its hits still in short-term memory
     reused: list[dict] = field(default_factory=list)  # the hits of an earlier request, instead of a new one
     # The countries the customer named or their photo showed (with related issuers): what a page must stay within
@@ -125,8 +125,8 @@ class SearchJob:
         return self._execute(option)
 
     def _earlier(self, tool: str, plan: lookup.Plan) -> dict | None:
-        """An equivalent request made earlier in this chat is never paid again: its page, while short-term memory
-        has it, else a refusal. None: a new request. plan: as it would be sent, title words included."""
+        """An equivalent request is not paid again while short-term memory has its page: the page, or a refusal when
+        nothing of it is left to show. None: a new request. plan: as it would be sent, title words included."""
         if lookup.request_key(plan, self.criteria) not in self.already_searched:
             return None
         self.reused = self.earlier_hits(plan) if self.earlier_hits else []

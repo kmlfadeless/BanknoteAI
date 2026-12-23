@@ -147,6 +147,10 @@ class NumistaCatalog:
         """One metered attempt (raises CatalogError = CatalogUnavailable with a reason)."""
         return self._transport.get(path, params, family)
 
+    def purge(self) -> None:
+        """Scheduled (ShortTermMemory.start_janitor): finished answers leave the transport too."""
+        self._transport.purge()
+
     def _search_types(self, params: dict, trace: list[dict], codes: list[str] | None = None) -> list[dict]:
         # The trace (developer log, saved with the chat) gets OUR parameters only: our country codes instead of
         # Numista's issuer code, no object type id, no catalog text.

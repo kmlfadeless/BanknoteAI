@@ -347,7 +347,7 @@ def _remember_page(deps, state: dict, chat_id: str, executed: list[lookup.Plan],
     items = [h.item for h in hits]
     shown = {h.item.id for h in kept}
     deps.memory.put(chat_id, [i for i in items if i.id in shown or deps.memory.get(chat_id, i.id) is None])
-    return page_update(state, lookup.request_key(executed[-1], planning), items, executed[-1].method) \
+    return page_update(deps, state, chat_id, lookup.request_key(executed[-1], planning), items, executed[-1].method) \
         if executed else {}
 
 
@@ -385,9 +385,11 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
             return _no_example(state, criteria, objective, last_search)
     if "search_by_catalog_number" not in enabled:  # switched off: no number plans either
         plans = [p for p in plans if p.method != lookup.BY_NUMBER]
-    # Never pay twice for the same request in this chat: an equivalent plan already executed is skipped.
-    searched_keys = [tuple(k) for k in state.get("searched_keys") or []]
-    repeated = [i for i, p in enumerate(plans) if i not in done and lookup.request_key(p, planning) in searched_keys]
+    # Never pay twice for the same request while its page is in short-term memory: an equivalent plan is skipped. When
+    # the page has expired, asking for it again is a new request, with the usual quota and budget.
+    known = {key for k in state.get("searched_keys") or []
+             if cached_page(deps, state, chat_id, key := tuple(k)) is not None}
+    repeated = [i for i, p in enumerate(plans) if i not in done and lookup.request_key(p, planning) in known]
     done = list(dict.fromkeys([*done, *repeated]))
     left = [i for i in range(len(plans)) if i not in done]
     planned = {"search_plans": [p.to_dict() for p in plans], "plans_done": done}
@@ -399,7 +401,7 @@ def run_search(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset
 
     # Choose: the review step, the customer, a rule, or the search agent.
     job = SearchJob(deps.catalog, deps.comparator, state["item_kind"], candidates, planning, [plans[i] for i in left],
-                    trace, SEARCH_LIMIT, objective=objective.summary(), already_searched=set(searched_keys),
+                    trace, SEARCH_LIMIT, objective=objective.summary(), already_searched=known,
                     earlier_hits=lambda plan: reuse([plan]),
                     observed_countries={*criteria.countries, *criteria.related_countries},
                     automatic=not more or plan_index is not None)
@@ -572,9 +574,15 @@ def not_rejected(deps, state: dict, chat_id: str, hits: list[dict]) -> list[dict
 KEPT_PAGES = 6  # pages with records kept by id for re-ranking; empty pages are kept too (they cost nothing)
 
 
-def page_update(state: dict, key: tuple, items: list[ItemDetails], found_by: str) -> dict:
-    """The state update after a successful request: its key (never paid again in this chat) and its page by id.
-    An empty page is a result too: it is remembered, so an equivalent request is never sent again."""
+def _page_name(key: tuple) -> str:
+    return "page:" + "|".join(key)
+
+
+def page_update(deps, state: dict, chat_id: str, key: tuple, items: list[ItemDetails], found_by: str) -> dict:
+    """The state update after a successful request: its key and its page by id. An empty page is a result too: short-term
+    memory remembers it like the records of another, so an equivalent request is not sent again until it expires."""
+    if not items:
+        deps.memory.mark_absent(chat_id, _page_name(key))
     searched = [tuple(k) for k in state.get("searched_keys") or []]
     pages = dict(state.get("searched_pages") or {})
     pages.pop("|".join(key), None)
@@ -589,10 +597,10 @@ def trim_pages(pages: dict) -> dict:
 
 
 def cached_page(deps, state: dict, chat_id: str, key: tuple) -> list[ItemDetails] | None:
-    """The page of an equivalent request made earlier in this chat: [] when it was empty, the records while short-term
-    memory has all of them, None when it was never made or has expired (then it may be requested again)."""
+    """The page of an equivalent request made earlier in this chat, while short-term memory has all of it ([]: it was
+    empty); None when it was never made or has expired (then it may be requested again)."""
     hits = (state.get("searched_pages") or {}).get("|".join(key))
-    if hits is None:
+    if hits is None or (not hits and not deps.memory.is_absent(chat_id, _page_name(key))):
         return None
     items = [deps.memory.get(chat_id, h["id"]) for h in hits]
     return None if any(i is None for i in items) else items
@@ -665,7 +673,7 @@ def verify_candidate(deps, state: dict, chat_id: str, number: int, enabled: froz
                     "last_verify": log | {"error": type(error).__name__}}
         items = [h.item for h in hits]
         deps.memory.put(chat_id, items)
-        update = page_update(state, key, items, plan.method)
+        update = page_update(deps, state, chat_id, key, items, plan.method)
     log["requests"] = 0 if reused else len([q for q in trace if "hits" in q])
     agreeing = [item for item in items if deps.comparator.compare([candidate], [item])[0].identification is not None]
     if not agreeing:

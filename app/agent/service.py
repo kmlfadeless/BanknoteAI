@@ -899,7 +899,7 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     # hour), expired app sign-ins, earlier days' usage counters. Once now (older rows from before an update), then
     # every few minutes.
     cleanups = (service.recent_photos.purge, tokens.purge_expired, quota.purge, model_allowance.purge,
-                shop_allowance.purge)
+                shop_allowance.purge, *([catalog.purge] if hasattr(catalog, "purge") else []))
     for cleanup in cleanups:
         try:
             cleanup()

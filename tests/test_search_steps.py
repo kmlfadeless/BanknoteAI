@@ -16,7 +16,7 @@ from app.agent.search_agent import AgentRun, SearchJob
 from app.domain.objective import Asked, SearchMode, SearchObjective, ThemeTerm
 from app.domain.ranking import Code, Ranked
 from app.services import budget, search_flow, search_results
-from app.services.quota import InMemoryQuota
+from app.services.quota import InMemoryQuota, QuotaPolicy
 from app.tools import build_registry
 from app.tools.graph import make_graph_tools
 from app.tools.registry import ToolContext
@@ -126,8 +126,11 @@ def test_a_request_is_remembered_and_never_paid_twice():
         paid |= update
     assert update["search_decision"]["code"] == "reused_equivalent_search" and update["catalog_hits"]
     assert deps.catalog.requests == len(paid["searched_keys"]) == len(set(map(tuple, paid["searched_keys"])))
+    requests = deps.catalog.requests
     deps.memory.forget("c")
-    assert search(deps, paid)["search_decision"]["code"] == "equivalent_search_done"  # expired: still not paid again
+    again = search(deps, paid)  # expired: asking again is a new request, one per message like any other
+    assert [h["id"] for h in again["catalog_hits"]] == ["n1"] and deps.catalog.requests == requests + 1
+    assert again["searched_keys"] == paid["searched_keys"]
 
 
 def test_a_failed_request_may_be_repeated():
@@ -346,14 +349,37 @@ def test_different_numbers_are_different_requests():
     assert len(chat.state["searched_pages"]) == 3
 
 
-def test_an_expired_page_is_neither_shown_nor_paid_again():
+def test_an_expired_page_is_looked_up_again_when_asked_for():
     chat, now = numbers(), [0.0]
     chat.deps.memory = ShortTermMemory(3600, clock=lambda: now[0])
     chat.turn("P-222")
     now[0] = 3601
     update = chat.turn("P-222")
-    assert update["catalog_hits"] == [] and update["search_decision"]["reason"] == "no_safe_fallback"
-    assert "already looked up" in chat.agent.told[-1] and chat.catalog.requests == 1
+    assert ids(update) == ["n222"] and update["last_search"]["requests"] == 1 and chat.catalog.requests == 2
+    now[0] += 3500
+    assert ids(chat.turn("P-222")) == ["n222"] and chat.catalog.requests == 2  # in memory again: free
+
+
+def test_an_empty_answer_expires_like_a_page():
+    chat, now = numbers(), [0.0]
+    chat.deps.memory = ShortTermMemory(3600, clock=lambda: now[0])
+    for _ in range(2):
+        assert chat.turn("P-404")["catalog_hits"] == [] and chat.catalog.requests == 1
+    now[0] = 3601
+    assert chat.turn("P-404")["catalog_hits"] == [] and chat.catalog.requests == 2
+
+
+def test_a_repeated_search_counts_and_stops_at_the_quota():
+    chat = numista_chat({"countries": ["ca"], "catalog_number": "P-222"})
+    chat.turn("search_by_catalog_number", number="P-222", country="Canada")
+    used = sum(chat.quota.by_family.values())
+    chat.deps.memory.forget("c")
+    chat.turn("search_by_catalog_number", number="P-222", country="Canada")
+    assert chat.requests() == 2 and sum(chat.quota.by_family.values()) > used
+    chat.deps.memory.forget("c")
+    chat.quota.policy = QuotaPolicy(monthly_limit=1, safety_reserve=0)
+    chat.turn("search_by_catalog_number", number="P-222", country="Canada")
+    assert chat.requests() == 2 and chat.state["search_failed"]
 
 
 def test_an_empty_answer_is_remembered_and_a_failed_one_is_not():
@@ -465,14 +491,12 @@ def test_the_same_title_words_are_searched_once():
     assert chat.requests() == 2 and len(chat.state["searched_keys"]) == 2
 
 
-def test_expired_title_words_are_refused_and_the_plain_text_search_stays_open():
+def test_expired_title_words_are_searched_again():
     chat = numista_chat(MINE, ARKTIKUGOL)
     chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol")
     chat.deps.memory.forget("c")
-    assert chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol") == []
-    assert chat.requests() == 1
-    [text] = [i for i, p in enumerate(chat.state["search_plans"]) if p["method"] == lookup.BY_DESCRIPTION]
-    assert chat.state["search_plans"][text]["words"] == "" and text not in chat.state["plans_done"]
+    assert chat.turn("search_catalog", option=text_option(chat), title_words="Arktikugol")
+    assert chat.requests() == 2 and len(chat.state["searched_keys"]) == 1
 
 
 def test_the_review_step_reuses_title_words_too():

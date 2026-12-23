@@ -14,7 +14,7 @@ from app.agent.render import say
 from app.agent.schemas import CurrencyOverview, ResultRef
 from app.agent.state import ChatContext, SearchState
 from app.agent.state_view import PUBLISHED, criteria_of, drafted
-from app.domain.denomination import face_value
+from app.domain.denomination import stated_value
 from app.services import evaluation, search_flow
 from app.services.dialogue import objective_of
 from app.services.search_flow import unavailable_reply
@@ -72,8 +72,10 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
                                                              tools_on(deps, runtime)),
                 "last_search": last_search | {"skipped": "catalog switched off", "requests": 0}}
     # The same overview request made earlier in this chat is not paid again: its page comes from short-term
-    # memory, and an empty page stays empty (search_flow.cached_page).
-    key = ("overview", kind, *sorted(plan["codes"]), plan["country"] or "", str(year_from), str(year_to))
+    # memory, an empty one too (search_flow.cached_page).
+    # Our codes name the place; the customer's wording ("Ukraine", "Ukrainian") matters only without them.
+    place = "" if plan["codes"] else (plan["country"] or "").casefold().strip()
+    key = ("overview", kind, *sorted(plan["codes"]), place, str(year_from), str(year_to))
     items = search_flow.cached_page(deps, state, runtime.context.chat_id, key)
     cache: dict = {}
     if items is not None:
@@ -85,7 +87,7 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
             return {"search_failed": True, "search_error": unavailable_reply(error),
                     "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
         deps.memory.put(runtime.context.chat_id, items)
-        cache = search_flow.page_update(state, key, items, "currency overview")
+        cache = search_flow.page_update(deps, state, runtime.context.chat_id, key, items, "currency overview")
     names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
              *([criteria.currency] if criteria.currency else [])]
     rejected = search_flow.still_rejected(state, criteria, {i.id: i for i in items}.get)
@@ -101,7 +103,7 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
         # note's title or design.
         kept = overview.naming_places(kept, [c for c in plan["codes"] if c != countries.ZERO_EURO])
         last_search["place_filter"] = [c for c in plan["codes"] if c != countries.ZERO_EURO]
-    if criteria.denomination and face_value(criteria.denomination) is not None \
+    if criteria.denomination and stated_value(criteria.denomination) is not None \
             and "denomination" not in objective_of(state).soft_fields():
         # A face value the customer named narrows the overview to it (an empty result says so honestly).
         kept = overview.of_value(kept, criteria.denomination)
