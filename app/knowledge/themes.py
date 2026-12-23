@@ -3,6 +3,8 @@
 `expand` normalizes a theme word ("cows", "aeroplane", "squarrel") to our vocabulary and keeps the difference between
 the SAME theme (equivalent terms: they count as a match) and RELATED themes (broader, narrower, associated: offered
 as ideas, never counted as a match). "steam locomotive" is not every train; "cow" is not every farm scene.
+The one direction that does hold is from the special to the general: an eagle shows a bird and an animal
+(`Expansion.kinds`, read from the vocabulary's own relations), a bird does not show an eagle.
 `motifs` returns sourced reference notes of specific items showing a theme (incomplete by design).
 """
 
@@ -43,15 +45,45 @@ class Expansion:
     related: list[dict] = field(default_factory=list)  # {"term", "relation"}: never counted as a match
     distinct_from: list[str] = field(default_factory=list)
     matched_by: str = "none"  # exact | fuzzy | none
+    kinds: list[str] = field(default_factory=list)  # terms of the themes that are a kind of this one ("animal": lion)
 
     def alternatives(self) -> list[frozenset[str]]:
-        terms = self.same or [self.query]
-        return [frozenset(_singular(w) for w in re.findall(r"[^\W\d_]+", t.lower())) for t in terms]
+        """The words that show the theme: its own terms, or those of any theme that is a kind of it."""
+        return [_term_words(t) for t in [*(self.same or [self.query]), *self.kinds]]
 
     def to_dict(self) -> dict:
         return {"query": self.query, "theme": self.theme_id, "name": self.name, "kind": self.kind,
                 "same_theme": self.same, "related_not_same": self.related, "not_to_confuse_with": self.distinct_from,
                 "matched_by": self.matched_by}
+
+
+def _term_words(term: str) -> frozenset[str]:
+    return frozenset(_singular(w) for w in re.findall(r"[^\W\d_]+", term.lower()))
+
+
+@lru_cache(maxsize=1)
+def _wider() -> dict[str, set[frozenset[str]]]:
+    """For every theme, what it is a kind of: the kind of the entry (lion: animal) and the declared relations, from
+    either side (eagle: broader "bird"; bird: narrower "eagle")."""
+    wider = {t.id: {_term_words(t.kind), *(_term_words(r.term) for r in t.related if r.relation == "broader")}
+             for t in _themes()}
+    for general in _themes():
+        narrower = {_term_words(r.term) for r in general.related if r.relation == "narrower"}
+        for theme in _themes():
+            if narrower & set(map(_term_words, theme.terms)):
+                wider[theme.id] |= set(map(_term_words, general.terms))
+    return wider
+
+
+@lru_cache(maxsize=256)
+def _kinds_of(names: tuple[str, ...]) -> tuple[str, ...]:
+    """The terms of every theme of our vocabulary that is a kind of one of these, directly or through another."""
+    wanted, found = set(map(_term_words, names)), []
+    while more := [t for t in _themes() if t not in found and _wider()[t.id] & wanted]:
+        found += more
+        wanted |= {_term_words(term) for theme in more for term in theme.terms}
+    own = set(map(_term_words, names))
+    return tuple(term for theme in found for term in theme.terms if _term_words(term) not in own)
 
 
 @lru_cache(maxsize=1)
@@ -103,13 +135,21 @@ def expand(term: str) -> Expansion:
         found = _expansion(query, close[0], "fuzzy")
         found.same.append(query)  # the customer's own word still counts
         return found
-    return Expansion(query=query, theme_id=None, name=query)
+    return Expansion(query=query, theme_id=None, name=query, kinds=list(_kinds_of((query,))))
 
 
 def _expansion(query: str, theme: ThemeEntry, how: str) -> Expansion:
     return Expansion(query=query, theme_id=theme.id, name=theme.name, kind=theme.kind, same=list(theme.terms),
                      related=[r.model_dump() for r in theme.related], distinct_from=list(theme.distinct_from),
-                     matched_by=how)
+                     matched_by=how, kinds=list(_kinds_of(tuple(theme.terms))))
+
+
+def excludes(term: str, words: set[str]) -> bool:
+    """Do the words show something our vocabulary says is NOT this theme (an electric train for "steam locomotive"),
+    and not the theme itself?"""
+    found = expand(term)
+    return not any(a <= words for a in found.alternatives()) and any(
+        _term_words(other) <= words for other in found.distinct_from)
 
 
 def fits_years(low: int | None, high: int | None, year_from: int | None, year_to: int | None) -> bool:

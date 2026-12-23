@@ -370,6 +370,9 @@ class Identification(_YearRange):
     # The photo reader's country when the item showed a more specific related issuer (`vision.issuer`): searched
     # only on "One more search" (`lookup.plan_searches`). Ours, never asked of the model.
     country_read: SkipJsonSchema[str | None] = None
+    # The themes of the request our model says it shows, wanted or ruled out ("animals" for a lion), in the request's own
+    # words (`ThematicIdentification`). Part of the hypothesis: never evidence from a catalog.
+    claimed_themes: SkipJsonSchema[list[str]] = Field(default_factory=list)
 
     def years(self) -> str | None:
         """"1961", "1935-1957", or "since 1963" (no last year: still issued)."""
@@ -382,6 +385,24 @@ class Identification(_YearRange):
     def last_year(self, this_year: int) -> int | None:
         """The last year of issue; this year for a series still issued."""
         return self.year_to or (this_year if self.year_from else None)
+
+
+class ThematicIdentification(Identification):
+    """A hypothesis of a search by theme: our model also says which of the themes it shows. A theme can be shown without
+    being named (a lion for "animals", Marie Curie for "scientists"), which no list of ours could cover."""
+
+    shows_themes: list[str] = Field(default_factory=list, description=(
+        "every entry of `themes` this item shows, copied exactly; also when what is on it is a kind or an example of the "
+        "theme (a lion shows 'animals', a portrait of Marie Curie shows 'scientists')"), json_schema_extra=ALWAYS)
+    shows_excluded: list[str] = Field(default_factory=list, description=(
+        "every entry of `excluded_themes` anything on this item shows, copied exactly, judged the same way (an owl shows "
+        "'birds'); [] if none"), json_schema_extra=ALWAYS)
+
+    def claims(self, themes: list[str]) -> Identification:
+        """The plain hypothesis, with its claims about the themes that were asked for (and no others)."""
+        said = {" ".join(t.casefold().split()) for t in (*self.shows_themes, *self.shows_excluded)}
+        return Identification(**self.model_dump(include=set(Identification.model_fields)) | {
+            "source": "model", "claimed_themes": [t for t in themes if " ".join(t.casefold().split()) in said]})
 
 
 class NoteName(_YearRange):
@@ -422,6 +443,11 @@ class CurrencyOverview(_YearRange):
 class Identifications(BaseModel):
     items: Annotated[list[Identification], _at_most(5)] = Field(default_factory=list, max_length=5,
                                                                 description="most likely first, at most 5")
+
+
+class ThematicIdentifications(BaseModel):
+    items: Annotated[list[ThematicIdentification], _at_most(5)] = Field(default_factory=list, max_length=5,
+                                                                        description="most relevant first, at most 5")
 
 
 # --- References to catalog items (ours: Numista IDs, our scores, our LLM's identification) ----------------------

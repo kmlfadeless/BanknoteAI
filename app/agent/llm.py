@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from app.agent import countries, prompts
 from app.agent.schemas import (CurrencyOverview, FirstDescription, Identification, Identifications, InputAnalysis,
-                               SearchCriteria)
+                               SearchCriteria, ThematicIdentifications)
 from app.services import failures
 
 log = logging.getLogger(__name__)
@@ -192,6 +192,10 @@ class LlmBrain:
         return self._for("identification", Identifications)
 
     @property
+    def _thematic_identifier(self):
+        return self._for("identification", ThematicIdentifications)
+
+    @property
     def _overview(self):
         return self._for("overview", CurrencyOverview)
 
@@ -280,7 +284,12 @@ class LlmBrain:
         facts = {"customer_facts": criteria_facts(criteria), "customer_words": description[-DESCRIPTION_CHARS:]}
         if objective and objective.get("mode") == "thematic_search" and objective.get("themes"):
             system += prompts.IDENTIFY_THEMATIC.format(kind=kind)
-            facts |= {"themes": objective["themes"], "excluded_themes": objective.get("excluded_themes") or []}
+            themes, excluded = objective["themes"], objective.get("excluded_themes") or []
+            facts |= {"themes": themes, "excluded_themes": excluded}
+            return self._answer(
+                "identification", self._thematic_identifier, [SystemMessage(system), data_message(**facts)],
+                read=lambda answer: [i.claims([*themes, *excluded]) for i in answer.items[:5]],
+                shorter=prompts.IDENTIFY_SHORTER)
         return self._answer(
             "identification", self._identifier, [SystemMessage(system), data_message(**facts)],
             read=lambda answer: [i.model_copy(update={"source": "model"}) for i in answer.items[:5]],

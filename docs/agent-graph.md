@@ -343,7 +343,13 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
 | More details | the catalog record (one request the first time), printing figures | our model's own text, marked "(our AI)"; no request, no figures |
 
 - **Discovery** (thematic search): the list is filled up to five cards with hypotheses no presented record covers,
-  in the model's order of relevance. A suggestion must claim the theme asked for.
+  in the model's order of relevance. A suggestion must claim the theme asked for: by the words of its design, by our
+  vocabulary's relations (`themes.Expansion.kinds`: a lion is an animal, an eagle a bird; never the other way round),
+  or by our model's own statement of which requested and ruled-out themes the item shows (`shows_themes`,
+  `shows_excluded` of `ThematicIdentification`, asked for only in a search by theme). A theme no vocabulary could
+  list ("famous scientists") works through that statement. It is part of the hypothesis: the card still says that
+  the theme is our AI's assumption, only a record's own words verify it, a statement our vocabulary contradicts (an
+  electric train for "steam locomotive") does not count, and a ruled-out theme shown either way excludes the item.
 - **Identification**: suggestions are shown only when no catalog record is presented. A list of suggestions only
   confirms nothing, so the dialogue keeps collecting facts as before a list (`graph.catalog_listed`).
 - **Excluded**: a suggestion the customer's own facts contradict (`search_results.candidate_conflicts`): a ruled-out

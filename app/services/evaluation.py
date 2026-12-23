@@ -13,7 +13,7 @@ from app.domain.denomination import item_value, stated_value, unit_of, unit_of_r
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
 from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, ResultRef, SearchCriteria
-from app.knowledge.themes import expand, stems
+from app.knowledge.themes import excludes, expand, stems
 
 
 def theme_alternatives(terms: list[str]) -> list[list[frozenset[str]]]:
@@ -66,7 +66,7 @@ def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | No
     without a record keeps its numbers (it is presented as an unverified suggestion)."""
     if ref.identification is None:
         return None
-    out = ref.identification.model_dump(exclude_none=True)
+    out = ref.identification.model_dump(exclude_none=True, exclude={"claimed_themes"})
     if ref.ai_only:
         return out
     ids = item.catalog_ids if item is not None else None
@@ -78,6 +78,15 @@ def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | No
     return out
 
 
+def depicted_words(identification: Identification) -> set[str]:
+    """The words of what a hypothesis says is on the item, and of the requested themes our model says that shows (a lion
+    shows "animals"). A claim our vocabulary contradicts does not count: an electric train is no "steam locomotive"."""
+    words = stems(" ".join(v or "" for v in (identification.title, identification.obverse, identification.reverse,
+                                             identification.description)))
+    claimed = [t for t in identification.claimed_themes if not excludes(t, words)]
+    return words.union(*(stems(t) for t in claimed))
+
+
 def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesis:
     found = countries.find_places(identification.country, identification.year_from, identification.year_to)
     number = identification.pick if kind == "banknote" else identification.km
@@ -86,8 +95,7 @@ def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesi
                       number=ranking.normalize_number(number),
                       unit=identification.unit or unit_of(identification.denomination),
                       unit_aliases=tuple(identification.unit_aliases),
-                      depicts=stems(" ".join(v or "" for v in (identification.title, identification.obverse,
-                                                               identification.reverse, identification.description))))
+                      depicts=depicted_words(identification))
 
 
 def record_from(item: ItemDetails) -> Record:
