@@ -102,6 +102,28 @@ def test_examples_are_shared_out_over_the_currencies():
     assert len(overview.representatives_of_each([a, a, a, a, a, a], 5)) == 5
 
 
-def test_the_model_is_told_when_to_name_further_currencies():
-    others = compact_schema(CurrencyOverview)["parameters"]["properties"]["others"]
-    assert "ONLY when question asks about several currencies" in json.dumps(others) and others["maxItems"] == 5
+def test_the_model_must_answer_whether_there_are_further_currencies():
+    """The live model left an optional field out, so a history became an overview of the last currency."""
+    sent = compact_schema(CurrencyOverview)["parameters"]
+    others = sent["properties"]["others"]
+    assert "others" in sent["required"] and others["maxItems"] == 5 and "`question`" in others["description"]
+    assert {"country", "currency", "catalog_words", "year_from", "year_to"} <= set(others["items"]["required"])
+    assert "notes" not in sent["required"] and "x-always" not in json.dumps(sent)
+
+
+def test_an_answer_without_or_with_empty_further_currencies_is_one_currency():
+    answer = HRYVNIA.model_dump(exclude={"others"})
+    for given in (answer, answer | {"others": []}):  # without: also overviews saved in older chats
+        assert not CurrencyOverview(**given).is_history
+    still_used = FurtherCurrency(country="Ukraine", currency="Hryvnia", catalog_words=[], year_from=1996, year_to=0)
+    assert still_used.year_to is None
+
+
+def test_the_same_name_is_another_currency_only_in_years_of_its_own():
+    def ruble(first, last=None):
+        return FurtherCurrency(country="Belarus", currency="Belarusian ruble", year_from=first, year_to=last)
+    now = CurrencyOverview(**ruble(2016).model_dump())
+    assert now.model_copy(update={"others": [ruble(1992, 2016)]}).is_history
+    repeated = HRYVNIA.model_copy(update={"others": [FurtherCurrency(country="Ukraine", currency="hryvnia",
+                                                                      year_from=1991)]})
+    assert not repeated.is_history  # the asked currency again, with other years: still one

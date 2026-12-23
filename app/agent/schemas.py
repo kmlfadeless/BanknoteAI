@@ -436,6 +436,12 @@ class _Currency(_YearRange):
 
 
 class FurtherCurrency(_Currency):
+    # Always asked for: without its names and years the currency could be listed, but its items never found.
+    catalog_words: Annotated[list[str], _at_most(8)] = Field(
+        default_factory=list, max_length=8, description="its name as catalog titles write it, singular and plural forms",
+        json_schema_extra=ALWAYS)
+    year_from: Year = Field(None, description="first year its banknotes or coins were issued", json_schema_extra=ALWAYS)
+    year_to: Year = Field(None, description="last year they were issued; 0 if still issued", json_schema_extra=ALWAYS)
     notes: Annotated[list[NoteName], _at_most(4)] = Field(default_factory=list, max_length=4,
                                                           description="its best known ones, lowest first, at most 4")
 
@@ -445,16 +451,26 @@ class CurrencyOverview(_Currency):
 
     notes: Annotated[list[NoteName], _at_most(12)] = Field(default_factory=list, max_length=12,
                                                            description="one per face value, lowest first, at most 12")
+    # Required (the live model left the optional field out, and a history became an overview of one currency).
     others: Annotated[list[FurtherCurrency], _at_most(5)] = Field(default_factory=list, max_length=5, description=(
-        "ONLY when question asks about several currencies or how the money changed over time ('which currencies has X "
-        "used', 'before and after the reform', 'from the A to the B'): every other currency it covers, transitional "
-        "ones too, each with its own years; the notes stay few. [] for a question about one currency or a country's "
-        "money in general"))
+        "decide by `question`. It asks about several currencies or how the money changed over time ('which currencies has "
+        "X used', 'before and after the reform', 'from the A to the B'): every other currency it covers, transitional ones "
+        "too, each with its own years; the notes stay few. It asks about one currency, or a country's money in general: "
+        "[]"), json_schema_extra=ALWAYS)
 
     def currencies(self) -> list[_Currency]:
-        """Every currency of the answer in the order they were used, each once."""
-        found = {(c.country.casefold(), c.currency.casefold(), c.year_from): c for c in (*self.others, self)}
-        return sorted(found.values(), key=lambda c: (c.year_from or c.year_to or 0, c.year_to or 9999))
+        """Every currency of the answer in the order they were used, each once: the same name is another currency only in
+        years of its own (the Belarusian ruble before and after 2016)."""
+        def span(c: _Currency) -> tuple[int, int]:
+            return c.year_from or c.year_to or 0, c.year_to or 9999
+
+        found: list[_Currency] = [self]
+        for one in self.others:
+            first, last = span(one)
+            if not any(one.currency.casefold() == c.currency.casefold() and one.country.casefold() == c.country.casefold()
+                       and first < span(c)[1] and span(c)[0] < last for c in found):
+                found.append(one)
+        return sorted(found, key=span)
 
     @property
     def is_history(self) -> bool:
