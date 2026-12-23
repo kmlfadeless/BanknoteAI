@@ -4,6 +4,8 @@
 name = "banknoteai"
 version = "0"  # not released as a package; an image is identified by its commit
 description = "An educational AI project: a chat assistant that identifies banknotes and coins"
+license = "LicenseRef-Proprietary"  # all rights reserved, not open source (LICENSE)
+license-files = ["LICENSE", "app/templates/LICENSE-MaterialIcons.txt"]
 requires-python = "==3.15.*"  # the version of the Docker images
 dependencies = [
     "Flask==3.1.3",

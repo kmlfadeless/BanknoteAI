@@ -9,7 +9,8 @@ and looks for shop offers. English only.
 [Website and Android app](#website-and-android-app) · [Tech stack](#tech-stack) · [Architecture](#architecture) ·
 [AI agents and tools](#ai-agents-and-tools) · [Getting started](#getting-started-locally) ·
 [External services](#external-services) · [Configuration](#configuration) · [Tests](#tests) ·
-[Privacy](#privacy-and-data-handling) · [Limitations](#known-limitations) · [More documentation](#more-documentation)
+[Privacy](#privacy-and-data-handling) · [Limitations](#known-limitations) · [More documentation](#more-documentation) ·
+[License](#license)
 
 ## Purpose and users
 
@@ -314,3 +315,15 @@ larger knowledge base with embeddings (e5, prepared as the `e5` extra in `pyproj
 | [docs/dependencies.md](docs/dependencies.md) | Renovate: update rules, approvals, GitHub setup |
 | [docs/decisions.md](docs/decisions.md) | decision records |
 | [docs/features-and-limitations.md](docs/features-and-limitations.md) | what the app does, and what it does not do |
+
+## License
+
+Copyright (c) 2026 Kostiantyn Lozhkin. All rights reserved. The repository is public, but this is proprietary,
+source-available code, **not open source**: see [`LICENSE`](LICENSE). The source code is available for portfolio review
+and professional evaluation only; any reuse, modification, redistribution, deployment, or commercial or non-commercial
+use requires prior written permission (contact: kostiantyn@lozhkin.dev). Statutory exceptions and the rights the GitHub
+Terms of Service give GitHub users are not affected.
+
+Third-party material keeps its own terms: Google's Material Icons in `app/templates/_icons.html` are under the
+[Apache License 2.0](app/templates/LICENSE-MaterialIcons.txt), and the Python dependencies in `uv.lock` under their own
+licenses.
