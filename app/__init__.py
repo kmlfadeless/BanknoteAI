@@ -1,9 +1,11 @@
+import io
 import logging
 import os
 
-from flask import Flask
+from flask import Flask, Request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from app.domain.images import MAX_UPLOAD
 from config import RETIRED_VARIABLES, SETTINGS, Config
 
 
@@ -25,9 +27,19 @@ def check_secrets(settings: dict) -> None:
         raise RuntimeError("DATABASE_URL has the placeholder password of .env.example")
 
 
+class UploadRequest(Request):
+    """Uploads stay in memory. Werkzeug would write a larger one to a temporary file, but /tmp is memory in production too,
+    and only 64 MB: a few simultaneous uploads filled it. The size of a request is limited (MAX_CONTENT_LENGTH)."""
+
+    def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+        return io.BytesIO()
+
+
 def create_app(config_class: type = Config) -> Flask:
     app = Flask(__name__)
+    app.request_class = UploadRequest
     app.config.from_object(config_class)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
     if not (app.debug or app.testing):
         check_secrets(app.config)
     elif not app.config.get("SECRET_KEY"):

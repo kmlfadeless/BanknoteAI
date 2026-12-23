@@ -447,3 +447,33 @@ def test_my_photos_is_in_the_menu_only_with_a_saved_photo_and_each_can_be_remove
     assert client.post(f"/api/photos/{ids[1]}/remove").get_json() == {"left": 0}
     assert "My photos" not in client.get("/help").get_data(as_text=True)
     assert "No saved photos" in client.get("/photos").get_data(as_text=True)
+
+
+def test_uploads_never_use_the_small_tmp_and_a_request_has_a_size_limit(chat, client, monkeypatch):
+    """/tmp is 64 MB of memory in production: Werkzeug's temporary files filled it during simultaneous uploads."""
+    import tempfile
+
+    def no_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    for name in ("TemporaryFile", "SpooledTemporaryFile", "NamedTemporaryFile"):
+        monkeypatch.setattr(tempfile, name, no_disk)
+    monkeypatch.setattr("werkzeug.formparser.SpooledTemporaryFile", no_disk)
+    taken = []
+    monkeypatch.setattr(chat.service, "submit_photos", lambda user, chat_id, photos: taken.extend(photos) or {})
+    large = b"x" * (3 * 1024 * 1024)
+    url = f"/api/chat/{chat.id}/photo"
+    sent = client.post(url, data={"photos": [(io.BytesIO(large), "a.jpg"), (io.BytesIO(large), "b.jpg")]})
+    assert sent.status_code == 200 and taken == [large, large]
+    assert client.application.config["MAX_CONTENT_LENGTH"] == 2 * MAX_BYTES + 256 * 1024
+    too_much = client.post(url, data={"photos": [(io.BytesIO(b"x" * (2 * MAX_BYTES + 300 * 1024)), "a.jpg")]})
+    assert too_much.status_code == 413 and "8 MB" in too_much.get_json()["error"]
+
+
+def test_the_photos_kept_for_the_comparison_have_a_total_size(monkeypatch):
+    monkeypatch.setattr(vision.RecentPhotos, "MAX_TOTAL", 100)
+    kept = vision.RecentPhotos()
+    for number in range(4):
+        kept.keep(f"c{number}", ["x" * 40])
+    assert [len(kept.of(f"c{number}")) for number in range(4)] == [0, 0, 1, 1]
+    kept.keep("large", ["x" * 500])  # the newest chat keeps its photos
+    assert kept.purge() == 1 and kept.of("large")

@@ -10,7 +10,7 @@ from app.agent import devlog, replies
 from app.auth import current_user
 from app.services import failures, offers, timezones
 from app.agent.service import SIGN_IN_AGAIN, ChatStateError, SignedOut, plain_text
-from app.domain.images import MAX_BYTES, MAX_IMAGES
+from app.domain.images import MAX_IMAGES, MAX_UPLOAD
 
 bp = Blueprint("chat", __name__)
 CHATS_PER_PAGE = 10  # the chat list: shown first, then loaded this many at a time as it is scrolled
@@ -322,12 +322,15 @@ def submit_photo(chat_id):
         return jsonify(error="The assistant is not configured."), 503
     if not service.owns(current_user()["id"], chat_id):
         abort(404)
-    if (request.content_length or 0) > MAX_IMAGES * MAX_BYTES + 256 * 1024:
+    if (request.content_length or 0) > MAX_UPLOAD:
         return jsonify(error="Please send at most two photos of up to 8 MB each."), 413
     files = request.files.getlist("photos")
     if len(files) > MAX_IMAGES:
         return jsonify(error="Please send one or two photos."), 400
-    photos = [f.read(MAX_BYTES + 1) for f in files]  # one byte more: a larger file is refused, not cut
+    photos = []
+    for f in files:  # `read` would copy: the request's own buffer is taken over, so a waiting upload is held once
+        photos.append(f.stream.getvalue())
+        f.close()
     return _run(lambda: service.submit_photos(current_user()["id"], chat_id, photos))
 
 

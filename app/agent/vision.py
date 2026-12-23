@@ -170,6 +170,7 @@ class RecentPhotos:
 
     MAX_AGE = 3600
     MAX_CHATS = 200
+    MAX_TOTAL = 40 * 1024 * 1024  # characters of all photos together: the oldest chats go first
     MAX_PHOTOS = 4  # per chat: both sides of one item, sent in one turn or two
 
     def __init__(self, clock=None) -> None:
@@ -189,7 +190,7 @@ class RecentPhotos:
             earlier = self._photos.pop(chat_id, None)
             kept = [*(earlier[1] if add and earlier else []), *photos][-self.MAX_PHOTOS:]
             self._photos[chat_id] = (self._clock(), kept)
-            while len(self._photos) > self.MAX_CHATS:
+            while len(self._photos) > 1 and (len(self._photos) > self.MAX_CHATS or self._size() > self.MAX_TOTAL):
                 self._photos.pop(next(iter(self._photos)))
 
     def of(self, chat_id: str) -> list[str]:
@@ -209,6 +210,9 @@ class RecentPhotos:
         with self._lock:
             self._expire()
             return len(self._photos)
+
+    def _size(self) -> int:
+        return sum(len(photo) for _, photos in self._photos.values() for photo in photos)
 
     def _expire(self) -> None:
         now = self._clock()

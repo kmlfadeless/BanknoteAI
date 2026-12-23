@@ -112,9 +112,14 @@ Production runs one worker with 8 threads in 512 MB. The largest single use is d
   12 megapixels and 4 MB, counted while it arrives (`app/agent/picture_check.py`);
 - photos are decoded only for an action that may run: the limit of parallel actions, the step and the daily allowance
   come first.
+- an upload is held in memory once, never in `/tmp` (`UploadRequest` in `app/__init__.py`): that is memory too, and only
+  64 MB. A request has at most two photos of 8 MB;
+- the reduced photos kept for the comparison take at most 40 MB together (`vision.RecentPhotos`);
+- the image sets glibc's `MALLOC_*` variables, so that freed memory goes back at once instead of staying with each thread.
 
-Measured in a container with 512 MB and one CPU, eight simultaneous uploads of two photos of the largest size allowed:
-214 MB in use at the peak for JPEG, 242 MB for PNG, about 350 MB for progressive JPEG and WebP.
+Measured on the real server (gunicorn, production's limits: 512 MB, one CPU, `/tmp` of 64 MB; only the model was a fake)
+with three rounds of eight simultaneous uploads of two 24-megapixel photos each: at most 470 MB in use, and about 200 MB
+afterwards. Without the settings above the server was killed in the first or the third round.
 
 ## Numista data (terms)
 

@@ -16,6 +16,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 24_000_000
 MAX_HEAVY_PIXELS = 12_000_000  # WebP (its decoder holds four copies of the picture) and CMYK (print) JPEGs
 MAX_IMAGES = 2
+MAX_UPLOAD = MAX_IMAGES * MAX_BYTES + 256 * 1024  # a whole request: both photos and the form around them
 # Every photo and downloaded picture is decoded in this one thread, one at a time: 24 megapixels take about 100 MB, and
 # the server has 512 MB for all its requests (docs/operations.md, "Memory"). One thread and not a lock: the C library
 # keeps freed picture memory per thread, so eight request threads would hold on to eight pictures' worth.

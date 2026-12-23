@@ -45,8 +45,13 @@ RUN uv sync --locked --inexact --no-cache
 
 FROM base AS app
 
+# MALLOC_*: the C library gives the memory of large photos back at once. By default every thread keeps some of it, and
+# after a few rounds of simultaneous uploads the app passed its 512 MB (docs/operations.md, "Memory").
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072 \
     HOME=/tmp \
     HF_HOME=/opt/hf \
     VIRTUAL_ENV=/opt/venv \
