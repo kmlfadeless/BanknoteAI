@@ -24,7 +24,7 @@ Each version is written once. What must agree reads it from there, or changes in
 **Indirect packages** get no routine pull requests of their own: they move when a direct package needs it, by
 `make lock ARGS="--upgrade-package <name>"`, or by a security fix. The 7-day age is checked for the proposed package, not for
 indirect ones that come with it. `torch` has no version in `pyproject.toml`, so it is one of these.
-**Python patch releases** (3.13.x) need no pull request: the image tag `3.13-slim` follows them, and CI builds with
+**Python patch releases** (3.15.x) need no pull request: the image tag `3.15-slim` follows them, and CI builds with
 `--pull`.
 
 ## What happens when
@@ -33,7 +33,7 @@ indirect ones that come with it. `torch` has no version in `pyproject.toml`, so 
 |---|---|
 | Patch and minor | on Mondays (Europe/Berlin), when the release is at least 7 days old and CI passed on its branch |
 | Major, any package | listed under "Pending Approval" in the Dependency Dashboard; tick it to start |
-| Python minor (3.13 to 3.14) | the same, by approval; no 7 days, since its image tags are pushed again every few days |
+| Python minor (3.15 to 3.16) | the same, by approval; no 7 days, since its image tags are pushed again every few days |
 | PostgreSQL major (17 to 18) | the same, by approval, **and needs a database migration** (below) |
 | Security fix | at once, any day, also a major one: no approval, no 7 days, no limit, and the pull request does not wait for CI |
 
