@@ -526,12 +526,15 @@ Countries are resolved by local code: the analyzer gives the place in the custom
 `bought_in` and `not_place`), and the tool `find_country` turns it into country codes; the customer's own words are
 read by the finder too when the analyzer names no place.
 
-- **Coverage:** 284 entries with 991 aliases (`app/knowledge/data/countries.json`).
+- **Coverage:** 285 entries with 998 aliases (`app/knowledge/data/countries.json`).
   - existing countries
   - countries that no longer exist: Soviet Union, Yugoslavia, Czechoslovakia, East Germany, Russian Empire, ...
   - states that are not or only partly recognised but issue money that is really used: Transnistria, Somaliland,
     Abkhazia, Northern Cyprus, Taiwan, Kosovo, ...
   - fantasy and souvenir issuers, which are not legal tender: Sealand, zero euro souvenir notes, ...
+  - a territory with issues of its own that is no country: Spitsbergen (also "Spitzbergen", "Svalbard", "Arktikugol").
+    Numista files its coal company tokens under an issuer with the code `spitzbergen`; the issuer is found by its name, in
+    either spelling. "Russian" or "Norwegian" for such an item is no contradiction (`countries.may_be_one_place`).
 - **Keyword variants:** each entry has names, short names, adjectives, abbreviations and what is written on the
   money. "Soviet", "USSR", "U.S.S.R.", "CCCP" and "СССР" all mean the Soviet Union. Words that are also common words
   ("turkey", "chad", "us") count only when written as a name ("Turkey", "US").

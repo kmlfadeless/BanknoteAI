@@ -71,7 +71,7 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
   offline tests and manually checked live scenarios.
 - **Photos:** blurred, partial or worn items read poorly, and a matching picture does not prove the year or variant.
 - **Misprints and printing defects** are not covered: only items as officially issued.
-- **Small knowledge base:** 16 issuer and currency notes, 28 themes and 9 motif notes, besides 284 countries and
+- **Small knowledge base:** 16 issuer and currency notes, 28 themes and 9 motif notes, besides 285 countries and
   issuers. A missing note says nothing about whether an item exists.
 
 ### Coverage

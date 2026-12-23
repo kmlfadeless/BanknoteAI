@@ -290,7 +290,7 @@ def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, obj
     if own and own & set(criteria.excluded_countries):
         out.append("a country you ruled out")
     elif own and "country" not in relaxed:
-        if named and not own & allowed_issuers(criteria):
+        if named and not own & allowed_issuers(criteria) and not countries.may_be_one_place(own, named):
             out.append("country")
         elif criteria.regions and not criteria.countries and not any(
                 countries.in_regions(c, criteria.regions) for c in own):
