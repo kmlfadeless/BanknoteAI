@@ -39,7 +39,7 @@ from app.agent import countries, picture_check, pictures, prompts
 from app.agent.catalog import words, years_overlap
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria
 from app.agent.tool_loop import ToolLoop
-from app.domain.denomination import compare_denominations, face_value, same_unit, unit_of, unit_of_record
+from app.domain.denomination import compare_denominations, item_value, same_unit, stated_value, unit_of, unit_of_record
 from app.domain.objective import SearchMode, SearchObjective
 from app.domain.ranking import Code
 from app.services import budget
@@ -255,7 +255,7 @@ class RankJob:
         fit = self.parameters.get(number) or self._fit(item, claim)
         value, currency = fit["face_value"] == "conflict", fit["currency"] == "different"
         if "currency" in soft:  # the amount alone
-            value = value and face_value(c.denomination) != face_value(item.denomination or item.title)
+            value = value and stated_value(c.denomination) != item_value(item.denomination, item.title)
             currency = False
         elif "denomination" in soft:  # the currency they named apart from the face value
             currency = same_unit(c.currency, unit_of_record(item.denomination, item.title),

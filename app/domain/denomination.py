@@ -3,7 +3,11 @@
 "1,000,000 Karbovantsiv" -> 1000000; "5 000 Mark" -> 5000; "1/2 Penny" -> 0.5; "2½ Shillings" -> 2.5;
 "10 Trillion Dollars" -> 1e13; "0.5" / "2,5" -> 0.5 / 2.5.
 A four-digit number that looks like a year (1600-2100) counts as a value only when a word follows it directly
-("1000 Mark"), never at the end or before punctuation ("Notgeld 1923", "100 Hryven, 2014" -> 100).
+("1000 Mark"), never at the end or before punctuation ("Notgeld 1923", "100 Hryven, 2014" -> 100). In a field that holds
+only a face value, a bare "2000" is one (`stated_value`).
+Number words follow their language: "10 Millionen Mark" -> 1e7, "5 Milliarden Mark" -> 5e9, "10 Billionen Mark" -> 1e13,
+"5 crore Rupees" -> 5e7. A word that is spelled alike but means different numbers is read as in English, except next to
+the German "Mark", where "1 Billion Mark" may be 1e9 or 1e12: unknown, unless the text is known to be German.
 Unknown stays unknown: None, never a guess.
 """
 
@@ -13,17 +17,49 @@ import os
 import re
 import unicodedata
 
-_GROUPED = re.compile(r"(?<![\d/])\d{1,3}(?:([,.'’   ])\d{3})(?:\1\d{3})*(?![\d/])")
+_GROUPED = re.compile(r"(?<![\d/])(?!0[.,])\d{1,3}(?:([,.'’   ])\d{3})(?:\1\d{3})*(?![\d/])")
 _FRACTION = re.compile(r"(?<![\d/])(\d+)\s*/\s*(\d+)(?![\d/])")
 _VULGAR = {"½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125}
-_PLAIN = re.compile(r"(?<![\d/])\d+(?:[.,]\d{1,2}(?!\d))?(?![\d/])")
-MULTIPLIERS = {"thousand": 1e3, "million": 1e6, "mln": 1e6, "millions": 1e6, "billion": 1e9, "milliard": 1e9,
-               "billions": 1e9, "trillion": 1e12, "trillions": 1e12}
+_PLAIN = re.compile(r"(?<![\d/])(?:0[.,]\d+|\d+(?:[.,]\d{1,2}(?!\d))?)(?![\d/])")  # "0.500" is a half, not 500
+# Number words after a figure, without diacritics (`fold`). Each spelling belongs to one number, in whatever language
+# prints it; the spellings that do not are in _BY_SCALE.
+NUMBER_WORDS = {word: value for value, words in {
+    1e3: "thousand thousands tausend mille mila tysiac tysiace tysiecy tisic tisice duizend tusen hiljada hiljade ezer mii",
+    1e5: "lakh lakhs lac lacs",
+    1e6: "million millions mln millionen milione milioni millon millones milhao milhoes milion miliony milionow miliona "
+         "milioane miljoen miljon miljoner millioner millio milijun milijuna",
+    1e7: "crore crores",
+    1e9: "milliard milliards mlrd mrd mld milliarde milliarden miliardo miliardi miliard miliardy miliardow miljard "
+         "miljarder milliarder milijarda milijarde milijardi miliarde bilhao bilhoes",
+    1e12: "billionen billones billon biljoen biljon biljoner billioner billio bilion biliony bilionow biliona trilhao "
+          "trilhoes",
+    1e15: "billiarde billiarden",
+    1e18: "trillionen trillones",
+}.items() for word in words.split()}
+# One spelling, two numbers: (in English, in a long-scale language such as German).
+_BY_SCALE = {"billion": (1e9, 1e12), "billions": (1e9, 1e12), "trillion": (1e12, 1e18), "trillions": (1e12, 1e18)}
+_THOUSAND_MILLIONS = re.compile(r"\s*mil\s+(?=millones|milhoes)")  # "10 mil millones": 1e10 ("mil" alone is a unit too)
+_GERMAN_UNIT = re.compile(r"\s*(?:papier|gold|reichs|renten)?mark(?![a-z])")
 
 
-def _multiplier(rest: str) -> float:
-    word = re.match(r"\s*([a-z]+)", rest.lower())
-    return MULTIPLIERS.get(word.group(1), 1) if word else 1
+def factors(rest: str, long_scale: bool | None = None) -> tuple[float, ...]:
+    """What the number words right after a figure multiply it by: one factor, or both readings of a word that means
+    different numbers. long_scale: the text is in a language that counts so (German: a Billion is 1e12); None: not known."""
+    text, factor = fold(rest[:80]), 1.0
+    if match := _THOUSAND_MILLIONS.match(text):
+        text, factor = text[match.end():], 1e3
+    while match := re.match(r"\s*([a-z]+)", text):
+        word, after = match.group(1), text[match.end():]
+        if word in _BY_SCALE:
+            english, long = _BY_SCALE[word]
+            if long_scale:
+                return (factor * long,)
+            unsure = long_scale is None and word == "billion" and _GERMAN_UNIT.match(after)
+            return (factor * english, factor * long) if unsure else (factor * english,)
+        if word not in NUMBER_WORDS:
+            break
+        text, factor = after, factor * NUMBER_WORDS[word]  # "100 thousand million"
+    return (factor,)
 
 
 def _looks_like_year(number: str, rest: str) -> bool:
@@ -32,10 +68,14 @@ def _looks_like_year(number: str, rest: str) -> bool:
         and not re.match(r"\s*[^\W\d_]", rest)
 
 
-def face_value(text: str | None) -> float | None:
-    """The first face value in the text, or None."""
+def face_value(text: str | None, long_scale: bool | None = None) -> float | None:
+    """The first face value in the text, or None (also when its number word can mean two numbers: `factors`)."""
     text = text or ""
-    candidates: list[tuple[int, float]] = []
+    candidates: list[tuple[int, float | None]] = []
+
+    def scaled(number: float, rest: str) -> float | None:
+        possible = factors(rest, long_scale)
+        return number * possible[0] if len(possible) == 1 else None
     for match in _FRACTION.finditer(text):
         whole = re.search(r"(\d+)\s+$", text[:match.start()])  # "1 1/2"
         value = int(match.group(1)) / int(match.group(2)) if int(match.group(2)) else None
@@ -49,7 +89,7 @@ def face_value(text: str | None) -> float | None:
     grouped = _GROUPED.search(text)
     if grouped:
         rest = text[grouped.end():]
-        candidates.append((grouped.start(), float(re.sub(r"\D", "", grouped.group())) * _multiplier(rest)))
+        candidates.append((grouped.start(), scaled(float(re.sub(r"\D", "", grouped.group())), rest)))
     for match in _PLAIN.finditer(text):
         if grouped and grouped.start() <= match.start() < grouped.end():
             continue
@@ -58,10 +98,17 @@ def face_value(text: str | None) -> float | None:
         rest = text[match.end():]
         if _looks_like_year(match.group(), rest):
             continue
-        candidates.append((match.start(), float(match.group().replace(",", ".")) * _multiplier(rest)))
+        candidates.append((match.start(), scaled(float(match.group().replace(",", ".")), rest)))
     if not candidates:
         return None
-    return min(candidates)[1]
+    return min(candidates, key=lambda found: found[0])[1]
+
+
+def stated_value(text: str | None, long_scale: bool | None = None) -> float | None:
+    """The face value in a field that holds one (a denomination): there a number alone is the value, also when it looks
+    like a year ("2000" lire or rupees)."""
+    alone = re.fullmatch(r"\s*(\d{4})\s*", text or "")
+    return float(alone.group(1)) if alone else face_value(text, long_scale)
 
 
 # --- Printed units ---------------------------------------------------------------------------------------------------
@@ -132,7 +179,7 @@ def names_meet(ours, theirs) -> bool:
 
 _CANONICAL = {fold(spelling): unit for unit, spellings in UNITS.items() for spelling in spellings.split()}
 _NUMBER = re.compile(r"[\d½¼¾⅓⅔⅛][\d,.'’   /½¼¾]*")
-_FILLERS = {"thousand", "million", "billion", "trillion", "milliard", "new", "of", "the"}
+_FILLERS = {*NUMBER_WORDS, *_BY_SCALE, "new", "of", "the"}
 
 
 def unit_of(text: str | None) -> str | None:
@@ -141,7 +188,7 @@ def unit_of(text: str | None) -> str | None:
     match = _NUMBER.search(text or "")
     if not match:
         return None
-    found = [word for word in re.findall(r"[^\W\d_]+", (text or "")[match.end():].lower()) if word not in _FILLERS]
+    found = [word for word in re.findall(r"[^\W\d_]+", (text or "")[match.end():].lower()) if fold(word) not in _FILLERS]
     return next((word for word in found if fold(word) in _CANONICAL), found[0] if found else None)
 
 
@@ -185,18 +232,18 @@ def same_unit(a: str | None, b: str | None, aliases: tuple[str, ...] | list[str]
     return None
 
 
-def item_value(denomination: str | None, title: str | None) -> float | None:
+def item_value(denomination: str | None, title: str | None, long_scale: bool | None = None) -> float | None:
     """An item's face value: from its value text, else from its title. 0 is a value (zero euro souvenir notes), not a
     missing one: only None falls back."""
-    value = face_value(denomination)
-    return value if value is not None else face_value(title)
+    value = stated_value(denomination, long_scale)
+    return value if value is not None else face_value(title, long_scale)
 
 
 def unit_of_record(denomination: str | None, title: str | None) -> str | None:
     """A catalog record's unit: from its face value text, else from its title when the title has the same amount
     (a summary's value is a bare number: "50"; its title says "50 Kapeek")."""
     unit = unit_of(denomination)
-    if unit is None and title and face_value(title) is not None and face_value(title) == face_value(denomination):
+    if unit is None and title and face_value(title) is not None and face_value(title) == stated_value(denomination):
         unit = unit_of(title)
     return unit
 
@@ -206,7 +253,7 @@ def compare_denominations(ours: str | None, theirs: str | None, aliases: tuple[s
     """ours (customer / hypothesis) against theirs (a catalog record): "match" (amount and unit agree), "amount"
     (the same amount, a unit missing on one side), "conflict" (another amount, or incompatible units), or None
     (an amount is missing: nothing to compare)."""
-    a, b = face_value(ours), face_value(theirs)
+    a, b = stated_value(ours), stated_value(theirs)
     if a is None or b is None:
         return None
     if a != b:

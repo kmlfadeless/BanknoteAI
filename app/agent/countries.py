@@ -93,6 +93,16 @@ def country(code: str) -> Country | None:
     return countries().get(code)
 
 
+# Issuers whose money names its value in German, where a Billion is a million millions (app/domain/denomination.py).
+_GERMAN = {"de", "at", "li", "weimar_republic", "german_empire", "third_reich", "allied_occupation_germany",
+           "east_germany", "west_germany", "free_city_of_danzig", "austrian_empire"}
+
+
+def long_scale(issuer: str) -> bool | None:
+    """True: a record of this issuer is titled in German; None: not known."""
+    return True if identify_issuer(issuer) in _GERMAN else None
+
+
 def name_of(code: str) -> str:
     entry = country(code)
     return entry.name if entry else REGIONS.get(code, (code,))[0]

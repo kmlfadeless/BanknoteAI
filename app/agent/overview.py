@@ -12,7 +12,7 @@ import math
 import re
 
 from app.agent import countries
-from app.domain.denomination import face_value, fold, item_value, names_meet, same_unit, unit_of, unit_of_record
+from app.domain.denomination import fold, item_value, names_meet, same_unit, stated_value, unit_of, unit_of_record
 from app.domain.ranking import shows
 from app.agent.schemas import ItemDetails
 from app.knowledge.themes import stems
@@ -37,7 +37,7 @@ def of_currency(items: list[ItemDetails], names: list[str]) -> list[ItemDetails]
 def of_value(items: list[ItemDetails], denomination: str) -> list[ItemDetails]:
     """The items of the face value the customer named: the same amount, and not a unit that differs (50 kopeks are
     not 50 rubles; an unknown unit is no contradiction)."""
-    value, unit = face_value(denomination), unit_of(denomination)
+    value, unit = stated_value(denomination), unit_of(denomination)
     return [item for item in items if item_value(item.denomination, item.title) == value
             and same_unit(unit, unit_of_record(item.denomination, item.title), record=True) is not False]
 

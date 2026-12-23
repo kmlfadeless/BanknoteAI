@@ -288,7 +288,7 @@ class NumistaCatalog:
         """An item known from a lookup: a SUMMARY. The face value is parsed from the title conservatively (empty if
         unreadable), sides are unknown (never a visual match), no catalogue numbers are verified."""
         issuer = _display_issuer(hit)
-        value = face_value(hit["title"])
+        value = face_value(hit["title"], countries.long_scale(issuer))
         return ItemDetails(
             id=f"{ID_PREFIX}{hit['id']}", kind=self._kind_of(hit, kind), title=hit["title"],
             country=issuer, years=self._years(hit), catalog_ids=CatalogIds(numista=f"N#{hit['id']}"),

@@ -12,7 +12,7 @@ from app.agent import countries, lookup, picture_check, ranking_agent
 from app.agent.catalog import CatalogError, catalog_number, numista_url
 from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN
-from app.domain.denomination import face_value, same_unit, unit_of
+from app.domain.denomination import same_unit, stated_value, unit_of
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import Code, Ranked, shows
 from app.services import budget, dialogue, evaluation, presentation
@@ -290,7 +290,7 @@ def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, obj
             out.append("region")
     claimed_unit = candidate.unit or unit_of(candidate.denomination) or candidate.currency
     if "denomination" not in relaxed and criteria.denomination:
-        ours, theirs = face_value(criteria.denomination), face_value(candidate.denomination)
+        ours, theirs = stated_value(criteria.denomination), stated_value(candidate.denomination)
         unit = same_unit(unit_of(criteria.denomination), claimed_unit, candidate.unit_aliases)
         if ours is not None and theirs is not None and ours != theirs:
             out.append("face value")

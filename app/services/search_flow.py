@@ -22,6 +22,7 @@ from app.agent import countries, lookup, replies
 from app.agent.catalog import CatalogError, numista_url
 from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
+from app.domain.denomination import stated_value
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import shows
 from app.knowledge import themes as theme_data
@@ -116,7 +117,7 @@ def reference_hypotheses(criteria: SearchCriteria, objective: SearchObjective, k
                                   excluded_places=criteria.excluded_countries, excluded_themes=excluded):
         country = countries.name_of(note["places"][0]) if note["places"] else ""
         year_from, year_to = note["years"]
-        if any(evaluation.face_value(k.denomination) == evaluation.face_value(note["denomination"])
+        if any(stated_value(k.denomination) == stated_value(note["denomination"])
                and countries.find_places(k.country).countries == note["places"] for k in known):
             continue
         out.append(Identification(title=note["title"].split(":")[0], country=country,

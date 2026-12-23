@@ -19,7 +19,7 @@ from app.agent import countries
 from app.integrations.numista_transport import CatalogUnavailable
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
-from app.domain.denomination import face_value
+from app.domain.denomination import stated_value
 
 
 # The catalog cannot be reached or refused the request (quota, budget, key, network): one error type for the
@@ -166,7 +166,7 @@ class DemoCatalog:
             return []
         found = [i for i in self._of(kind, codes, country_name)
                  if years_overlap(i.years, year_from, year_to) in (True, None)
-                 and (value is None or face_value(i.denomination) == float(value))]
+                 and (value is None or stated_value(i.denomination) == float(value))]
         trace.append({"catalog": "demo", "country": country_name, "years": [year_from, year_to], "hits": len(found),
                       **({"value": value} if value else {})})
         return found

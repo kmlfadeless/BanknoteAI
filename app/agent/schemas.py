@@ -25,7 +25,7 @@ from pydantic import BaseModel, BeforeValidator, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.agent.periods import search_years
-from app.domain.denomination import face_value, unit_of
+from app.domain.denomination import stated_value, unit_of
 
 # A field the model must always answer ("" or [] when the message does not state it): an optional field was left
 # out of short answers even when stated (e.g. "5 rubles" in a correction was dropped in repeated runs).
@@ -161,7 +161,7 @@ class CriteriaUpdate(_YearRange):
 def with_unit(value: str | None, earlier: str | None) -> str | None:
     """A corrected face value without a unit ("not 100, 50") keeps the unit the customer gave before ("100 rubles"
     -> "50 rubles"). A value with its own unit, or without an earlier unit, stays as it is."""
-    if not value or not earlier or value == earlier or face_value(value) is None or unit_of(value):
+    if not value or not earlier or value == earlier or stated_value(value) is None or unit_of(value):
         return value
     unit = unit_of(earlier)
     return f"{value} {unit}" if unit else value

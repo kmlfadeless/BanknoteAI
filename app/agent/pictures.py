@@ -25,7 +25,7 @@ import requests
 
 from app.agent import countries
 from app.agent.catalog import base_number, catalog_number
-from app.domain.denomination import ISO_CODES, MULTIPLIERS, canonical_unit, item_value, names_meet, unit_of_record
+from app.domain.denomination import ISO_CODES, canonical_unit, factors, item_value, names_meet, unit_of_record
 from app.agent.schemas import CurrencyOverview, Identification, ItemDetails, ItemKind, Picture, SearchCriteria
 
 log = logging.getLogger(__name__)
@@ -326,8 +326,7 @@ def values_in(text: str) -> set[float]:
         raw = match.group(1)
         grouped = _GROUPED.fullmatch(raw)
         number = float(re.sub(r"\D", "", raw)) if grouped else float(raw.replace(",", "."))
-        word = re.match(r"\s*([a-z]+)", text[match.end():].lower())
-        found.add(number * MULTIPLIERS.get(word.group(1) if word else "", 1))
+        found |= {number * factor for factor in factors(text[match.end():])}
     return found
 
 

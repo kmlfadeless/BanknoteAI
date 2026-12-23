@@ -9,7 +9,7 @@ from __future__ import annotations
 from app.agent import countries
 from app.agent.catalog import catalog_number, words
 from app.domain import ranking
-from app.domain.denomination import face_value, unit_of, unit_of_record
+from app.domain.denomination import item_value, stated_value, unit_of, unit_of_record
 from app.domain.ranking import Code, Customer, Hypothesis, Ranked, Record
 from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, MatchInfo, ResultRef, SearchCriteria
@@ -41,7 +41,7 @@ def customer_from(criteria: SearchCriteria, themes: list[str] | None = None,
             side_words.append((s.claimed_side, words(text) or words(" ".join(s.colors))))
     return Customer(
         countries=list(criteria.countries), related=list(criteria.related_countries), regions=list(criteria.regions),
-        excluded=list(criteria.excluded_countries), value=face_value(criteria.denomination),
+        excluded=list(criteria.excluded_countries), value=stated_value(criteria.denomination),
         unit=unit_of(criteria.denomination),
         currency_words=words(criteria.currency or ""), year_from=year_from, year_to=year_to,
         side_words=[w for w in side_words if w[1]], themes=theme_alternatives(themes or []),
@@ -80,7 +80,7 @@ def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | No
 def hypothesis_from(identification: Identification, kind: ItemKind) -> Hypothesis:
     found = countries.find_places(identification.country, identification.year_from, identification.year_to)
     number = identification.pick if kind == "banknote" else identification.km
-    return Hypothesis(countries=[*found.countries, *found.related], value=face_value(identification.denomination),
+    return Hypothesis(countries=[*found.countries, *found.related], value=stated_value(identification.denomination),
                       year_from=identification.year_from, year_to=identification.year_to or identification.year_from,
                       number=ranking.normalize_number(number),
                       unit=identification.unit or unit_of(identification.denomination),
@@ -101,7 +101,7 @@ def record_from(item: ItemDetails) -> Record:
     return Record(
         item_id=item.id, country=code, country_in_regions=set(entry.regions) if entry else set(),
         related_to=set(entry.related) if entry else set(),
-        value=face_value(item.denomination) if item.denomination else None,
+        value=item_value(item.denomination, item.title, countries.long_scale(item.country)),
         years=ranking.years_of(item.years), currency_words=words(f"{item.currency} {item.title}"), sides=sides,
         verified_number=ranking.normalize_number(number) if full else None,
         unit=unit_of_record(item.denomination, item.title),

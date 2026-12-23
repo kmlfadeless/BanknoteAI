@@ -33,7 +33,7 @@ from app.agent.catalog import Catalog, catalog_number
 from app.agent.compare import Comparator
 from app.agent.periods import CURRENT_SPAN, OLD_AGE, search_years
 from app.agent.schemas import Identification, ItemDetails, ItemKind, SearchCriteria
-from app.domain.denomination import face_value
+from app.domain.denomination import stated_value
 
 MAX_CANDIDATES = 5
 PERIOD_TOLERANCE = 5  # years: a candidate from 1967 still fits "the early 1960s"
@@ -227,7 +227,7 @@ def _named_value(criteria: SearchCriteria, candidates: list[Identification]) -> 
     """The face value to narrow a country's page to: only one the customer (or the photo) named and all these
     hypotheses share. A thematic search ("any note with elephants") names none, so it keeps the whole page."""
     value = shared_face_value(candidates)
-    return value if value is not None and face_value(criteria.denomination) == float(value) else None
+    return value if value is not None and stated_value(criteria.denomination) == float(value) else None
 
 
 def shared_face_value(candidates: list[Identification]) -> str | None:
@@ -238,13 +238,11 @@ def shared_face_value(candidates: list[Identification]) -> str | None:
     found = set()
     for candidate in candidates:
         text = candidate.denomination or ""
-        value = face_value(text)
+        value = stated_value(text)
         if value is None or value < 1 or value != int(value):
             return None
         written = str(int(value))
         if not re.match(rf"\s*{written}\s*(?:$|[^\W\d_])", text):  # "10" or "10 hryven": the number, then the unit
-            return None
-        if re.search(r"\d\s*(?:million|millionen|milliarde|billion|thousand|tausend|lakh|crore)", text.lower()):
             return None
         found.add(written)
     return found.pop() if len(found) == 1 else None
