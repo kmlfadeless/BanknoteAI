@@ -330,7 +330,9 @@ not commands: the agent decides whether and how to act.
 - **The query is built by the server** (`ShopFacts.query`) from permitted facts: issuer, face value, a currency
   spelling from the offered list, the year strategy (`exact`, `range` written as "2004-2016", `none`; a range is
   never searched as one year), the catalog record's own Pick / KM number as a verified reference (never a number our
-  model only guessed), up to five words of one identifying feature of our identification, "banknote"/"coin" and the
+  model only guessed), up to five words of one identifying feature of our identification (a name of several words is
+  one feature, "Brandenburger Tor"; it and the face value with its currency, "0 Euro", stay whole whatever other word
+  of the query repeats them), "banknote"/"coin" and the
   purchase words of the profile country. The profile country defaults to **Germany** (`offers.DEFAULT = "DE"`); it is
   read from Settings, never inferred.
 - **Without a Numista match or a face value** (an AI suggestion, a token): `ShopFacts.usable` needs the issuer and a

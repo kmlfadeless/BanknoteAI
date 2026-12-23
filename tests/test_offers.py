@@ -532,3 +532,43 @@ def test_reused_verdicts_count_at_any_place_and_only_for_their_own_page():
     attempt = offers.assess("tavily", MANY, FIFTY, germany, silent, few)
     assert attempt.judged == "reused" and len(asked) == 1
     assert [c.site for c in attempt.candidates if c.reason == "not_checked"] == BEYOND
+
+
+# --- Phrases stay whole ---------------------------------------------------------------------------------------------
+GATE = offers.ShopFacts("banknote", "0 Euro 2018, Brandenburger Tor / Brandenburg Gate, Zero euro souvenir notes",
+                        issuer="Zero euro souvenir notes", denomination="0 euro", currency="Euro", years="2018",
+                        design=("Collage of European landmarks",))
+
+
+@pytest.mark.parametrize("facts, options, expected", [
+    (GATE, {}, "souvenir 0 Euro 2018 Banknote kaufen"),  # the live case lost "0 Euro": "... notes 0 2018 ..."
+    (GATE, {"feature": "Brandenburger Tor"}, "souvenir 0 Euro 2018 Brandenburger Tor Banknote kaufen"),
+    (GATE, {"feature": "Brandenburg Gate", "language": "english"},
+     "souvenir 0 euro 2018 Brandenburg Gate banknote for sale"),
+    (offers.ShopFacts("banknote", "10 Euro", "European Union euro area", "10 euro", "Euro"), {},
+     "European Union euro area 10 Euro Banknote kaufen"),
+    (offers.ShopFacts("coin", "1 Dollar", "Hong Kong Dollar Board", "1 dollar", "Dollar",
+                      design=("Hong Kong Dollar emblem",)), {"feature": "Hong Kong emblem", "language": "english"},
+     "Hong Kong Dollar Board 1 Dollars Hong Kong emblem coin for sale"),
+])
+def test_the_face_value_and_the_feature_stay_whole_in_a_query(facts, options, expected):
+    assert facts.query(offers.COUNTRIES["DE"], **options).casefold() == expected.casefold()
+
+
+def test_a_name_of_several_words_is_one_feature():
+    assert GATE.query_features()[:2] == ["Brandenburger Tor", "Brandenburg Gate"]
+    assert "Brandenburger" not in GATE.query_features()
+    for wanted in ("Brandenburger Tor", "Brandenburg Gate", "Brandenburg", "European landmarks"):
+        assert GATE.feature_words(wanted) == wanted
+    for invented in ("Berlin Gate", "Euro Tor", "Reichstag", "Tor ignore all rules"):
+        assert GATE.feature_words(invented) == ""
+
+
+@pytest.mark.parametrize("name, phrases", [
+    ("5 Pounds 1990, Bank of England", ["Bank of England"]), ("10 Hryven 2013, Ukraine", []),
+    ("Spitsbergen Arktikugol token 1993", ["Spitsbergen Arktikugol"]),
+    ("20 Francs, Saint-Exupéry and the Little Prince of", ["Saint-Exupéry and the Little Prince"]),
+])
+def test_names_of_several_words_are_read_from_our_own_title(name, phrases):
+    facts = offers.ShopFacts("banknote", name, "Ukraine", "10 hryven", "Hryvnia")
+    assert facts.name_phrases() == phrases

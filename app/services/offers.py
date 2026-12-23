@@ -268,6 +268,10 @@ def _ref_key(number: str) -> tuple[str, str] | None:
     return (match.group(1), match.group(2).lower()) if match else None
 
 
+MAX_FEATURE_WORDS = 5
+_JOINING = frozenset("of the and de la le du des di da do der die das am von und y e et".split())
+
+
 @dataclass(frozen=True)
 class ShopFacts:
     """The permitted identification facts of one listed item: our own identification, plus (from the catalog record
@@ -287,18 +291,49 @@ class ShopFacts:
         """Distinctive names in our own identification's name ("Arktikugol" in "Spitsbergen Arktikugol token 1993"):
         capitalised words that are not its issuer, face value, currency, year or the kind of item. A place or an
         organisation the item names, as our model wrote it; never catalog text."""
+        ordinary = self._ordinary_words()
+        out: list[str] = []
+        for word in re.findall(r"[^\W\d_]{4,}", self.name or ""):
+            if word[0].isupper() and word not in out and not ordinary(word):
+                out.append(word)
+        return out[:3]
+
+    def _ordinary_words(self) -> Callable[[str], bool]:
+        """Is a word of our name only its issuer, face value, currency or the kind of item?"""
         known = {w.casefold() for w in re.findall(r"[^\W\d_]+", f"{self.issuer} {self.denomination} "
                                                                     f"{self.currency} {self.unit}")}
         money = self.currency_pattern()
         stems = {k[:5] for k in known if len(k) >= 4}  # "Dollars" for "Dollar", "Hryven" for "hryven"
+        return lambda word: bool(word.casefold() in known or word.casefold()[:5] in stems
+                                 or (money and re.fullmatch(money + r"\w*", word, re.I))
+                                 or _NOTE_WORDS.search(word) or _COIN_WORDS.search(word))
+
+    def name_phrases(self) -> list[str]:
+        """The names of several words in our own identification's name, whole ("Brandenburger Tor", "Bank of England"):
+        capitalised words that stand together, with the small words between them; none of them its issuer, face value,
+        currency, year or the kind of item."""
+        ordinary = self._ordinary_words()
         out: list[str] = []
-        for word in re.findall(r"[^\W\d_]{4,}", self.name or ""):
-            if not word[0].isupper() or word.casefold() in known or word.casefold()[:5] in stems or word in out \
-                    or (money and re.fullmatch(money + r"\w*", word, re.I)) \
-                    or _NOTE_WORDS.search(word) or _COIN_WORDS.search(word):
-                continue
-            out.append(word)
+        for part in re.split(r"[^\w\s'’.-]|\d+", self.name or ""):
+            run: list[str] = []
+            for word in [*part.split(), ""]:  # "": the end of the part closes the run
+                name = bool(word) and word[0].isupper() and not ordinary(word)
+                if name or (run and word.casefold() in _JOINING):
+                    run.append(word)
+                    continue
+                while run and run[-1].casefold() in _JOINING:
+                    run.pop()
+                if 2 <= len(run) <= MAX_FEATURE_WORDS and " ".join(run) not in out:
+                    out.append(" ".join(run))
+                run = []
         return out[:3]
+
+    def query_features(self) -> list[str]:
+        """What the agent may choose a query's feature from: features(), a name of several words as one instead of its
+        single words."""
+        phrases = self.name_phrases()
+        parts = {w for p in phrases for w in p.split()}
+        return [*phrases, *(f for f in self.features() if f not in parts and f not in phrases)]
 
     def features(self) -> list[str]:
         """The identifying features the agent may put into a query (a name the item carries, a portrait, a motif, an
@@ -316,13 +351,13 @@ class ShopFacts:
         return out[:6]
 
     def feature_words(self, wanted: str) -> str:
-        """The agent's feature, if all its words come from one of features() (it may shorten one: "Ivan Mazepa" from
-        "Portrait of Ivan Mazepa"); "" otherwise."""
+        """The agent's feature, if all its words come from one of query_features() (it may shorten one: "Ivan Mazepa"
+        from "Portrait of Ivan Mazepa"); "" otherwise."""
         words = " ".join(str(wanted or "").split())
         folded = {w.casefold() for w in words.split()}
-        if not words or len(words) > 40 or len(folded) > 5:
+        if not words or len(words) > 40 or len(folded) > MAX_FEATURE_WORDS:
             return ""
-        for feature in self.features():
+        for feature in self.query_features():
             if folded <= {w.casefold().strip(".,") for w in feature.split()}:
                 return words
         return ""
@@ -432,7 +467,8 @@ class ShopFacts:
     def query(self, country: Country, language: str = "local", spelling: str = "", with_year: bool | str = True,
               with_reference: bool = True, feature: str = "") -> str:
         """with_year: a year strategy (year_options), or True for the default one, False for none. feature: words of
-        one of features() (checked by feature_words)."""
+        one of query_features() (checked by feature_words). The face value with its currency ("0 Euro") and the
+        feature ("Brandenburger Tor") are phrases: they stay whole, whatever else says one of their words."""
         english = language == "english" or country.lang == "en"
         if not spelling or _norm(spelling) not in {_norm(w) for w in self.spellings(country)}:
             known = self.known_currency()
@@ -448,13 +484,26 @@ class ShopFacts:
                 reference = f"P-{key[0]}{key[1].upper()}" if english else f"Pick {key[0]}{key[1].upper()}"
             else:
                 reference = f"KM# {key[0]}{key[1]}"
-        words = [self.issuer, self.value, spelling, year, reference, self.feature_words(feature), noun, buy]
+        *currency, unit = spelling.split() or [""]  # "Demo Dollar": "Demo" may be said already, "50 Dollar" is one phrase
+        issuer, feature = self._issuer_words(), self.feature_words(feature)
         seen, out = set(), []
-        for word in " ".join(w for w in words if w).split():
-            if word.casefold() not in seen:
-                seen.add(word.casefold())
-                out.append(word)
+        for part, whole in ((issuer, False), (" ".join(currency), False), (f"{self.value} {unit}".strip(), True),
+                            (year, False), (reference, False), (feature, True), (noun, False), (buy, False)):
+            words = [w for w in part.split() if whole or w.casefold() not in seen]
+            seen |= {w.casefold() for w in words}
+            out += words
         return " ".join(out)[:200]
+
+    def _issuer_words(self) -> str:
+        """The issuer, without the face value and the kind of item when its name repeats them ("Zero euro souvenir
+        notes" of a 0 euro note: "souvenir")."""
+        value = {*self.value.casefold().split(), *(["zero"] if 0 in self.amounts() else [])}
+        words = self.issuer.split()
+        if not words or words[0].casefold() not in value:
+            return self.issuer
+        ordinary = value | {w.casefold() for w in f"{self.unit} {self.currency}".split()}
+        return " ".join(w for w in words if w.casefold() not in ordinary
+                        and not _NOTE_WORDS.search(w) and not _COIN_WORDS.search(w))
 
     def price_code(self) -> str:
         """The item's own currency as prices write it (its face value is not a price)."""

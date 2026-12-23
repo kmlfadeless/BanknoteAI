@@ -189,7 +189,7 @@ class GoalJob:
                 "catalogue_reference_verified": item.facts.reference() is not None,
                 "our_years": item.facts.years or None,
                 "year_strategies": item.facts.year_options(),
-                "identifying_features": item.facts.features(),
+                "identifying_features": item.facts.query_features(),
                 "same_search_facts_as": self.shares_facts_with(item)}
 
     def shares_facts_with(self, item: GoalItem) -> list[int]:
