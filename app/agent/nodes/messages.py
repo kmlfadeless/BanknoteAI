@@ -294,7 +294,8 @@ def _sort_photos(found: list[list[vision.PhotoReading]], said: CriteriaUpdate, s
         -> tuple[list[list[vision.PhotoReading]], list[tuple[CriteriaUpdate, list[str]]], list[str]]:
     """The items on the photos beside the customer's words: those that fit; those only the customer can decide about, with
     the disputed fields; and what to say about the rest. settled: fields the customer has decided. Their words count
-    there, and against a photo that could only be guessed at."""
+    there. A photo read with low confidence is asked about too: the model says "low" for a whole photo, also when only the
+    year is missing on a clearly readable front."""
     fitting, open_, notes = [], [], []
     seen = [(group, vision.criteria_update([group])) for group in found]
     wrong = [evidence.disputes(said, one) for _, one in seen]
@@ -304,7 +305,7 @@ def _sort_photos(found: list[list[vision.PhotoReading]], said: CriteriaUpdate, s
             fitting.append(group)
             continue
         other_item = evidence.OTHER_ITEM & set(fields)
-        unsettled = [f for f in fields if f not in settled and vision.sure(group, f)]
+        unsettled = [f for f in fields if f not in settled]
         if unsettled and not one_fits and not other_item & settled:
             open_.append((one, unsettled))
         elif other_item or one_fits:
@@ -317,7 +318,7 @@ def _sort_photos(found: list[list[vision.PhotoReading]], said: CriteriaUpdate, s
 
 def _ask_which_is_right(state: SearchState, found: list[list[vision.PhotoReading]], words: _Words,
                         open_: list[tuple[CriteriaUpdate, list[str]]], notes: list[str]) -> dict:
-    """The photo and the words contradict each other and neither is a guess: no search until the customer has decided
+    """The photo and the words contradict each other and the customer is not unsure: no search until the customer has decided
     (`settle_photos`). Both are kept; nothing of them is applied yet."""
     fields = [f for f in evidence.DISPUTABLE if any(f in disputed for _, disputed in open_)]
     asked = {f: [one for one, disputed in open_ if f in disputed] for f in fields}

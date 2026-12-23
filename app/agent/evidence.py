@@ -23,7 +23,7 @@ from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, Identification, SearchCriteria
 from app.domain.denomination import (
     amount_only,
-    currencies_in,
+    currency_names,
     other_currency,
     same_unit,
     stated_value,
@@ -181,14 +181,19 @@ def _unit(facts: CriteriaUpdate) -> tuple[str | None, bool]:
     return facts.currency, False
 
 
+def _money_names(text: str | None) -> set[str]:
+    """`currency_names` without the words of a country: "Hungarian pengő" and "Hungarian forint" share only the country."""
+    return currency_names(text, _places)
+
+
 def _other_money(said: CriteriaUpdate, seen: CriteriaUpdate) -> bool:
     (ours, our_unit), (theirs, their_unit) = _unit(said), _unit(seen)
     if our_unit and their_unit:
-        return other_currency(currencies_in(ours), currencies_in(theirs), units=True)
+        return other_currency(_money_names(ours), _money_names(theirs), units=True)
     if not ours or not theirs:
         return False
-    return other_currency(currencies_in(ours) | currencies_in(said.currency),
-                          currencies_in(theirs) | currencies_in(seen.currency), units=False)
+    return other_currency(_money_names(ours) | _money_names(said.currency),
+                          _money_names(theirs) | _money_names(seen.currency), units=False)
 
 
 def disputes(said: CriteriaUpdate, seen: CriteriaUpdate) -> list[str]:

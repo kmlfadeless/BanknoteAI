@@ -58,14 +58,17 @@ description in the same way.
 | Both say the same, one more exactly ("1" / "1 ruble", "the 1960s" / 1961, "Russian" / Soviet Union) | the more exact one |
 | **They contradict each other** on country, face value, currency or year (`evidence.disputes`) | the customer is asked which is right, before any search |
 | The customer is unsure ("maybe Ukrainian") | the photo settles it. The amount and the currency are two facts: "maybe 50, but hryvnia for sure" is still asked about when the photo shows dollars |
-| The photo's reading is a guess (`confidence: low`) | the words count, and the reply says that the photo was left out |
+| The photo was read with low confidence | no difference: a contradiction is asked about. The model gives one confidence for the whole photo, and a clear front without a year is often "low" |
 | Two photos of two items, one fits the words | that one; the reply says that the other was left out |
 | The words cannot be used (another language, off topic, not read) | the photos alone, and the reply says so |
 | No photo can be read | the words alone, and the reply says why |
 
-Currencies are compared by our own table (`denomination.currencies_in`: names, spellings and some ISO codes). A name it
-does not know is no contradiction, nor is a currency next to a part of it (ruble and kopeks) when only one side states an
-amount.
+Currencies are compared by their names (`denomination.currency_names`, `other_currency`), so uncommon and historical ones
+need no list: two names that are not spelled alike are two currencies. Only irregular forms are listed ("yuan" and
+"renminbi", "leu" and "lei"). No difference is seen between a currency and a part of it (ruble and kopeks) when only one
+side states an amount, and nothing is compared for words that are no name ("old money"), another script or an unknown code.
+A name we get wrong costs one question. `tests/test_currency_names.py` measures both kinds of mistakes on
+`tests/fixtures/currency_names.json`, a set written without knowledge of this code.
 
 It costs one model call more than photos alone.
 

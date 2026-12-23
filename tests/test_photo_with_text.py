@@ -1,5 +1,5 @@
 """Photos and words sent together: one search from both. The photo adds what the words leave out; where the two contradict
-each other and neither is a guess, the customer is asked which is right; whatever is left out is said. Offline: scripted readings and analyses."""
+each other and the customer is not unsure, the customer is asked which is right; whatever is left out is said. Offline: scripted readings and analyses."""
 
 import io
 
@@ -169,6 +169,13 @@ def test_a_currency_the_photo_does_not_show_can_be_settled_either_way(asked):
     assert money(asked) == ("20 dollars", "Demo Dollar") and asked.state()["method"] == "photo"
 
 
+def test_a_currency_no_table_of_ours_knows_is_not_mixed_with_the_photos(asked):
+    reply = contradiction(asked, denomination="20 pengő", currency="pengő")
+    assert "**Currency:** Demo Dollar in the photo, pengő in your description" in texts(reply)[0]
+    asked.service.image_analyzer = FakeAnalyzer(blue=FIFTY.model_copy(update={"denomination": "20 pengo", "currency": None}))
+    assert not send(asked, "", ("blue",))["photo_question"]  # another spelling of the same name
+
+
 def test_the_customers_currency_leaves_the_whole_photo_out(asked):
     contradiction(asked, currency="hryvnia")
     reply = answer(asked, evidence.WORDS_RIGHT)
@@ -283,12 +290,29 @@ def test_a_later_photo_is_compared_with_the_words_before(asked):
     assert asked.state()["criteria"]["denomination"] == "20 dollars"
 
 
-# --- One of the two is unsure: no question, as before --------------------------------------------------------------------
-def test_a_guessed_photo_does_not_outweigh_the_words(asked):
-    asked.service.image_analyzer = FakeAnalyzer(red=FRONT.model_copy(update={"confidence": "low"}))
-    reply = contradiction(asked)
-    assert not reply["photo_question"] and texts(reply)[0] == replies.PHOTO_LEFT_OUT.format(seen=FRONT.title)
-    assert asked.state()["criteria"]["denomination"] == "50 dollars"
+# A clear front without a year was read with "low" confidence by the real model: the photo was dropped without a word.
+LOW = FRONT.model_copy(update={"confidence": "low", "year_from": 2004, "year_to": 2015})
+
+
+@pytest.mark.parametrize("said, line", [
+    (FIFTY_SAID, "Face value"), ({"currency": "hryvnia"}, "Currency"), ({"place": "Germany"}, "Country"),
+    ({"year_from": 1995, "year_to": 1995}, "Year")])
+def test_a_photo_read_with_low_confidence_is_asked_about_too(asked, said, line):
+    asked.service.image_analyzer = FakeAnalyzer(red=LOW.model_copy(update={"country": "Soviet Union"}))
+    reply = contradiction(asked, **said)
+    assert reply["photo_question"] and f"**{line}:**" in texts(reply)[0] and not asked.state().get("results")
+
+
+@pytest.mark.parametrize("text, value, left_out", [
+    (evidence.PHOTO_RIGHT, "20 dollars", False), (evidence.WORDS_RIGHT, "50 dollars", True)])
+def test_the_answer_about_a_photo_of_low_confidence_counts(asked, text, value, left_out):
+    asked.service.image_analyzer = FakeAnalyzer(red=LOW)
+    contradiction(asked)
+    answer(asked, text)
+    assert asked.state()["criteria"]["denomination"] == value and asked.state()["photo_left_out"] is left_out
+
+
+# --- The customer is unsure: no question, the photo settles it -----------------------------------------------------------
 
 
 @pytest.mark.parametrize("text, said", [
@@ -393,7 +417,10 @@ def shown(place="Russia", denomination="1 ruble", year_from=1961):
     ({"currency": "hryvnia", "unknown_fields": ["currency"]}, "Russia", []),
     # The same money, a part of it, or a name we do not know: no contradiction.
     ({"currency": "RUB"}, "Russia", []), ({"currency": "Soviet roubles"}, "Russia", []), ({"currency": "kopeks"}, "Russia", []),
-    ({"currency": "old money"}, "Russia", []),
+    ({"currency": "old money"}, "Russia", []), ({"currency": "Russian"}, "Russia", []), ({"currency": "рубли"}, "Russia", []),
+    # Not in any table of ours: compared by the spelling.
+    ({"denomination": "1 pengő"}, "Russia", ["currency"]), ({"currency": "Austrian kreutzers"}, "Russia", []),  # a part of one
+    ({"currency": "Ethiopian birr"}, "Russia", ["currency"]),
     ({"denomination": "5 rubles", "uncertain_fields": ["denomination"]}, "Russia", []),
     ({"denomination": "1"}, "Russia", []), ({"place": "Europe"}, "Russia", []), ({}, "Russia", []),
     ({"year_from": 1950, "year_to": 1959}, "Russia", ["period"]), ({"year_from": 1960, "year_to": 1969}, "Russia", []),
