@@ -277,7 +277,7 @@ lookup could verify what is asked."""
 @tool(args_schema=ItemArgs)
 def get_identification(number: int, *, config: RunnableConfig) -> dict:
     """What a listed item is (by its list number), according to our own identification: a hypothesis, not a \
-verified catalog fact."""
+verified catalog fact. `certainty` says how sure it is: keep that in the answer."""
     facts = tool_context(config).services.get("facts", {})
     if number not in facts:
         raise ToolRefused("get_identification", f"no item number {number} in the list shown")
@@ -296,7 +296,7 @@ def compare_identifications(numbers: list[int], *, config: RunnableConfig) -> di
     differ = {f: {n: rows[n].get(f) for n in numbers} for f in fields
               if len({str(rows[n].get(f)) for n in numbers}) > 1}
     unknown = {f: [n for n in numbers if not rows[n].get(f)] for f in fields}
-    return {"differences": differ, "unknown": {f: ns for f, ns in unknown.items() if ns},
+    return {"certainty": {n: facts[n].get("certainty") for n in numbers}, "differences": differ, "unknown": {f: ns for f, ns in unknown.items() if ns},
             "note": "These are our model's hypotheses, not verified catalog facts."}
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
 
 from app.agent import countries, overview, render, replies
@@ -13,7 +14,7 @@ from app.agent.periods import search_years
 from app.agent.render import say
 from app.agent.schemas import CurrencyOverview, ResultRef
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import PUBLISHED, criteria_of, drafted, last_customer_text
+from app.agent.state_view import PUBLISHED, criteria_of, drafted
 from app.domain.denomination import stated_value
 from app.services import evaluation, search_flow
 from app.services.dialogue import objective_of
@@ -27,12 +28,21 @@ def _country_codes(deps: Dependencies, text: str, year_from: int | None, year_to
     return deps.tools["find_country"].invoke({"text": text, "year_from": year_from, "year_to": year_to})["countries"]
 
 
+def _question(state: SearchState) -> str:
+    """What the customer asks: their last message, with the one before when we only asked for its place."""
+    messages = state["messages"]
+    asked = [n for n, m in enumerate(messages) if isinstance(m, HumanMessage)][-2:]
+    if len(asked) == 2 and any(m.content == replies.OVERVIEW_NEED_PLACE for m in messages[asked[0]:asked[1]]):
+        return "\n".join(str(messages[n].content) for n in asked)
+    return str(messages[asked[-1]].content) if asked else ""
+
+
 def name_currency(deps: Dependencies, state: SearchState) -> dict:
     """A currency in general: all its banknotes / coins in one list (app/agent/overview.py). Here our LLM names
     the currency, its country, years and notes; then ONE Numista request (`browse_currency`), the names and the
     pictures (`name_items`, `find_pictures`) and the list (`present_overview`)."""
     criteria = criteria_of(state)
-    info = deps.brain.overview(state["item_kind"], criteria, last_customer_text(state))
+    info = deps.brain.overview(state["item_kind"], criteria, _question(state))
     this_year = date.today().year
     if criteria.year_from and criteria.year_from == criteria.year_to \
             and "period" in objective_of(state).soft_fields():

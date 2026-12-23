@@ -366,8 +366,9 @@ Our model's hypotheses are results in their own right. A `ResultRef` has a `sour
   targeted lookup for that suggestion, its own catalogue number if the model gave one, else its country's page for
   its years; never a text search, never the other suggestions. An equivalent request made earlier in the chat
   costs nothing while its page is in short-term memory. The card is updated in place: same id, same number, the
-  matched record's N# and link, `checked` and `conflicts`, or "not found in the catalog". A record already listed
-  is not added twice. The saved row is updated, not duplicated. One check per suggestion.
+  matched record's N# and link, `checked` and `conflicts`, or "not found in the catalog". A record that contradicts
+  the suggestion or the customer's facts is never linked: the suggestion stays unverified and the reply says why. A
+  record already listed is not added twice. The saved row is updated, not duplicated. One check per suggestion.
 - **Saving**: an AI suggestion can be saved like any result. Its row keeps its status (`search_results.status`) and
   an empty N#. Found shows "Source: our AI's suggestion, not verified in the catalog", and removes it by its id.
 - **Pictures**: Commons files whose names fit the suggestion's claim (value, years, currency or country), with
@@ -831,13 +832,15 @@ and what code decides is in [agents.md](agents.md). The graph calls its own tool
 `answer_question` runs a LangChain `create_agent` (`app/agent/qa_agent.py`) with the middleware in
 `app/agent/middleware.py`. A general numismatic question while describing ("what does uncirculated mean?") is
 routed here too, with the conversation as it is (the question is not turned into a catalog search); details it
-states are kept first (`note_details`). Its context holds only our own data: list numbers, N#, our identification, the items
-the question is about, and a kept question.
+states are kept first (`note_details`). Its context holds only our own data: list numbers, whether there is a catalog
+record, our identification, the items the question is about, a kept question and, for every item, how certain it is
+(`evaluation.certainty`: an unverified AI suggestion, partly checked, contradicted). The certainty is in the short index
+too, so an answer without a tool call has it, and it asks the model to say so instead of stating a suggestion as a fact.
 
 | Hook | What it does |
 |---|---|
 | `before_model` | no items in the chat → answers "nothing found" and ends without calling the model (`jump_to: end`); not for a general question asked before any list (`QAContext.general`) |
-| `wrap_model_call` | system prompt with our instructions only; then a user message with JSON data: the titles of this chat's items, the chosen ones, the item(s) asked about and a kept question; then the last 20 messages; logs the time |
+| `wrap_model_call` | system prompt with our instructions only; then a user message with JSON data: the titles and certainty of this chat's items, the chosen ones, the item(s) asked about and a kept question; then the last 20 messages; logs the time |
 | `after_model` | an empty answer is replaced by a fallback message |
 | `wrap_tool_call` | **before the tool:** refuses item numbers that are not part of this chat; **after:** a failing tool, invalid arguments or an error of LangChain's tool node become a fixed code and text, never the exception; logs the time, only with tool names we know |
 | `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` | at most 5 model calls (then the graph's fixed reply) and 6 tool calls per answer |

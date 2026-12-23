@@ -119,7 +119,7 @@ Plugins (`app/plugins/`) add tools at start-up. `DEFAULT_PLUGINS = "calendar_yea
 | `search_catalog` | catalog | yes | runs ONE of our search options (country, description) |
 | `search_by_catalog_number` | catalog | yes | a catalog-number search (P-, KM#, N#) |
 | `browse_currency` | catalog | flag (the graph runs it) | a currency overview page |
-| `get_identification` | local | yes (QA) | our own identification of a listed item |
+| `get_identification` | local | yes (QA) | our own identification of a listed item and how certain it is (an unverified AI suggestion, a contradicted record) |
 | `compare_identifications` | local | yes (QA) | differences between listed items, our data only |
 | `analyze_photo` | model | flag (never a model) | the switch for search by photo; the photos are read in the upload step ([images.md](images.md)) |
 | `find_pictures` | external | flag (the graph runs it, app/tools/graph.py) | Wikimedia Commons pictures (and Smithsonian Open Access when configured) |

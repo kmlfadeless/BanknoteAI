@@ -66,7 +66,7 @@ def _goal_update(state: SearchState, job: goal_agent.GoalJob) -> dict:
 
 def _qa_facts(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """Our own facts per listed number, for get_identification (QA and goals agents)."""
-    return {n: {"catalog_record": bool(r.numista_id), "found_by": r.found_by, "confidence": r.confidence,
+    return {n: {"certainty": evaluation.certainty(r), "catalog_record": bool(r.numista_id), "found_by": r.found_by, "confidence": r.confidence,
                 "verification": r.verification, "verification_means": evaluation.VERIFICATION_MEANS,
                 "theme_status": r.theme_status,
                 "our_identification": evaluation.stated_identification(

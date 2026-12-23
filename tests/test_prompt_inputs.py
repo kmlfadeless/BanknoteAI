@@ -106,7 +106,7 @@ def brain_inputs():
             "banknote", CRITERIA, getattr(prompts, reason), ("period",)))
     for kind in ("banknote", "coin"):
         yield "identify_" + kind, ask(lambda b, kind=kind: b.identify(kind, CRITERIA, known, "a red note"), cut_off())
-        yield "overview_" + kind, ask(lambda b, kind=kind: b.overview(kind, CRITERIA), cut_off())
+        yield "overview_" + kind, ask(lambda b, kind=kind: b.overview(kind, CRITERIA, "a red note"), cut_off())
     yield "identify_thematic", ask(lambda b: b.identify("coin", CRITERIA, themes, "ships"))
     yield "identify_thematic_excluding", ask(
         lambda b: b.identify("coin", CRITERIA, themes | {"excluded_themes": ["war", "trains"]}, "ships"))
@@ -227,6 +227,7 @@ def test_text_of_the_customer_never_reaches_a_system_prompt(monkeypatch):
                          "asked": [ATTACK]}),
     lambda b: b.identify("coin", CRITERIA, {"mode": "thematic_search", "themes": [ATTACK],
                                             "excluded_themes": [ATTACK]}, ATTACK),
+    lambda b: b.overview("coin", CRITERIA, ATTACK),
     lambda b: b.history("coin", [{"number": 1, "name": ATTACK}], detail=True),
     lambda b: b.judge_offers({"issuer": ATTACK}, [{"id": 1, "title": ATTACK, "snippet": ATTACK}])])
 def test_arguments_with_an_attack_arrive_as_data(call):

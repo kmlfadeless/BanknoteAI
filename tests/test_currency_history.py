@@ -53,6 +53,17 @@ def test_a_history_shows_every_currency_in_order_from_one_request(chat, monkeypa
     assert len(requests) == 1 and "3 Rubles" not in [r["id"] for r in chat.state()["results"]]
 
 
+def test_the_question_is_kept_while_we_ask_for_the_country(chat, monkeypatch):
+    chat.start()
+    chat.say("What currencies has my country used?", intent="overview", criteria_update={})
+    monkeypatch.setattr(chat.catalog, "browse", lambda *args, **kwargs: list(PAGE))
+    chat.brain.overview_info = HISTORY
+    chat.say("Ukraine", intent="overview", criteria_update={"place": "Ukraine"})
+    assert chat.brain.overview_question == "What currencies has my country used?\nUkraine"
+    chat.say("And hryvnia notes?", intent="overview", criteria_update={"currency": "hryvnia"})
+    assert chat.brain.overview_question == "And hryvnia notes?"  # an earlier question is not asked again
+
+
 def test_a_currency_the_page_does_not_show_is_said_and_never_filled_in(chat, monkeypatch):
     message, state, _ = asked(chat, monkeypatch, HISTORY, [i for i in PAGE if "Hryven" in i.id])
     assert "shows no banknotes of the Karbovanets" in message["text"]

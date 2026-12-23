@@ -95,11 +95,11 @@
   "overview_banknote": [
    [
     "system bf2148629c8a3a53c9a512381f087d33c5343f200af14abb007af6aba605ad93",
-    "human 776970b70e0528e8f4eae26ba83ab679c858f71dc6a9c4c182e6dc22208b65b5"
+    "human cc2a1a7ea358aced4b96724c3d7363390a0de041566d55f1f8e8574596f51671"
    ],
    [
     "system c3e93cfdca8384938f26122d3c76a97d2c31d7ddc2b05d6b4111e60d56f3ba47",
-    "human 776970b70e0528e8f4eae26ba83ab679c858f71dc6a9c4c182e6dc22208b65b5"
+    "human cc2a1a7ea358aced4b96724c3d7363390a0de041566d55f1f8e8574596f51671"
    ]
   ],
   "identify_coin": [
@@ -115,11 +115,11 @@
   "overview_coin": [
    [
     "system ba68616bb1a33531d36678b65ded970d4d9888706a3290eeb75e13bfd1148b95",
-    "human 776970b70e0528e8f4eae26ba83ab679c858f71dc6a9c4c182e6dc22208b65b5"
+    "human cc2a1a7ea358aced4b96724c3d7363390a0de041566d55f1f8e8574596f51671"
    ],
    [
     "system 1aad0a277a7910103ce23d03e97b105a0ed646cf6b7ce28e65a71f43a1c95376",
-    "human 776970b70e0528e8f4eae26ba83ab679c858f71dc6a9c4c182e6dc22208b65b5"
+    "human cc2a1a7ea358aced4b96724c3d7363390a0de041566d55f1f8e8574596f51671"
    ]
   ],
   "identify_thematic": [
@@ -233,28 +233,28 @@
   "qa_no_list": [
    [
     "system bb26b5205bbfa2ff7e8ac84f6ecabc83ca7a364e706757baf47f31fc71fe3b0a",
-    "human e3d42c6d6f944a8eb7701a9fe73506a6f868f7ae2ca324621926e7ddd634cd5c",
+    "human b6e8ff695b9f827060f473b390a8adf5249617279dc83331b35c96f48aec9d37",
     "human 3257af6cec5c88988dc11ff975bdad51cb540fe88996b7ce6a342bd6a9ff84f3"
    ]
   ],
   "qa_no_shops": [
    [
     "system 27629e20c750e86fae5f0d645c8239134a81088966faa8ec39c512d49f45cc1a",
-    "human e3d42c6d6f944a8eb7701a9fe73506a6f868f7ae2ca324621926e7ddd634cd5c",
+    "human b6e8ff695b9f827060f473b390a8adf5249617279dc83331b35c96f48aec9d37",
     "human 3257af6cec5c88988dc11ff975bdad51cb540fe88996b7ce6a342bd6a9ff84f3"
    ]
   ],
   "qa_one_shop": [
    [
     "system b8135d32ce3e2289cf1ad35a1c8d0a6bb41c753e0a310d698e02b3e28ca37165",
-    "human e3d42c6d6f944a8eb7701a9fe73506a6f868f7ae2ca324621926e7ddd634cd5c",
+    "human b6e8ff695b9f827060f473b390a8adf5249617279dc83331b35c96f48aec9d37",
     "human 3257af6cec5c88988dc11ff975bdad51cb540fe88996b7ce6a342bd6a9ff84f3"
    ]
   ],
   "qa_two_shops": [
    [
     "system cb58b0e56480b5091a3703f79ce6b554cccd357993f02b8c82d85ead3b95e857",
-    "human 5f1276f88ab6707c4fd567aad1c361ec7dfcdaf0a922c73b4ebe345b75949cf5",
+    "human 5009b5f202f909f25ceabc4061b095d497d7e32332187d29d05eb693877fd48a",
     "human 3257af6cec5c88988dc11ff975bdad51cb540fe88996b7ce6a342bd6a9ff84f3"
    ]
   ]

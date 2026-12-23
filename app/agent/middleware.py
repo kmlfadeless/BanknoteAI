@@ -86,9 +86,9 @@ class QAContext:
                           ensure_ascii=False)
 
     def index(self) -> dict[int, dict[str, Any]]:
-        """The short item index: number, catalog record yes/no and our title. Details: tools,
-        on demand."""
-        return {n: {"catalog_record": bool(f.get("catalog_record")),
+        """The short item index: number, catalog record yes/no, how sure it is (an answer without a tool call must keep
+        that too) and our title. Details: tools, on demand."""
+        return {n: {"catalog_record": bool(f.get("catalog_record")), "certainty": f.get("certainty"),
                     "our_title": (f.get("our_identification") or {}).get("title")}
                 for n, f in self.facts.items()}
 

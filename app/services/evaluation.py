@@ -59,6 +59,20 @@ VERIFICATION_MEANS = ("verified: nothing the customer described conflicts with t
                       "years or catalogue number")
 
 
+def certainty(ref: ResultRef) -> str:
+    """How sure what we say about a listed result is, in words the question-answering agent must keep in its answer."""
+    if ref.verification == "contradicted":
+        return "contradicted: the catalog record differs from what the customer described; say so, never call it a match"
+    if ref.ai_only:
+        return ("unverified AI suggestion: no catalog record confirms that this item exists as described; say so in the "
+                "answer, never state it as what the item is")
+    if ref.verification == "verified":
+        return "the catalog record fits what the customer described; the exact issue and design are not confirmed"
+    if ref.verification == "partially_verified":
+        return "partly checked: the catalog record confirms only some of what the customer described; say so"
+    return "not checked against the customer's description; say so"
+
+
 def stated_identification(ref: ResultRef, item: ItemDetails | None) -> dict | None:
     """Our identification of a listed result as the question-answering agent may state it. A Pick or KM number from
     our model is its recollection: on a catalog record it stays only when the record itself carries the same number

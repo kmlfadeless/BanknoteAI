@@ -15,7 +15,7 @@ https://banknote.lozhkin.dev runs the version of `main` that was deployed last (
 | Search by description | Free text in English: country, value, currency, years, colours, inscriptions (also quoted in other scripts), what is depicted. Local code resolves countries, historical issuers and periods; one question is asked when its answer would change the search. |
 | Search by catalogue number | Pick (P-222), Krause (KM# 123) and Numista (N# 201951) numbers. |
 | Search by photo | One or two photos, for example the front and the back. A vision model reads them, the search runs as for a description, and OpenCV compares the photo with catalogue pictures locally ([images.md](images.md)). |
-| Themes and overviews | Searches by motif ("steam locomotives"), with exclusions, and an overview of a country's currency. |
+| Themes and overviews | Searches by motif ("steam locomotives") or by a broad theme ("animals, but not birds"), with exclusions; an overview of a country's currency, or of the several it has used. |
 | Ranked results | Each match is labelled strong, tentative, ambiguous or weak, with the reasons. When a search is unclear, a review step decides once: one more search, one question, or show the results. |
 | Follow-up | **Confirm match**, **Not this one**, **More details**, **Check in catalog**, **One more search**, and free questions about the listed results. |
 

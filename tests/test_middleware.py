@@ -16,7 +16,7 @@ class FakeToolModel(GenericFakeChatModel):
         return self
 
 
-FACTS = {2: {"catalog_record": True,
+FACTS = {2: {"catalog_record": True, "certainty": "partly checked",
              "our_identification": {"title": "20 Demo Dollars 2003", "country": "Demo Republic"}}}
 
 
@@ -86,7 +86,7 @@ def test_the_model_gets_a_short_index_as_data_and_the_tools_follow_the_switches(
     run([], model=RecordingModel(messages=iter([AIMessage("ok")])))
     assert "search_issuer_knowledge" in RecordingModel.offered[0] and "get_identification" in RecordingModel.offered[0]
     assert json.loads(RecordingModel.data[0])["items_by_number"]["2"] == {
-        "catalog_record": True, "our_title": "20 Demo Dollars 2003"}  # the rest through the tools
+        "catalog_record": True, "certainty": "partly checked", "our_title": "20 Demo Dollars 2003"}  # the rest through the tools
     assert "20 Demo Dollars" not in RecordingModel.prompts[0]
     RecordingModel.offered = []
     run([], model=RecordingModel(messages=iter([AIMessage("ok")])), enabled=frozenset({"get_identification"}))
