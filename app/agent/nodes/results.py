@@ -9,13 +9,13 @@ from app.agent import countries, render, replies
 from app.agent.catalog import record_url
 from app.agent.dependencies import Dependencies, has_goals, tools_on
 from app.agent.render import say
-from app.agent.schemas import CriteriaUpdate, ResultRef
+from app.agent.schemas import ResultRef
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
 from app.agent.state_view import (AFTER_RESULTS, PUBLISHED, analysis_of, criteria_of, drafted, on_screen, plans_left,
                                   shown)
 from app.domain.denomination import written_unit
 from app.domain.objective import SearchMode
-from app.services import dialogue, search_flow, search_results, selection
+from app.services import search_flow, search_results, selection
 from app.services.dialogue import objective_of
 
 
@@ -114,32 +114,48 @@ def verify_candidate(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
             "verify_number": None}
 
 
-def _picked_by(state: SearchState) -> str:
-    """The details an item was picked by, in the customer's own values: "1000 yen, 2004"."""
-    criteria, stated = criteria_of(state), dialogue.stated_fields(analysis_of(state).criteria_update or CriteriaUpdate())
+def _facts(state: SearchState, fields: list[str]) -> str:
+    """These details in the customer's own values: "1000 yen, 2004"."""
+    criteria = criteria_of(state)
     years = "-".join(str(y) for y in dict.fromkeys((criteria.year_from, criteria.year_to)) if y)
     values = {"denomination": criteria.denomination, "currency": criteria.currency, "period": years,
               "country": ", ".join(countries.name_of(c) for c in criteria.countries)}
-    return ", ".join(v for name, v in values.items() if name in stated and v)
+    return ", ".join(v for name, v in values.items() if name in fields and v)
+
+
+def _which(state: SearchState, choice: selection.Choice | None, listed: dict[int, ResultRef]) -> dict:
+    """No single item is meant for sure: ask, about the items in question only. Nothing chosen before changes."""
+    out: dict = {"mine_number": None}
+    if choice and choice.disputed:
+        out["dialogue"] = {**(state.get("dialogue") or {}), "pick_conflict": [*choice.stated, *choice.disputed]}
+        text = replies.pick_conflict(choice.latest, _facts(state, choice.stated), _facts(state, choice.disputed),
+                                     choice.earlier)
+    elif choice and len(choice.numbers) == 1:
+        text = replies.MAY_BE_THIS.format(number=choice.numbers[0], what=_facts(state, choice.stated))
+    elif choice and 1 < len(choice.numbers) < len(listed):
+        text = replies.WHICH_OF_THESE.format(count=len(choice.numbers), what=_facts(state, choice.stated),
+                                             numbers=replies.listed_numbers(choice.numbers))
+    else:
+        text = replies.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))
+    return {**say(text), **out}
 
 
 def mark_mine(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """"This is mine" (identification) or "Save" (thematic): a button (program logic, no LLM) or a message.
-    An item picked by its details ("the 1000 yen one") is the one that fits them; of several, only those are asked about.
+    An item picked by its details ("the 1000 yen one") is the one that fits them and everything said before; of several,
+    only those are asked about, and one that contradicts an earlier detail is asked about, never chosen.
     Identification: Found keeps only those items. Thematic: each saved item is added to Found."""
     listed = shown(state)
     numbers = [state["mine_number"]] if state.get("mine_number") else analysis_of(state).selected_numbers
-    if len(listed) == 1 and not numbers:
-        numbers = list(listed)  # "this is it" about the only item
     mine = [listed[n] for n in dict.fromkeys(numbers) if n in listed]
-    fitting = selection.on_the_list(deps, state, runtime.context.chat_id) or [] if not mine else []
-    if len(fitting) == 1:
-        mine = [listed[fitting[0]]]
-    elif 1 < len(fitting) < len(listed):
-        return {**say(replies.WHICH_OF_THESE.format(count=len(fitting), what=_picked_by(state), numbers=", ".join(
-            map(str, fitting[:-1])) + f" and {fitting[-1]}")), "mine_number": None}
     if not mine:
-        return {**say(replies.WHICH_IS_YOURS.format(numbers=", ".join(map(str, listed)))), "mine_number": None}
+        choice = selection.on_the_list(deps, state, runtime.context.chat_id)
+        if choice is None and len(listed) == 1 and not numbers:
+            mine = list(listed.values())  # "this is it" about the only item
+        elif choice and len(choice.numbers) == 1 and choice.certain:
+            mine = [listed[choice.numbers[0]]]
+        else:
+            return _which(state, choice, listed)
     thematic = objective_of(state).mode == SearchMode.THEMATIC_SEARCH
     chosen = [ref.id for ref in mine]
     if thematic:  # added to what was saved before (also from earlier lists)

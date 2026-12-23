@@ -199,12 +199,24 @@ def note_details(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCo
     """A message after a list that selects, asks, compares or asks for more AND states details ("number 2 is
     close, but mine is 50"): the details are kept (they are never lost to the routing), then the message's own
     intent is handled. A new search follows only "more results" with a material change, and an item picked by details
-    that none on the list has ("the 5000 yen one")."""
+    that none on the list has ("the 5000 yen one"). A detail repeated after we asked which of two is right
+    (`replies.pick_conflict`) answers that: the other one is withdrawn."""
     result, turn = apply_message(deps, state, scan_text=False)
     analysis = analysis_of(state)
     research = analysis.intent == "request_more_results" and turn.material
-    if analysis.intent == "select" and turn.material and not set(analysis.selected_numbers) & set(on_screen(state)):
-        research = selection.on_the_list(deps, {**state, **result}, runtime.context.chat_id) == []
+    if analysis.intent == "select" and not set(analysis.selected_numbers) & set(on_screen(state)):
+        criteria = selection.one_currency(turn.criteria, analysis.criteria_update)
+        result["criteria"] = criteria.model_dump()
+        conflict = (state.get("dialogue") or {}).get("pick_conflict") or []
+        if wrong := selection.overruled(conflict, analysis.criteria_update, turn.changes.get("added", [])):
+            changes: dict = {"withdrawn": [], "unknown": []}
+            criteria = dialogue.withdraw_fields(turn.objective, criteria, wrong, changes)
+            result |= {"criteria": criteria.model_dump(), "objective": turn.objective.model_dump(mode="json"),
+                       "identifications": []}
+            result["dialogue"] |= {"turn": {**turn.changes, "withdrawn": changes["withdrawn"]},
+                                   "statuses": dialogue.statuses(turn.objective, criteria)}
+        choice = selection.on_the_list(deps, {**state, **result}, runtime.context.chat_id) if turn.material else None
+        research = choice is not None and choice.none_fits
     result["dialogue"] |= {"kept_for": analysis_of(state).intent, "search_again": research}
     if research:
         result |= {"selected_item_ids": [], "pending_question": None}

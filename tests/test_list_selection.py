@@ -15,11 +15,11 @@ NOTES = [side_note("y1-old", "Japan", "1000", "Yen", "1984-2004", title="1000 Ye
 YEN = CurrencyOverview(country="Japan", currency="Yen", catalog_words=["Yen"], year_from=1984)
 
 
-def overview(fx, notes=NOTES):
+def overview(fx, notes=NOTES, info=YEN, place="Japanese"):
     fx.use(SyntheticCatalog(notes))
-    fx.brain.overview_info = YEN
+    fx.brain.overview_info = info
     fx.start()
-    fx.say("Show me modern Japanese banknotes", intent="overview", criteria_update={"place": "Japanese"})
+    fx.say(f"Show me modern {place} banknotes", intent="overview", criteria_update={"place": place})
     return {r["id"]: r["number"] for r in fx.state()["results"]}
 
 
@@ -100,11 +100,138 @@ LIST = {1: (ref(1, "100 Karbovantsiv 1992", value="100 Karbovantsiv", currency="
 def test_what_is_compared_without_the_catalog_record(update, codes, expected):
     given = CriteriaUpdate(**update)
     criteria = SearchCriteria(countries=codes).merged(given)
-    assert selection.described(LIST, given, criteria, SearchObjective()) == expected
+    choice = selection.described(LIST, given, criteria, SearchObjective())
+    assert (choice and choice.numbers) == expected and (choice is None or (choice.certain and not choice.disputed))
 
 
 def test_an_item_we_know_nothing_of_is_never_ruled_out():
     """Then the fitting one is not the only one it could be: a question, never a guess."""
     given = CriteriaUpdate(currency="hryvnia")
     items = {**LIST, 4: (ref(4), None)}
-    assert selection.described(items, given, SearchCriteria().merged(given), SearchObjective()) == [2, 4]
+    assert selection.described(items, given, SearchCriteria().merged(given), SearchObjective()).numbers == [2, 4]
+
+
+# --- A detail that contradicts what was said before -------------------------------------------------------------------
+OLD, NEW, FIVE = NOTES[0], NOTES[1], side_note("y5-2010", "Japan", "5000", "Yen", "2010", title="5000 Yen")
+
+
+def narrowed(fx):
+    """Two 1000 yen notes (1984-2004, 2024) and one 5000 yen note (2010); an earlier choice is in Found."""
+    numbers = overview(fx, [OLD, NEW, FIVE])
+    fx.say("number one", intent="select", selected_numbers=[numbers["y1-old"]])
+    pick(fx, "the 1000 yen one", denomination="1000 yen")
+    said = pick(fx, "the 2010 one", year_from=2010, year_to=2010)["text"]
+    return numbers, said
+
+
+def chosen(fx):
+    [entry] = fx.service.found("user-1")
+    return [i.item_id for i in entry.items], fx.state()["selected_item_ids"]
+
+
+def test_a_later_detail_never_chooses_an_item_that_contradicts_an_earlier_one(bx):
+    numbers, said = narrowed(bx)
+    old, new = sorted((numbers["y1-old"], numbers["y1-new"]))
+    assert f"Number {numbers['y5-2010']} fits **2010**, but contradicts what you told me before: **1000 yen**." in said
+    assert f"Numbers {old} and {new} fit that. I haven't chosen any." in said
+    assert chosen(bx) == (["y1-old"], ["y1-old"])  # Found and the earlier choice are as they were
+    assert bx.state()["criteria"]["denomination"] == "1000 yen" and not bx.state()["dialogue"]["search_again"]
+
+
+@pytest.mark.parametrize("text, update, expected", [
+    ("sorry, 5000 yen", {"denomination": "5000 yen"}, "y5-2010"),  # corrects the face value
+    ("the 2010 one", {"year_from": 2010, "year_to": 2010}, "y5-2010"),  # insists on the year: not 1000 yen
+    ("the 2024 one", {"year_from": 2024, "year_to": 2024}, "y1-new"),  # corrects the year
+    ("the 5000 yen one from 2010", {"denomination": "5000 yen", "year_from": 2010, "year_to": 2010}, "y5-2010")])
+def test_the_answer_to_the_conflict_decides(bx, text, update, expected):
+    narrowed(bx)
+    before = requests(bx)
+    pick(bx, text, **update)
+    assert chosen(bx) == ([expected], [expected]) and requests(bx) == before
+
+
+def test_a_number_answers_the_conflict(bx):
+    numbers, _ = narrowed(bx)
+    bx.say("number three", intent="select", selected_numbers=[numbers["y5-2010"]])
+    assert chosen(bx)[1] == ["y5-2010"]
+
+
+def test_repeating_the_earlier_detail_withdraws_the_later_one(bx):
+    numbers, _ = narrowed(bx)
+    said = pick(bx, "the 1000 yen one", denomination="1000 yen")["text"]
+    assert "2 items on the list fit **1000 yen**" in said and not bx.state()["criteria"]["year_from"]
+    pick(bx, "the 2024 one", year_from=2024, year_to=2024)
+    assert chosen(bx)[1] == ["y1-new"]
+
+
+def test_a_corrected_detail_replaces_its_earlier_value(bx):
+    overview(bx, [OLD, NEW, FIVE])
+    pick(bx, "the 1000 yen one", denomination="1000 yen")
+    pick(bx, "no, the 5000 yen one", denomination="5000 yen")
+    assert chosen(bx)[1] == ["y5-2010"]
+
+
+def test_several_items_that_contradict_an_earlier_detail_are_no_match_either(bx):
+    numbers = overview(bx, [OLD, FIVE, side_note("y10-2010", "Japan", "10000", "Yen", "2010", title="10000 Yen")])
+    pick(bx, "the 1000 yen one", denomination="1000 yen")
+    assert bx.state()["selected_item_ids"] == ["y1-old"]
+    said = pick(bx, "the 2010 one", year_from=2010, year_to=2010)["text"]
+    five, ten = sorted((numbers["y5-2010"], numbers["y10-2010"]))
+    assert f"Numbers {five} and {ten} fit **2010**, but contradict" in said and chosen(bx)[1] == ["y1-old"]
+
+
+def test_the_only_item_of_a_list_is_chosen_by_details_that_fit_it(bx):
+    overview(bx, [FIVE])
+    pick(bx, "the 5000 yen one from 2010", denomination="5000 yen", year_from=2010, year_to=2010)
+    assert chosen(bx)[1] == ["y5-2010"]
+
+
+def test_a_replaced_currency_never_comes_back(bx):
+    notes = [side_note("k", "Ukraine", "100", "Karbovanets", "1992", title="100 Karbovantsiv"),
+             side_note("h1", "Ukraine", "100", "Hryvnia", "2014", title="100 Hryven"),
+             side_note("h2", "Ukraine", "100", "Hryvnia", "2019", title="100 Hryven")]
+    both = CurrencyOverview(country="Ukraine", currency="Karbovanets and hryvnia", year_from=1991,
+                            catalog_words=["Karbovantsiv", "Hryven"])
+    numbers = overview(bx, notes, both, "Ukrainian")
+    pick(bx, "the 100 karbovanets one", denomination="100 karbovanets")
+    assert chosen(bx)[1] == ["k"]
+    pick(bx, "sorry, hryvnia", currency="hryvnia")  # two of them
+    said = pick(bx, "the 1992 one", year_from=1992, year_to=1992)["text"]
+    assert f"Number {numbers['k']} fits **1992**, but contradicts what you told me before: **hryvnia**" in said
+    assert chosen(bx)[1] == ["k"] and bx.state()["criteria"]["denomination"] == "100"
+
+
+def choice(items, known, objective=None, **update):
+    given = CriteriaUpdate(**update)
+    return selection.described(items, given, SearchCriteria(**known).merged(given), objective or SearchObjective())
+
+
+@pytest.mark.parametrize("known, update, numbers, disputed", [
+    ({"countries": ["pl"]}, {"denomination": "100 hryvnia"}, [], ["country"]),
+    ({"currency": "karbovanets"}, {"year_from": 2015, "year_to": 2015}, [], ["currency"]),
+    ({"year_from": 1992, "year_to": 1992}, {"currency": "hryvnia"}, [], ["period"]),
+    ({"year_from": 1990, "year_to": 2000, "approximate_years": True}, {"currency": "hryvnia"}, [2], []),  # a guess
+    ({"denomination": "100 karbovanets"}, {"currency": "hryvnia"}, [2], []),  # the currency is corrected, not the 100
+    ({"currency": "karbovanets"}, {"denomination": "100 hryvnia"}, [2], []),
+    ({"denomination": "100 karbovanets"}, {"year_from": 2015, "year_to": 2015}, [], ["denomination"])])
+def test_required_facts_stay_required(known, update, numbers, disputed):
+    found = choice(LIST, known, **update)
+    assert found.numbers == numbers and found.disputed == disputed
+
+
+def test_a_fact_the_customer_is_unsure_of_rules_nothing_out():
+    unsure = SearchObjective(statuses={"currency": "uncertain"})
+    assert choice(LIST, {"currency": "karbovanets"}, unsure, year_from=2015, year_to=2015).numbers == [2]
+
+
+def test_an_earlier_country_is_read_as_widely_as_the_search_read_it():
+    """A list of "Russian" notes also has Soviet ones: naming one by its value is no contradiction."""
+    items = {1: (ref(1, "1 Ruble 1961", "Soviet Union", "1 Ruble", "ruble", (1961, 1961)), None),
+             2: (ref(2, "5 Rubles 1997", "Russia", "5 Rubles", "ruble", (1997, 1997)), None)}
+    assert choice(items, {"countries": ["ru"]}, denomination="1 ruble").numbers == [1]
+
+
+def test_an_item_left_over_only_because_little_is_known_of_it_is_not_chosen():
+    items = {2: LIST[2], 4: (ref(4), None)}
+    found = choice(items, {"denomination": "200"}, year_from=2015, year_to=2015)
+    assert found.numbers == [4] and not found.certain

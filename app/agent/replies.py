@@ -103,8 +103,28 @@ MINE_SAVED_GOALS = "Confirmed: {names}. Your **Found** list now keeps just that.
 
 WHICH_IS_YOURS = "Which one is yours? Press **Confirm match** under it, or tell me its number ({numbers})."
 
-WHICH_OF_THESE = ("{count} items on the list fit **{what}**: numbers {numbers}. Which one do you mean? Tell me its number, or "
+WHICH_OF_THESE = ("{count} items on the list fit **{what}**: {numbers}. Which one do you mean? Tell me its number, or "
                   "a detail that sets it apart, such as the year.")
+
+MAY_BE_THIS = ("Number {number} may be the one, but I can't check that it fits **{what}**, so I haven't chosen it. "
+               "If it is yours, tell me its number.")
+
+
+def listed_numbers(numbers: list[int]) -> str:
+    """"number 3", "numbers 1, 2 and 4"."""
+    if len(numbers) == 1:
+        return f"number {numbers[0]}"
+    return f"numbers {', '.join(map(str, numbers[:-1]))} and {numbers[-1]}"
+
+
+def pick_conflict(latest: list[int], now: str, before: str, earlier: list[int]) -> str:
+    """A detail that picks an item which contradicts what the customer said before."""
+    one = len(latest) == 1
+    text = (f"{listed_numbers(latest).capitalize()} {'fits' if one else 'fit'} **{now}**, but "
+            f"{'contradicts' if one else 'contradict'} what you told me before: **{before}**.")
+    if earlier:
+        text += f" {listed_numbers(earlier).capitalize()} {'fits' if len(earlier) == 1 else 'fit'} that."
+    return text + " I haven't chosen any. Which one do you mean? Tell me its number, or which of these details is right."
 
 EXPIRED = ("(The catalog details are only kept while the chat is active. Without them, names and years shown are our "
            "AI's estimate. Open **More details** to see an item's catalog details again.)")
