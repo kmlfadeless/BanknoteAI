@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import re
+
 from app.agent import countries, evidence, render, replies, vision
 from app.agent.dependencies import Dependencies
 from app.agent.llm import criteria_facts
@@ -11,7 +13,7 @@ from app.agent.render import say
 from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis, SearchCriteria
 from app.agent.state import SearchState
 from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
-from app.domain.denomination import face_value
+from app.domain.denomination import stated_value
 from app.domain.objective import SearchMode
 from app.services import dialogue
 from app.services.dialogue import objective_of
@@ -80,7 +82,7 @@ def _place_codes(text: str) -> list[str]:
 def _zero_euro_scope(criteria: SearchCriteria) -> bool:
     """Is the search about zero euro souvenir notes (their issuer, or a face value of 0 euro)?"""
     money = f"{criteria.currency or ''} {criteria.denomination or ''}".lower()
-    return countries.ZERO_EURO in criteria.countries or (face_value(criteria.denomination) == 0 and "euro" in money)
+    return countries.ZERO_EURO in criteria.countries or (stated_value(criteria.denomination) == 0 and "euro" in money)
 
 
 def with_period(before: SearchCriteria, criteria: SearchCriteria, update: CriteriaUpdate) -> SearchCriteria:
@@ -96,7 +98,8 @@ def with_period(before: SearchCriteria, criteria: SearchCriteria, update: Criter
 
 def named_places(deps: Dependencies, criteria: SearchCriteria, update: CriteriaUpdate, said: str | None) -> dict:
     """Where the item is from, by our country finder: the issuer as the analyzer read it, or as a safeguard a country
-    in the customer's own words (said) that the reading left out. A misspelling is corrected when nothing is found."""
+    in the customer's own words (said) that the reading left out. A misspelling is corrected when nothing is found, in a
+    whole message only where a place is said ("from Ukrane"): any other word may just look like a country."""
     words = update.place
     if not words and said is not None and not (update.bought_in or update.not_place):
         words = said
@@ -104,7 +107,9 @@ def named_places(deps: Dependencies, criteria: SearchCriteria, update: CriteriaU
         return {"countries": [], "related_countries": [], "regions": []}
     places = _find_places(deps, words, criteria)
     if not (places["countries"] or places["regions"]):
-        places = _fuzzy_place(words, criteria) or places  # "Ukrane"
+        spelt = words if words == update.place or len(words.split()) == 1 \
+            else " ".join(re.findall(r"\bfrom\s+(?:the\s+)?([^\W\d_]+)", words, re.IGNORECASE))
+        places = _fuzzy_place(spelt, criteria) or places  # "Ukrane"
     return places
 
 

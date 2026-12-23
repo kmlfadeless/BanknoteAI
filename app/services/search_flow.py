@@ -19,10 +19,11 @@ from collections import Counter
 from collections.abc import Callable
 
 from app.agent import countries, lookup, replies
-from app.agent.catalog import CatalogError, numista_url
+from app.agent.catalog import CatalogError, base_number, catalog_number, numista_url
+from app.agent.periods import search_years
 from app.agent.schemas import Identification, ItemDetails, ResultRef, SearchCriteria
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN
-from app.domain.denomination import stated_value
+from app.domain.denomination import names_meet, same_unit, stated_value, unit_of
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import shows
 from app.knowledge import themes as theme_data
@@ -179,12 +180,15 @@ def rejection_basis(criteria: SearchCriteria) -> dict[str, list[str]]:
             return [a for v in value for a in atoms(v)]
         return [] if value in (None, "") else [str(value).casefold()]
 
-    return {name: found for name, value in dialogue.values_of(criteria).items() if (found := atoms(value))}
+    found = {name: values for name, value in dialogue.values_of(criteria).items() if (values := atoms(value))}
+    years = [str(y) for y in search_years(criteria.year_from, criteria.year_to, criteria.era) if y]
+    return found | ({YEARS: years} if years else {})
 
 
 # Kept with a rejection of a whole currency overview ("none of these"): the design words known then. Its summaries
 # showed no design, so the customer could not have rejected a design they had not seen yet.
 OVERVIEW_DESIGN = "design"
+YEARS = "years"  # kept next to "period": the years it stands for ("until 1996", "Modern")
 
 
 def design_terms(criteria: SearchCriteria) -> list[str]:
@@ -199,6 +203,36 @@ def _shows_any(item: ItemDetails, terms: list[str]) -> bool:
     return any(shows(t, words) for t in evaluation.theme_alternatives(terms))
 
 
+def _replaced(name: str, was: list[str], now: list[str]) -> bool:
+    """Is the new value another one, and not the same one said more (or less) precisely? "100" -> "100 mark",
+    "the 1920s" -> "1923" and "Europe" -> "Germany" describe the same item; "100" -> "50" does not."""
+    if set(was) <= set(now) or set(now) <= set(was):
+        return False
+    if name == "period":
+        ours, theirs = _span(was), _span(now)
+        return bool(ours and theirs) and not (ours[0] <= theirs[0] and theirs[1] <= ours[1]) \
+            and not (theirs[0] <= ours[0] and ours[1] <= theirs[1])
+    if name == "denomination":
+        amounts, units = [stated_value(v[0]) for v in (was, now)], [unit_of(v[0]) for v in (was, now)]
+        if None not in amounts:
+            return amounts[0] != amounts[1] or same_unit(*units) is False or bool(
+                all(units) and same_unit(*units) is None and not names_meet(units[:1], units[1:]))
+    if name == "country":
+        return not (all(countries.in_regions(c, was) for c in now) or all(countries.in_regions(c, now) for c in was))
+    if name == "catalog_number":
+        return base_number(catalog_number(was[0])) != base_number(catalog_number(now[0]))
+    ours, theirs = (set(" ".join(v).split()) for v in (was, now))
+    return not (ours <= theirs or theirs <= ours)
+
+
+def _span(period: list[str]) -> tuple[int, int] | None:
+    """The years of a period as `rejection_basis` keeps it: years, else an era ("current", "old"); None: unknown."""
+    years = [int(v) for v in period if v.isdecimal()]
+    if not years:
+        years = [y for era in period for y in search_years(None, None, era) if y]
+    return (min(years), max(years)) if years else None
+
+
 def reconsidered(state: dict, criteria: SearchCriteria, item_of=None) -> dict[str, list[str]]:
     """Rejected items that may be shown again: a fact the rejection was made under has since been corrected, i.e.
     replaced by another value (meaningful new evidence). Item id -> the corrected fields. More details alone never
@@ -208,11 +242,14 @@ def reconsidered(state: dict, criteria: SearchCriteria, item_of=None) -> dict[st
     now = rejection_basis(criteria)
     design = design_terms(criteria)
     basis = state.get("rejected_under") or {}
+    years = [str(y) for y in search_years(criteria.year_from, criteria.year_to, criteria.era) if y]
     out = {}
     for item_id in state.get("rejected_item_ids") or []:
         made_under = basis.get(item_id) or {}
         changed = [f for f, values in made_under.items()
-                   if f != OVERVIEW_DESIGN and f in now and not set(values) <= set(now[f])]
+                   if f not in (OVERVIEW_DESIGN, YEARS) and f in now
+                   and _replaced(f, made_under.get(YEARS, values) if f == "period" else values,
+                                 years if f == "period" else now[f])]
         new = [t for t in design if t not in made_under.get(OVERVIEW_DESIGN, [])]
         if OVERVIEW_DESIGN in made_under and new and item_of is not None:
             item = item_of(item_id)
@@ -251,14 +288,14 @@ def planning_criteria(deps, criteria: SearchCriteria, candidates: list[Identific
                       objective: SearchObjective) -> tuple[SearchCriteria, str]:
     """(what the plans are made from, where its place came from): the customer's facts; without a place, the countries
     our hypotheses expect."""
+    if "period" in objective.soft_fields():  # an uncertain period never rules a hypothesis or its country out
+        criteria = criteria.model_copy(update={"year_from": None, "year_to": None, "era": None})
     if not criteria.has_place():
         named = " ; ".join(c.country for c in candidates)
         places = deps.tools["find_country"].invoke({"text": named, "year_from": criteria.year_from,
                                                     "year_to": criteria.year_to}) if named else None
         if places and places["countries"]:
             return criteria.with_place(places["countries"][:3], [], [], None), "hypotheses"
-    if "period" in objective.soft_fields():  # an uncertain period never rules a hypothesis out
-        criteria = criteria.model_copy(update={"year_from": None, "year_to": None, "era": None})
     return criteria, "customer"
 
 

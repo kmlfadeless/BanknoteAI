@@ -136,7 +136,10 @@ def mark_mine(deps: Dependencies, state: SearchState, runtime: Runtime[ChatConte
 
 def _rejected(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext], rejected: list[str],
               overview: bool = False) -> dict:
-    """Hidden from Found and left out of later searches, each with the facts it was rejected under."""
+    """Hidden from Found and left out of later searches, each with the facts it was rejected under. A checked AI
+    suggestion is rejected with its catalog record: the record may turn up in a later search under its own id."""
+    records = {ref.id: ref.catalog_key for ref in shown(state).values() if ref.catalog_key}
+    rejected = list(dict.fromkeys(i for item in rejected for i in (item, records.get(item, item))))
     deps.store.hide(runtime.context.chat_id, rejected)
     basis = search_flow.rejection_basis(criteria_of(state))
     if overview:

@@ -10,18 +10,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from functools import lru_cache
 
 from app.knowledge.validate import KnowledgeRecord, ThemeEntry, load_motifs, load_themes
 
-FUZZY_MIN = 0.8
+TYPO_LETTERS = 6  # a shorter word is one letter away from too many others ("house" / "horse", "plant" / "plane")
 
 
 def _singular(word: str) -> str:
     if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
-    if len(word) > 3 and word.endswith("es") and word[-3] in "sxz":
+    if len(word) > 3 and word.endswith("es") and (word[-3] in "sxz" or word[-4:-2] in ("ch", "sh")):
         return word[:-2]
     if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
         return word[:-1]
@@ -65,21 +64,45 @@ def _motifs() -> tuple[KnowledgeRecord, ...]:
     return tuple(load_motifs().records)
 
 
+def _one_slip(a: str, b: str) -> bool:
+    """One letter wrong, missing, doubled or added, or two neighbours swapped."""
+    if len(a) == len(b):
+        wrong = [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
+        return len(wrong) == 1 or (len(wrong) == 2 and wrong[1] == wrong[0] + 1
+                                   and a[wrong[0]] == b[wrong[1]] and a[wrong[1]] == b[wrong[0]])
+    short, long = sorted((a, b), key=len)
+    return len(long) == len(short) + 1 and any(long[:i] + long[i + 1:] == short for i in range(len(long)))
+
+
+def _misspelt(word: str, term: str) -> bool:
+    """Is the word a slip of the pen for this term, and not another word? "squarrel" -> squirrel, "elefant" -> elephant,
+    "tigre" -> tiger. Never "house" -> horse or "bride" -> bridge: in a short word only two swapped letters count."""
+    if word[0] != term[0]:
+        return False
+    if word.replace("ph", "f") == term.replace("ph", "f"):
+        return True
+    swapped = len(word) == len(term) and sorted(word) == sorted(term)
+    if min(len(word), len(term)) <= TYPO_LETTERS:
+        return swapped and len(word) >= 5 and _one_slip(word, term)
+    return _one_slip(word, term) and (swapped or word[-1] == term[-1])  # "airline" is not a misspelt "airliner"
+
+
 def expand(term: str) -> Expansion:
     query = " ".join((term or "").lower().split())
     key = " ".join(_singular(w) for w in query.split())
-    best: tuple[float, ThemeEntry | None] = (0.0, None)
+    words, close = key.split(), []
     for theme in _themes():
         for candidate in theme.terms:
             norm = " ".join(_singular(w) for w in candidate.lower().split())
             if norm == key:
                 return _expansion(query, theme, "exact")
-            if len(key) >= 5 and key[0] == norm[0]:
-                ratio = SequenceMatcher(None, key, norm).ratio()
-                if ratio > best[0]:
-                    best = (ratio, theme)
-    if best[1] is not None and best[0] >= FUZZY_MIN:
-        return _expansion(query, best[1], "fuzzy")  # "squarrel" -> squirrel
+            ours = norm.split()
+            if len(ours) == len(words) and all(w == t or _misspelt(w, t) for w, t in zip(words, ours, strict=True)):
+                close.append(theme)
+    if close and all(theme is close[0] for theme in close):  # close to two themes: not clear
+        found = _expansion(query, close[0], "fuzzy")
+        found.same.append(query)  # the customer's own word still counts
+        return found
     return Expansion(query=query, theme_id=None, name=query)
 
 
