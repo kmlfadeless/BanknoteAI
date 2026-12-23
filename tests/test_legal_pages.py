@@ -69,8 +69,10 @@ def test_the_privacy_policy_states_the_matomo_and_server_facts(client):
 
 def test_the_privacy_policy_is_honest_about_email_and_providers(client):
     page = flat(client.get("/privacy"))
-    assert "currently stored in Zoho's data centres in the United States" in page
-    assert "still pending" in page and "not concluded an agreement with Zoho" in page
+    assert "Since 22 December 2026 the mailbox has been stored in Zoho's EU data centre" in page
+    assert "Zoho Corporation Pvt. Ltd. in India" in page and "not concluded an agreement with Zoho" in page
+    assert "United States" not in page.split("(Zoho Mail)")[1].split("<h2>")[0]
+    assert "still pending" not in page
     assert "your chats, photos and other app data are not sent to Zoho" in page
     assert "names, years and catalogue numbers" in page  # what the ranking step sends to the model
     assert "does not delete them" in page  # LangSmith records
