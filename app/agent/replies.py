@@ -114,6 +114,24 @@ OVERVIEW_INTRO = (
 )
 
 
+# A question about several currencies ("what has Ukraine used since independence?").
+HISTORY_LIST = "The currencies in the order they were used (our AI's knowledge, not checked in the catalog):"
+
+HISTORY_INTRO = ("Here are {shown} {kinds} of them from the catalog, in the same order. Open **More details** on any of "
+                 "them to read more:")
+
+HISTORY_MISSING = ("The catalog page I looked at shows no {kinds} of the {currencies}. Ask for that currency by name and "
+                   "I'll look for them.")
+
+HISTORY_NOTHING = ("I found no {kinds} of them on the catalog page I looked at. Ask for one of these currencies by name "
+                   "and I'll look for it.")
+
+
+def these_currencies(footer: str) -> str:
+    """An overview's footer for several currencies."""
+    return footer.replace("for this currency and period", "for these currencies and years")
+
+
 # Scope in counts we actually have (the items on the catalog page we got), never a collection size.
 OVERVIEW_FOOTER = (
     "These are {shown} of the {count} {kinds_lower} the catalog listed for this currency and period; they are saved "

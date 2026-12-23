@@ -681,6 +681,13 @@ one", stays an identification). No period question:
    buttons (the customer asked about the whole currency). A full or partial page says that it is one catalog page,
    not the whole collection.
 
+**Several currencies** ("What currencies has Ukraine used since independence?", "from the karbovanets to the
+hryvnia"): the model gets the customer's question and may then name the further currencies, transitional ones too, each
+with its own years (`CurrencyOverview.others`, at most 5; empty for a question about one currency). Still one catalog
+request, for the years of all of them. The reply lists the currencies in the order they were used, marked as our AI's
+knowledge, and the examples are shared out over them in the same order. A currency the page shows nothing of is named
+as missing (`currencies_missing`), and without any items the list of currencies is still the answer.
+
 ## Lookup: our model proposes, the catalog confirms (`app/agent/lookup.py`)
 
 `identify_item` asks the LLM which items the description most likely is (`Identification`: title, country, face

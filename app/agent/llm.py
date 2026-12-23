@@ -67,8 +67,9 @@ class Brain(Protocol):
         criteria (the customer's facts) and the customer's own words (description: their messages, corrections
         included); for a thematic search, items that show the theme (objective: SearchObjective.summary())."""
 
-    def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
-        """The currency the customer asks about in general (no catalog data involved)."""
+    def overview(self, kind: str, criteria: SearchCriteria, question: str = "") -> CurrencyOverview | None:
+        """The currency the customer asks about in general (no catalog data involved). question: their message, which
+        says whether they ask about one currency or about several (a history, a change of money)."""
 
 
 def criteria_facts(criteria: SearchCriteria) -> dict:
@@ -295,10 +296,11 @@ class LlmBrain:
             read=lambda answer: [i.model_copy(update={"source": "model"}) for i in answer.items[:5]],
             shorter=prompts.IDENTIFY_SHORTER)
 
-    def overview(self, kind: str, criteria: SearchCriteria) -> CurrencyOverview | None:
+    def overview(self, kind: str, criteria: SearchCriteria, question: str = "") -> CurrencyOverview | None:
         """The currency the customer asks about (country, name in catalog titles, years): our LLM's own knowledge."""
+        asked = {"question": question[-DESCRIPTION_CHARS:]} if question else {}
         return self._answer("overview", self._overview, [SystemMessage(prompts.OVERVIEW_SYSTEM.format(kind=kind)),
-                                                         data_message(customer_facts=criteria_facts(criteria))],
+                                                         data_message(customer_facts=criteria_facts(criteria), **asked)],
                             shorter=prompts.OVERVIEW_SHORTER)
 
 

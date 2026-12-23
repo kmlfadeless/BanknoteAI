@@ -55,14 +55,14 @@ DROPPED_KEYS = {"score", "side_mismatch", "matched_sides"}  # transient catalog-
 # not exported until it is listed here. Lists of dicts are allowlisted per item.
 _QUERY = frozenset({"query", "hits", "coverage", "total", "plan", "source", "countries", "country", "years", "number",
                     "skipped", "catalog", "description search",
-                    "reason", "deferred", "deferred_issuers", "region_filter", "hits_left"})
+                    "reason", "deferred", "deferred_issuers", "region_filter", "hits_left", "zero_euro_filter"})
 _AGENT = {"outcome": None, "model_calls": None, "tools_offered": None, "steps": None, "retrieval": None,
           "selected_by": None, "tool_calls": frozenset({"tool", "outcome", "ms"})}
 NESTED: dict[str, dict] = {
     "last_search": {k: None for k in ("mode", "candidates", "candidate_sources", "place_from", "countries",
                                       "related_countries", "regions", "place_text", "era", "requests", "plans",
                                       "plan", "found_by", "left_out", "page_coverage", "error", "skipped",
-                                      "overview", "years")} | {"queries": _QUERY, "agent": _AGENT},
+                                      "overview", "years", "currencies_missing")} | {"queries": _QUERY, "agent": _AGENT},
     "search_decision": dict.fromkeys(("by", "outcome", "code", "reason", "fallback", "fallback_rule")),
     "picture_search": dict.fromkeys(("skipped", "queries", "files", "checked", "rejected", "active"))
     | {"sources": {name: dict.fromkeys(("skipped", "queries", "hits", "records", "matched", "pictures_for", "linked",

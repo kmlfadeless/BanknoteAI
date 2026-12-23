@@ -418,9 +418,9 @@ class NoteName(_YearRange):
     km: str | None = Field(None, description='KM number of a coin, e.g. "KM#7"')
 
 
-class CurrencyOverview(_YearRange):
-    """The currency the customer asks about, from our LLM's own knowledge: where and when it was used, and how
-    catalogs name it (to keep only its items from the country's list)."""
+class _Currency(_YearRange):
+    """One currency, from our LLM's own knowledge: where and when it was used, and how catalogs name it (to keep only its
+    items from the country's list)."""
 
     country: str = Field(description="the issuing country's usual English name")
     currency: str = Field(description="the currency's English name, e.g. 'Karbovanets'")
@@ -430,14 +430,41 @@ class CurrencyOverview(_YearRange):
                                      "'Karbovantsiv']")
     year_from: Year = Field(None, description="first year its banknotes or coins were issued")
     year_to: Year = Field(None, description="last year they were issued; empty if still issued")
+
+    def names(self) -> list[str]:
+        return [*self.catalog_words, self.currency]
+
+
+class FurtherCurrency(_Currency):
+    notes: Annotated[list[NoteName], _at_most(4)] = Field(default_factory=list, max_length=4,
+                                                          description="its best known ones, lowest first, at most 4")
+
+
+class CurrencyOverview(_Currency):
+    """The currency the customer asks about; with `others`, the answer to a question about several of them."""
+
     notes: Annotated[list[NoteName], _at_most(12)] = Field(default_factory=list, max_length=12,
                                                            description="one per face value, lowest first, at most 12")
+    others: Annotated[list[FurtherCurrency], _at_most(5)] = Field(default_factory=list, max_length=5, description=(
+        "ONLY when question asks about several currencies or how the money changed over time ('which currencies has X "
+        "used', 'before and after the reform', 'from the A to the B'): every other currency it covers, transitional "
+        "ones too, each with its own years; the notes stay few. [] for a question about one currency or a country's "
+        "money in general"))
+
+    def currencies(self) -> list[_Currency]:
+        """Every currency of the answer in the order they were used, each once."""
+        found = {(c.country.casefold(), c.currency.casefold(), c.year_from): c for c in (*self.others, self)}
+        return sorted(found.values(), key=lambda c: (c.year_from or c.year_to or 0, c.year_to or 9999))
+
+    @property
+    def is_history(self) -> bool:
+        return len(self.currencies()) > 1
 
     def identifications(self) -> list[Identification]:
         """The notes as identifications, for the local comparison with catalog items."""
-        return [Identification(title=n.title, country=self.country, denomination=n.denomination,
-                               currency=self.currency, year_from=n.year_from, year_to=n.year_to or n.year_from,
-                               pick=n.pick, km=n.km, description="") for n in self.notes]
+        return [Identification(title=n.title, country=c.country, denomination=n.denomination,
+                               currency=c.currency, year_from=n.year_from, year_to=n.year_to or n.year_from,
+                               pick=n.pick, km=n.km, description="") for c in self.currencies() for n in c.notes]
 
 
 class Identifications(BaseModel):

@@ -101,8 +101,9 @@ class ScriptedBrain:
         self.history_calls.append((kind, items, detail))
         return {i["number"]: f"{'Story' if detail else 'Intro'} of {i['name']}." for i in items}
 
-    def overview(self, kind, criteria):
+    def overview(self, kind, criteria, question=""):
         self.overview_calls += 1
+        self.overview_question = question
         self.seen.append(criteria.model_dump_json())
         return self.overview_info
 

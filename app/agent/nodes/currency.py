@@ -13,7 +13,7 @@ from app.agent.periods import search_years
 from app.agent.render import say
 from app.agent.schemas import CurrencyOverview, ResultRef
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import PUBLISHED, criteria_of, drafted
+from app.agent.state_view import PUBLISHED, criteria_of, drafted, last_customer_text
 from app.domain.denomination import stated_value
 from app.services import evaluation, search_flow
 from app.services.dialogue import objective_of
@@ -32,7 +32,7 @@ def name_currency(deps: Dependencies, state: SearchState) -> dict:
     the currency, its country, years and notes; then ONE Numista request (`browse_currency`), the names and the
     pictures (`name_items`, `find_pictures`) and the list (`present_overview`)."""
     criteria = criteria_of(state)
-    info = deps.brain.overview(state["item_kind"], criteria)
+    info = deps.brain.overview(state["item_kind"], criteria, last_customer_text(state))
     this_year = date.today().year
     if criteria.year_from and criteria.year_from == criteria.year_to \
             and "period" in objective_of(state).soft_fields():
@@ -41,8 +41,9 @@ def name_currency(deps: Dependencies, state: SearchState) -> dict:
         year_to = min(criteria.year_to + UNCERTAIN_YEAR_SPAN, this_year)
     elif criteria.year_from or criteria.year_to or criteria.era in ("current", "old"):
         year_from, year_to = search_years(criteria.year_from, criteria.year_to, criteria.era, this_year)
-    elif info is not None and (info.year_from or info.year_to):
-        year_from, year_to = info.year_from or info.year_to, info.year_to or this_year
+    elif info is not None and (years := [y for c in info.currencies() for y in (c.year_from, c.year_to) if y]):
+        still_used = any(c.year_to is None for c in info.currencies() if c.year_from)
+        year_from, year_to = min(years), this_year if still_used else max(years)
     else:
         year_from, year_to = None, None
     # The customer's own place wins over our model's reading of it (a historical issuer is never replaced by a
@@ -88,7 +89,7 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
                     "last_search": last_search | {"error": getattr(error, "reason", "unavailable")}}
         deps.memory.put(runtime.context.chat_id, items)
         cache = search_flow.page_update(deps, state, runtime.context.chat_id, key, items, "currency overview")
-    names = [*(info.catalog_words if info else []), *([info.currency] if info else []),
+    names = [*(name for c in (info.currencies() if info else []) for name in c.names()),
              *([criteria.currency] if criteria.currency else [])]
     rejected = search_flow.still_rejected(state, criteria, {i.id: i for i in items}.get)
     kept = overview.by_face_value([i for i in overview.of_currency(items, names) if i.id not in rejected])
@@ -118,7 +119,16 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     # spread over the face values; all of them on request.
     preferred = evaluation.theme_alternatives(objective_of(state).preferred_themes())
     liked, others = overview.preferred_first(kept, preferred)
-    shown_items = (liked + overview.representatives(others, BROAD_EXAMPLES - len(liked)))[:BROAD_EXAMPLES]
+    room = BROAD_EXAMPLES - len(liked)
+    if info is not None and info.is_history:  # a few of each currency, in the order they were used
+        groups = overview.by_currency(others, info.currencies())
+        examples = overview.representatives_of_each(groups, room)
+        on_page = overview.by_currency(kept, info.currencies())
+        last_search["currencies_missing"] = [c.currency for c, found in zip(info.currencies(), on_page, strict=True)
+                                             if not found]
+    else:
+        examples = overview.representatives(others, room)
+    shown_items = (liked + examples)[:BROAD_EXAMPLES]
     refs = []
     revision = state.get("result_revision", 0) + 1
     for number, item in enumerate(shown_items, 1):
@@ -140,17 +150,26 @@ def present_overview(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
     deps.store.add(chat_id, runtime.context.user_id, kind, refs)
     info = CurrencyOverview(**plan["info"]) if plan["info"] else None
     year_from, year_to = plan["years"]
-    intro = replies.OVERVIEW_INTRO.format(
-        kinds=f"{kind.capitalize()}s",
-        currency=(info.currency if info else criteria_of(state).currency) or "currency",
-        country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to),
-        shown=len(refs))
+    history = info is not None and info.is_history
+    if history:
+        intro = history_text(info) + "\n\n" + replies.HISTORY_INTRO.format(kinds=f"{kind}s", shown=len(refs))
+    else:
+        intro = replies.OVERVIEW_INTRO.format(
+            kinds=f"{kind.capitalize()}s",
+            currency=(info.currency if info else criteria_of(state).currency) or "currency",
+            country=plan["country"] or ", ".join(plan["codes"]), years=overview.years_text(year_from, year_to),
+            shown=len(refs))
     coverage = state.get("last_search", {}).get("page_coverage", "unknown")
     full_page = state.get("last_search", {}).get("found", 0) >= overview.PAGE_SIZE
     count = state.get("last_search", {}).get("kept", len(refs))
     template = replies.OVERVIEW_FOOTER_PAGE if coverage == "partial" or (coverage == "unknown" and full_page) \
         else replies.OVERVIEW_FOOTER
     footer = template.format(shown=len(refs), count=count, kinds_lower=f"{kind}s", kind=kind)
+    if history:
+        missing = state.get("last_search", {}).get("currencies_missing") or []
+        footer = replies.these_currencies(footer) + (
+            "\n\n" + replies.HISTORY_MISSING.format(kinds=f"{kind}s", currencies=" or the ".join(missing))
+            if missing else "")
     message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
                                      revision=state.get("result_revision", 0))
     return PUBLISHED | {"messages": [message], "results": [r.model_dump() for r in refs], "overview": True,
@@ -158,5 +177,16 @@ def present_overview(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
                         "identifications": [], "catalog_hits": []}
 
 
+def history_text(info: CurrencyOverview) -> str:
+    """The currencies in the order they were used: our model's knowledge, and said so."""
+    listed = [f"- **{c.currency}** ({c.country}, {overview.years_text(c.year_from, c.year_to)})" for c in info.currencies()]
+    return "\n".join([replies.HISTORY_LIST, *listed])
+
+
 def report_no_overview(state: SearchState) -> dict:
-    return say(replies.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s"))
+    nothing = replies.OVERVIEW_NOTHING.format(kinds_lower=f"{state['item_kind']}s")
+    plan = state.get("overview_plan") or {}
+    info = CurrencyOverview(**plan["info"]) if plan.get("info") else None
+    if info is not None and info.is_history:  # the question itself is still answered
+        return say(history_text(info) + "\n\n" + replies.HISTORY_NOTHING.format(kinds=f"{state['item_kind']}s"))
+    return say(nothing)
