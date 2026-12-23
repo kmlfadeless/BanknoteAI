@@ -11,7 +11,7 @@
 #
 # The virtual environment is /opt/venv, outside /app: docker compose and the test scripts mount the repository over
 # /app, which would hide an environment in /app/.venv (or replace it by the developer's own, made for another system).
-FROM ghcr.io/astral-sh/uv:0.13.10 AS uv-binary
+FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-binary
 
 FROM python:3.13-slim AS base
 
