@@ -85,8 +85,8 @@ repository (`ansible/roles/banknote_app/defaults/main.yml`), which Renovate does
    public OSV database.
 5. Recommended: Settings → Environments → `production`: keep its deployment branch rule at `main`.
 
-GitHub Free has no branch protection for private repositories, so nothing stops a merge with failed checks. Read the
-checks before merging.
+GitHub Free has no branch protection for private repositories, so nothing stops a merge with failed checks. Merge only
+after CI has passed, also a security fix, whose pull request opens before its checks are done.
 
 ## Change the configuration
 

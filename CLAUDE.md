@@ -45,6 +45,15 @@ Return a nonzero exit code when a required check or test fails.
   Reuse build outputs across jobs when practical. Keep deployment jobs safe from
   cancellation and preserve existing release conditions.
 
+## Dependency updates
+
+- Use Renovate for all supported dependencies, Docker images and GitHub Actions.
+  Keep its configuration in the repository and validate it after each change.
+- Group related dependencies. Schedule regular updates weekly.
+- Prioritize security fixes: open them immediately, outside the regular schedule.
+- Require manual approval before starting regular major upgrades.
+- Merge only after CI passes, security fixes included. Disable automerge.
+
 ## Python projects
 
 - Use uv for dependency management. Maintain pyproject.toml and commit uv.lock.
