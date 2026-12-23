@@ -37,7 +37,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         """The function with its first argument, the dependencies, filled in. It keeps its name: the graph's node, the
         run in a trace."""
         bound = partial(function, deps)
-        bound.__name__ = function.__name__
+        vars(bound)["__name__"] = function.__name__
         return bound
 
     graph = StateGraph(SearchState, context_schema=ChatContext)

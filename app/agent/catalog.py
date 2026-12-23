@@ -20,6 +20,7 @@ from app.integrations.numista_transport import CatalogUnavailable
 from app.agent.periods import search_years
 from app.agent.schemas import CatalogIds, ItemDetails, ItemKind, MatchInfo, SearchCriteria
 from app.domain.denomination import item_value, stated_value
+from app.domain.years import span
 
 
 # The catalog cannot be reached or refused the request (quota, budget, key, network): one error type for the
@@ -91,15 +92,15 @@ def words(text: str) -> set[str]:
 
 def years_overlap(text: str, year_from: int | None, year_to: int | None) -> bool | None:
     """Does a catalog's "1999-2004" / "2001, 2005" overlap the period? None: no period or no years to compare."""
-    if not (year_from or year_to):
+    period = span(year_from, year_to)
+    if period is None:
         return None
     years = [int(y) for y in re.findall(r"\d{4}", text)]
     if not years:
         return None
     if len(years) >= 2 and "-" in text:  # a range: every year in it counts
         years = list(range(years[0], years[-1] + 1))
-    low, high = year_from or year_to, year_to or year_from  # one year given: exactly that year
-    return any(low <= y <= high for y in years)
+    return any(period[0] <= y <= period[1] for y in years)
 
 
 def is_zero_euro(item: ItemDetails) -> bool:

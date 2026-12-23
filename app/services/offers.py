@@ -55,6 +55,7 @@ import threading
 from datetime import date
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from typing import TypeGuard
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -202,7 +203,7 @@ _SHIPPING_AFTER = re.compile(r"\s*(shipping|versand|postage|porto|delivery|liefe
 _BID = re.compile(r"(starting bid|start(ing)? price|startpreis|mindestgebot|gebot|current bid|\bbid)\W*\S*\W*$", re.I)
 
 
-def valid(code: object) -> bool:
+def valid(code: object) -> TypeGuard[str]:
     return isinstance(code, str) and code in COUNTRIES
 
 
@@ -1023,7 +1024,7 @@ def _year_evidence(c: Candidate, facts: ShopFacts) -> tuple[str, bool]:
         c.matches.append("year")
         return "", entry[0] == entry[1]
     fitting = within(in_title or [int(y) for y in _YEAR.findall(c.snippet)], ours)
-    if not fitting:
+    if ours is None or not fitting:
         if not in_title:
             return "", False
         return ("other_date_of_this_type" if within(in_title, of_type) else "other_year"), False

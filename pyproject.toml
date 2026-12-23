@@ -43,6 +43,10 @@ dev = [
     "pytest==9.2.0",
     # Static analysis (scripts/check.sh, docs/code-quality.md)
     "ruff==0.17.8",
+    "mypy==2.5.0",
+    "types-Authlib==1.9.11.20261216",  # type stubs, for mypy
+    "types-PyYAML==6.0.12.20261215",
+    "types-requests==2.33.0.20261030",
     "pylint==4.2.1",  # only its duplicate code check (R0801), which Ruff does not have
     "radon==6.0.1",
     "vulture==2.16",
@@ -99,6 +103,20 @@ max-complexity = 15
 ]
 "tests/conftest.py" = ["E402"]  # the offline guard runs before the app is imported
 "tests/live/extended/checks.py" = ["B023"]  # helpers used only within their own loop round
+
+# Types: `sh scripts/check.sh types`, part of `make lint`. No module is left out and no error
+# code is switched off; a `type: ignore` names its code and says why, and one that is not needed fails the check.
+[tool.mypy]
+files = ["app", "scripts", "config.py", "wsgi.py"]
+python_version = "3.13"
+plugins = ["pydantic.mypy"]
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = "sentence_transformers.*"  # the optional e5 packages (WITH_E5=1) are not in the images
+ignore_missing_imports = true
 
 [tool.pylint.similarities]
 min-similarity-lines = 6

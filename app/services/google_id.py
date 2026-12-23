@@ -17,11 +17,12 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from typing import cast
 
 import requests
 from joserfc import jwt
 from joserfc.errors import InvalidKeyIdError, JoseError
-from joserfc.jwk import KeySet
+from joserfc.jwk import KeySet, KeySetSerialization
 
 GOOGLE_KEYS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 ISSUERS = ("accounts.google.com", "https://accounts.google.com")
@@ -57,7 +58,7 @@ class GoogleKeys:
         with self._lock:
             if refresh or self._keys is None or self._clock() >= self._until:
                 data, max_age = self._fetch()
-                self._keys = KeySet.import_key_set(data)
+                self._keys = KeySet.import_key_set(cast(KeySetSerialization, data))
                 self._until = self._clock() + max_age
             return self._keys
 

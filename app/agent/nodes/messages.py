@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Sequence
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from langchain_core.messages import HumanMessage
 from langgraph.runtime import Runtime
@@ -17,7 +17,16 @@ from app.agent.periods import valid_years
 from app.agent.render import say
 from app.agent.schemas import CriteriaUpdate, Identification, InputAnalysis, SearchCriteria
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, analysis_of, criteria_of, last_customer_text, next_step, on_screen
+from app.agent.state_view import (
+    AFTER_RESULTS,
+    BEFORE_RESULTS,
+    analysis_of,
+    criteria_of,
+    kind_of,
+    last_customer_text,
+    next_step,
+    on_screen,
+)
 from app.domain.denomination import stated_value
 from app.domain.objective import SOFT, ConstraintStatus, SearchMode
 from app.services import dialogue, selection
@@ -60,11 +69,11 @@ def defect_notice(state: SearchState) -> dict:
 
 
 def reply_off_topic(state: SearchState) -> dict:
-    return say(replies.OFF_TOPIC.format(target=state["item_kind"]))
+    return say(replies.OFF_TOPIC.format(target=kind_of(state)))
 
 
 def suggest_new_chat(state: SearchState) -> dict:
-    return say(replies.NEW_CHAT.format(kind=state["item_kind"]))
+    return say(replies.NEW_CHAT.format(kind=kind_of(state)))
 
 
 def finish(state: SearchState) -> dict:
@@ -184,7 +193,7 @@ def apply_message(deps: Dependencies, state: SearchState, scan_text: bool = True
     objective, criteria = turn.objective, turn.criteria
     # A rejection changes what may be shown, so a list follows even without new details.
     decision = next_step(state, objective, criteria, material=turn.material or analysis.intent == "reject")
-    result = {"criteria": criteria.model_dump(), "objective": objective.model_dump(mode="json"),
+    result: dict[str, Any] = {"criteria": criteria.model_dump(), "objective": objective.model_dump(mode="json"),
               "dialogue": {"intent": analysis.intent, "proposed_mode": str(proposed) if proposed else None,
                            "turn": turn.changes, "decision": decision.to_dict(),
                            "statuses": dialogue.statuses(objective, criteria)}}
@@ -346,7 +355,7 @@ def _use_photos(deps: Dependencies, state: SearchState, found: list[list[vision.
     text = words.text or next(str(m.content) for m in reversed(state["messages"]) if vision.is_summary(str(m.content)))
     result, _ = apply_message(deps, {**state, "messages": [HumanMessage(text)], "phase": "describe",
                                      "analysis": analysis.model_dump()}, scan_text=bool(words.text))
-    kind = state["item_kind"]
+    kind = kind_of(state)
     hypotheses = [i.model_dump() for i in map(vision.identification, fitting) if i and evidence.stands(words.said, i)]
     if hypotheses:  # the customer's certain facts count in our hypotheses too
         hypotheses, _ = evidence.merge_text(hypotheses, words.said, SearchCriteria(**result["criteria"]), kind)
@@ -367,7 +376,7 @@ def read_photos(deps: Dependencies, state: SearchState) -> dict:
     """The photos' readings (app/agent/vision.py; read by the service before this run), together with the words sent with
     them (read by analyze_input) or written before (`_use_photos`). Nothing usable at all: say why and wait for other
     photos or words."""
-    kind = state["item_kind"]
+    kind = kind_of(state)
     readings = [vision.PhotoReading.model_validate(r) for r in state.get("photo_readings") or []]
     found = vision.groups(readings, kind)
     typed, left_out = _words_with_photos(state)
@@ -391,7 +400,7 @@ def read_photos(deps: Dependencies, state: SearchState) -> dict:
 
 def _photos_in_question(state: SearchState) -> list[list[vision.PhotoReading]]:
     readings = (state.get("photo_conflict") or {}).get("readings") or []
-    return vision.groups([vision.PhotoReading.model_validate(r) for r in readings], state["item_kind"])
+    return vision.groups([vision.PhotoReading.model_validate(r) for r in readings], kind_of(state))
 
 
 def settle_photos(deps: Dependencies, state: SearchState) -> dict:
@@ -399,7 +408,7 @@ def settle_photos(deps: Dependencies, state: SearchState) -> dict:
     themselves, or "I don't know", and then the photo counts. A detail that answers nothing is kept and the question
     asked again."""
     words, text = _open_words(state), last_customer_text(state)
-    fields: set[str] = set(state["photo_conflict"]["fields"])
+    fields: set[str] = set((state["photo_conflict"] or {})["fields"])
     source = evidence.chosen_source(text)
     if source == "photo" or dialogue.bare_reply(text):
         words, settled = words._replace(said=evidence.without(words.said, fields)), fields

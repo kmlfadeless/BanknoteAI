@@ -259,6 +259,15 @@ def test_the_others_are_shown_from_short_term_memory_only(deps):
     assert "Catalog t" not in str(update)  # no catalog data in the state
 
 
+def test_a_record_that_expires_while_the_page_is_made_is_left_out(deps, monkeypatch):
+    item = ItemDetails(id="x2", kind="banknote", title="t", country="c", years="1961", denomination="50", currency="demo",
+                       short_description="", obverse="", reverse="")
+    asked = iter([item, item, None, item])  # both there when the page is chosen, the first gone when it is written
+    monkeypatch.setattr(deps.memory, "get", lambda chat_id, item_id: next(asked))
+    given = state("results", considered=[{"id": "x1"}, {"id": "x2"}], result_revision=1)
+    assert [(r["id"], r["number"]) for r in results.show_considered(deps, given, RUN)["results"]] == [("x2", 1)]
+
+
 def test_no_results_offers_another_search_only_when_one_is_left():
     more = results.report_no_results(state(search_plans=[{}], plans_done=[]))
     assert replies.MORE_SEARCH_OFFER in said(more)

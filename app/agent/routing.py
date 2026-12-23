@@ -9,6 +9,7 @@ from langgraph.graph import END
 
 from app.agent import evidence
 from app.agent.dependencies import Dependencies, has_goals
+from app.agent.schemas import CriteriaUpdate
 from app.agent.state import MAX_CLARIFICATION_ROUNDS, MAX_RESULTS_SHOWN, SearchState
 from app.agent.state_view import (
     AFTER_RESULTS,
@@ -17,6 +18,7 @@ from app.agent.state_view import (
     criteria_of,
     decision_of,
     drafted,
+    kind_of,
     last_customer_text,
     photos_in_question,
     plans_left,
@@ -142,8 +144,8 @@ def route_on_decision(state: SearchState) -> str:
     decision = decision_of(state)
     if state.get("held_hits"):  # the answer to the review step's question: rank the kept results again
         if typed_answer(state) and not evidence.continues(state.get("held_identifications"), evidence.text_claims(
-                state.get("held_identifications") or [], analysis_of(state).criteria_update, criteria_of(state),
-                state["item_kind"]), by_years=True):
+                state.get("held_identifications") or [], analysis_of(state).criteria_update or CriteriaUpdate(), criteria_of(state),
+                kind_of(state)), by_years=True):
             return "identify_item"  # another item, or other years than the kept results were looked up for
         return "rerank_held"
     if decision.action == "ask_period" and criteria_of(state).era == "old":

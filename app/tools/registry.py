@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.services import budget
 
@@ -166,10 +166,10 @@ class ToolRegistry:
         themselves, for `bind_tools` / `create_agent`)."""
         wanted = set(names) if names is not None else None
         return [s.tool for s in self._specs.values()
-                if s.for_model and s.name in context.enabled and (not s.phases or context.phase in s.phases)
+                if s.tool is not None and s.name in context.enabled and (not s.phases or context.phase in s.phases)
                 and (wanted is None or s.name in wanted)]
 
-    def check(self, name: str, context: ToolContext) -> ToolSpec:
+    def check(self, name: str, context: ToolContext) -> BaseTool:
         spec = self._specs.get(name)
         if spec is None or spec.tool is None:
             raise ToolRefused(name, "unknown tool", "unknown_tool")
@@ -177,7 +177,7 @@ class ToolRegistry:
             raise ToolRefused(name, "switched off or not available", "switched_off")
         if spec.phases and context.phase not in spec.phases:
             raise ToolRefused(name, f"not allowed in phase {context.phase}", "wrong_phase")
-        return spec
+        return spec.tool
 
     def call(self, name: str, arguments: dict, context: ToolContext,
              execute: Callable[[], Any] | None = None) -> Any:
@@ -185,7 +185,7 @@ class ToolRegistry:
         against the tool's schema, then the tool's own `.invoke` (LangChain injects the context), and our own log.
         `execute`: when LangChain runs the tool itself (the QA agent's tool node), the call it makes. The arguments
         are checked here in that case too: LangChain would answer the model with the raw validation error."""
-        spec = self.check(name, context)
+        tool = self.check(name, context)
         turn = budget.current()
         if turn is not None:
             try:
@@ -193,7 +193,8 @@ class ToolRegistry:
             except budget.BudgetExhausted as error:
                 raise ToolRefused(name, "tool budget of this message used up", "tool_budget") from error
         try:  # the tool's own schema: the same check LangChain makes in `.invoke`, reported as ours
-            spec.tool.args_schema.model_validate(arguments or {})
+            if isinstance(tool.args_schema, type) and issubclass(tool.args_schema, BaseModel):
+                tool.args_schema.model_validate(arguments or {})
         except ValidationError as error:
             context.calls.append({"tool": name, "outcome": "refused", "ms": 0})
             raise ToolRefused(name, f"invalid arguments: {error.error_count()} problem(s)",
@@ -203,7 +204,7 @@ class ToolRegistry:
         try:
             if execute is not None:
                 return execute()
-            return spec.tool.invoke(arguments or {}, config=context.config())
+            return tool.invoke(arguments or {}, config=context.config())
         except ToolRefused:
             outcome = "refused"
             raise

@@ -11,8 +11,17 @@ from app.agent.dependencies import Dependencies, has_goals, tools_on
 from app.agent.render import say
 from app.agent.schemas import ResultRef
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
-from app.agent.state_view import (AFTER_RESULTS, PUBLISHED, analysis_of, criteria_of, drafted, on_screen, plans_left,
-                                  shown)
+from app.agent.state_view import (
+    AFTER_RESULTS,
+    PUBLISHED,
+    analysis_of,
+    criteria_of,
+    drafted,
+    kind_of,
+    on_screen,
+    plans_left,
+    shown,
+)
 from app.domain.denomination import written_unit
 from app.domain.objective import SearchMode
 from app.services import search_flow, search_results, selection
@@ -22,18 +31,18 @@ from app.services.dialogue import objective_of
 def _save_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext], refs: list[ResultRef],
                   visible: bool = True) -> None:
     """A list shown: saved (our own data only). visible: in the customer's Found list now."""
-    deps.store.add(runtime.context.chat_id, runtime.context.user_id, state["item_kind"], refs, visible=visible)
+    deps.store.add(runtime.context.chat_id, runtime.context.user_id, kind_of(state), refs, visible=visible)
 
 
 def present_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """The list with honest statuses. Identification: saved in Found as the chat's outcome ("This is mine"
     narrows it). Thematic search: a bounded list of candidates, saved only when the customer saves one."""
-    state, objective = drafted(state), objective_of(state)
-    listed = [ResultRef(**r) for r in state.get("results", [])]
+    objective, view = objective_of(state), drafted(state)
+    listed = [ResultRef(**r) for r in view.get("results", [])]
     refs, rest = listed[:MAX_RESULTS_SHOWN], [r for r in listed[MAX_RESULTS_SHOWN:] if r.catalog_key]
     # What fits but has no room in the list comes first in "show the others".
     considered = [{"id": r.catalog_key, "found_by": r.found_by, "ref": r.model_dump()} for r in rest]
-    considered += [c for c in state.get("considered") or [] if c["id"] not in {r.catalog_key for r in rest}]
+    considered += [c for c in view.get("considered") or [] if c["id"] not in {r.catalog_key for r in rest}]
     thematic = objective.mode == SearchMode.THEMATIC_SEARCH
     # A record that contradicts the customer (their own catalogue number gives another item than they described) is
     # shown for what it is, and saved in Found only when they save it.
@@ -42,14 +51,14 @@ def present_results(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     if unfit:
         _save_results(deps, state, runtime, unfit, visible=False)
     choose = thematic or bool(unfit)
-    text = replies.results_texts(refs, state, objective, countries.name_of,
-                                 search_results.unchecked_hypotheses(state), plans_left(state), len(rest))
-    message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
-                                     revision=state.get("result_revision", 0), more_search=plans_left(state),
+    text = replies.results_texts(refs, view, objective, countries.name_of,
+                                 search_results.unchecked_hypotheses(view), plans_left(view), len(rest))
+    message = render.results_message(refs, kind_of(state), intro=text["intro"], footer=text["footer"],
+                                     revision=view.get("result_revision", 0), more_search=plans_left(view),
                                      mine_label=replies.SAVE_LABEL if choose else None)
     return PUBLISHED | {"messages": [message], "results": [r.model_dump() for r in refs], "overview": False,
                         "considered": considered, "selected_item_ids": [],
-                        "published_revision": state.get("result_revision", 0)}
+                        "published_revision": view.get("result_revision", 0)}
 
 
 def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -63,12 +72,15 @@ def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     page = (fitting or considered)[:MAX_RESULTS_SHOWN]
     left = [c for c in considered if c not in page]
     revision = state.get("result_revision", 0) + 1
-    refs = []
-    for number, c in enumerate(page, 1):
+    refs: list[ResultRef] = []
+    for c in page:
+        number = len(refs) + 1
         if fitting:
             refs.append(ResultRef(**c["ref"] | {"number": number, "revision": revision}))
             continue
         item = deps.memory.get(chat_id, c["id"])
+        if item is None:  # expired a moment ago
+            continue
         numista_id = item.catalog_ids.numista or item.id
         refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
                               url=record_url(item), found_by=c.get("found_by", ""),
@@ -78,7 +90,7 @@ def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
                               revision=revision))
     if not refs:
         return say(replies.NOTHING_ELSE_ON_PAGE)
-    message = render.results_message(refs, state["item_kind"],
+    message = render.results_message(refs, kind_of(state),
                                      intro=replies.MORE_FITTING_INTRO if fitting else replies.CONSIDERED_INTRO,
                                      footer=replies.CONSIDERED_FOOTER, revision=revision,
                                      mine_label=replies.SAVE_LABEL)
@@ -92,7 +104,7 @@ def verify_candidate(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
     same request's page is still in short-term memory). The suggestion keeps its id and number; it gets the
     catalog record it matches (N#, link, what is confirmed or contradicted) or "not found". The list is
     published again with that one card updated; no other result changes."""
-    update = search_flow.verify_candidate(deps, state, runtime.context.chat_id, state["verify_number"],
+    update = search_flow.verify_candidate(deps, state, runtime.context.chat_id, state["verify_number"] or 0,
                                           tools_on(deps, runtime))
     refs = [ResultRef(**r) for r in update.get("results", state.get("results", []))]
     if update.get("results"):
@@ -103,7 +115,7 @@ def verify_candidate(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
         text = replies.results_texts(refs, published, objective, countries.name_of,
                                      search_results.unchecked_hypotheses(published), plans_left(published))
         thematic = objective.mode == SearchMode.THEMATIC_SEARCH
-        message = render.results_message(refs, state["item_kind"], intro=update["verify"]["text"],
+        message = render.results_message(refs, kind_of(state), intro=update["verify"]["text"],
                                          model_intro=update["verify"].get("model_text"),
                                          footer=text["footer"], revision=update["result_revision"],
                                          mine_label=replies.SAVE_LABEL if thematic else None)
@@ -168,8 +180,8 @@ def mark_mine(deps: Dependencies, state: SearchState, runtime: Runtime[ChatConte
     goals = has_goals(deps, state)
     reply = replies.SAVED_TO_FOUND if thematic else replies.MINE_SAVED_GOALS if goals else replies.MINE_SAVED
     them = "them" if len(mine) > 1 else "it"
-    return {**say(reply.format(names=names, kind=state["item_kind"], them=them),
-                  model_text=reply.format(names=model_names, kind=state["item_kind"], them=them)),
+    return {**say(reply.format(names=names, kind=kind_of(state), them=them),
+                  model_text=reply.format(names=model_names, kind=kind_of(state), them=them)),
             "mine_number": None,
             "selected_item_ids": chosen, "goal_event": "confirmed" if goals and not thematic else None}
 
@@ -214,7 +226,7 @@ def not_mine(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContex
     """"This is not mine" under the only item of a list (a button: program logic, no LLM): it leaves Found and
     later searches, and the reply says how to search again (what to tell, or One more search)."""
     listed = shown(state)
-    ref = listed.get(state["not_mine_number"])
+    ref = listed.get(state["not_mine_number"] or 0)
     update = _rejected(deps, state, runtime, [ref.id]) if ref is not None else {}
     text = replies.NOT_MINE + ("\n\n" + replies.NOT_MINE_MORE if plans_left(state) else "")
     return {**update, **say(text), "not_mine_number": None}
@@ -230,11 +242,11 @@ def report_without_catalog(deps: Dependencies, state: SearchState, runtime: Runt
     objective, criteria = objective_of(state), criteria_of(state)
     reason = (state.get("search_decision") or {}).get("reason") or (state.get("search_decision") or {}).get("code")
     notes = search_flow.knowledge_notes(deps, criteria, objective, tools_on(deps, runtime))
-    text = replies.without_catalog(reason, objective, state["item_kind"])
+    text = replies.without_catalog(reason, objective, kind_of(state))
     if notes:
         text += "\n\n" + "\n".join([replies.LOCAL_ONLY_NOTES, *search_flow.notes_text(notes)])
     if reason in ("no_plan_left", "equivalent_search_done"):
-        text = replies.NO_MORE_SEARCHES.format(kind=state["item_kind"])
+        text = replies.NO_MORE_SEARCHES.format(kind=kind_of(state))
     return say(text)
 
 
@@ -243,14 +255,14 @@ def _about_currency(state: SearchState) -> list[str]:
     named keeps our model's own suggestions out."""
     known, criteria = search_results.known_in_other_currency(state), criteria_of(state)
     stated = criteria.currency or written_unit(criteria.denomination)
-    doubt = replies.OTHER_CURRENCY.format(kind=state["item_kind"], known=known, stated=stated) if known and stated else ""
+    doubt = replies.OTHER_CURRENCY.format(kind=kind_of(state), known=known, stated=stated) if known and stated else ""
     return [line for line in (replies.currency_hint(state), doubt) if line]
 
 
 def report_no_results(state: SearchState) -> dict:
     if state.get("last_search", {}).get("no_plan_left"):
-        return say(replies.NO_MORE_SEARCHES.format(kind=state["item_kind"]))
-    text = "\n\n".join([replies.NO_RESULTS.format(kind=state["item_kind"]), *_about_currency(state)])
+        return say(replies.NO_MORE_SEARCHES.format(kind=kind_of(state)))
+    text = "\n\n".join([replies.NO_RESULTS.format(kind=kind_of(state)), *_about_currency(state)])
     if plans_left(state):
         text += "\n\n" + replies.MORE_SEARCH_OFFER
     return {**say(text), "phase": "describe" if state.get("phase") not in AFTER_RESULTS else state["phase"]}
@@ -264,7 +276,7 @@ def report_unconfirmed(state: SearchState) -> dict:
     conflicts = list(dict.fromkeys(name for c in considered for name in c.get("conflicts", []))) \
         if all(c.get("conflicts") for c in considered) else []
     text = replies.unconfirmed(len(considered), replies.describe_objective(objective, criteria_of(state),
-                                                                           state["item_kind"], countries.name_of),
+                                                                           kind_of(state), countries.name_of),
                                conflicts)
     text = "\n\n".join([text, *_about_currency(state)])
     if plans_left(state):

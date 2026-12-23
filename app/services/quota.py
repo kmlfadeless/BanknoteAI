@@ -326,3 +326,6 @@ class PostgresModelAllowance:
             conn.execute("UPDATE api_quota_user SET used = GREATEST(used - %s, 0) WHERE provider = %s "
                          "AND user_id = %s AND day = %s",
                          (calls, self.provider, counter_key(self._secret, user_id), day_of(self._now())))
+
+
+ModelAllowance = InMemoryModelAllowance | PostgresModelAllowance

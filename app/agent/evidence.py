@@ -22,6 +22,7 @@ from collections.abc import Iterable
 from app.agent import countries
 from app.agent.schemas import CriteriaUpdate, Identification, SearchCriteria
 from app.domain.denomination import amount_only, same_unit, stated_value, unit_of
+from app.domain.years import span
 
 PHOTO_DESCRIPTION, PHOTOS_DESCRIPTION = "Read from the customer's photo.", "Read from the customer's photos."
 FACTS = ("country", "denomination", "currency", "unit", "pick", "km", "obverse", "reverse", "country_read")
@@ -95,10 +96,7 @@ def continues(held: list[dict] | None, seen: list[dict] | None, by_years: bool =
 
 
 def _years(one: Identification) -> tuple[int, int] | None:
-    if one.year_from is None and one.year_to is None:
-        return None
-    low = one.year_from or one.year_to
-    return low, one.year_to or low
+    return span(one.year_from, one.year_to)
 
 
 def combine(held: Identification, seen: Identification, replace: frozenset[str] = frozenset()) -> Identification:
@@ -125,7 +123,8 @@ def combine(held: Identification, seen: Identification, replace: frozenset[str] 
 
 
 def _changes(before: Identification, after: Identification) -> tuple[list[str], list[str]]:
-    added, replaced = [], []
+    added: list[str] = []
+    replaced: list[str] = []
     for name in (*FACTS, "year_from"):
         old, new = getattr(before, name), getattr(after, name)
         label = "years" if name == "year_from" else name
@@ -183,8 +182,7 @@ def _apart(ours: tuple[int, int] | None, theirs: tuple[int, int] | None) -> bool
 
 
 def _said_years(said: CriteriaUpdate) -> tuple[int, int] | None:
-    low, high = said.year_from or said.year_to, said.year_to or said.year_from
-    return (low, high) if low and high else None
+    return span(said.year_from, said.year_to)
 
 
 def stands(said: CriteriaUpdate, seen: Identification) -> bool:

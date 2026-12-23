@@ -14,7 +14,7 @@ from app.agent.periods import search_years
 from app.agent.render import say
 from app.agent.schemas import CurrencyOverview, ResultRef
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import PUBLISHED, criteria_of, drafted
+from app.agent.state_view import PUBLISHED, criteria_of, drafted, kind_of
 from app.domain.denomination import stated_value
 from app.services import evaluation, search_flow
 from app.services.dialogue import objective_of
@@ -22,6 +22,14 @@ from app.services.search_flow import unavailable_reply
 
 UNCERTAIN_YEAR_SPAN = 5  # "approximately 2015": an overview searches this many years either side
 BROAD_EXAMPLES = 5  # a broad answer (overview) shows this many ranked examples, the rest on request
+
+
+def _plan_of(state: SearchState) -> dict:
+    """The overview prepared by `name_currency`: its currency, countries and years."""
+    plan = state["overview_plan"]
+    if plan is None:
+        raise ValueError("no overview was prepared")
+    return plan
 
 
 def _country_codes(deps: Dependencies, text: str, year_from: int | None, year_to: int | None) -> list[str]:
@@ -42,8 +50,10 @@ def name_currency(deps: Dependencies, state: SearchState) -> dict:
     the currency, its country, years and notes; then ONE Numista request (`browse_currency`), the names and the
     pictures (`name_items`, `find_pictures`) and the list (`present_overview`)."""
     criteria = criteria_of(state)
-    info = deps.brain.overview(state["item_kind"], criteria, _question(state))
+    info = deps.brain.overview(kind_of(state), criteria, _question(state))
     this_year = date.today().year
+    year_from: int | None
+    year_to: int | None
     if criteria.year_from and criteria.year_from == criteria.year_to \
             and "period" in objective_of(state).soft_fields():
         # "Approximately 2015": one uncertain year is never the only year searched.
@@ -71,7 +81,7 @@ def name_currency(deps: Dependencies, state: SearchState) -> dict:
 def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """The one Numista request of an overview; program logic keeps the currency's items, sorted by face value.
     The data goes to the short-term memory; the state gets the item ids (as the new result list) only."""
-    plan, kind, criteria = state["overview_plan"], state["item_kind"], criteria_of(state)
+    plan, kind, criteria = _plan_of(state), kind_of(state), criteria_of(state)
     info = CurrencyOverview(**plan["info"]) if plan["info"] else None
     year_from, year_to = plan["years"]
     trace: list[dict] = []
@@ -155,13 +165,13 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
 def present_overview(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """The overview's answer: a few representative examples of the page (lowest to highest value), saved in
     Found, with the scope in counts we really have: one catalog page is never called the whole collection."""
-    plan, kind, chat_id = state["overview_plan"], state["item_kind"], runtime.context.chat_id
+    plan, kind, chat_id = _plan_of(state), kind_of(state), runtime.context.chat_id
     refs = [ResultRef(**r) for r in drafted(state)["results"]]
     deps.store.add(chat_id, runtime.context.user_id, kind, refs)
     info = CurrencyOverview(**plan["info"]) if plan["info"] else None
     year_from, year_to = plan["years"]
     history = info is not None and info.is_history
-    if history:
+    if info is not None and history:
         intro = history_text(info) + "\n\n" + replies.HISTORY_INTRO.format(kinds=f"{kind}s", shown=len(refs))
     else:
         intro = replies.OVERVIEW_INTRO.format(

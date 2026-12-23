@@ -8,7 +8,7 @@ from __future__ import annotations
 import io
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Protocol
+from typing import Any, Protocol
 
 from PIL import Image
 
@@ -55,6 +55,8 @@ class ImageAnalyzer(Protocol):
 
     def available(self) -> bool: ...
 
+    def read(self, photo_b64: str, kind: str, config: dict | None = None) -> Any: ...  # vision.PhotoReading
+
 
 class DisabledImageAnalyzer:
     """No analyzer: never reads anything, never pretends to."""
@@ -63,3 +65,6 @@ class DisabledImageAnalyzer:
 
     def available(self) -> bool:
         return False
+
+    def read(self, photo_b64: str, kind: str, config: dict | None = None) -> Any:
+        raise RuntimeError("no image analyzer")

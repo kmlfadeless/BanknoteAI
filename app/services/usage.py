@@ -220,7 +220,7 @@ class UsageRecorder(BaseCallbackHandler):
             "web_searches": {r: n for r in WEB_SEARCH_ROLES if (n := sum(1 for c in self.calls if c.role == r))},
             "tokens_in": sum(c.tokens_in for c in self.calls),
             "tokens_out": sum(c.tokens_out for c in self.calls),
-            "cost_usd": round(sum(c.cost_usd for c in known), 6) if known else None,
+            "cost_usd": round(sum(c.cost_usd or 0.0 for c in known), 6) if known else None,
             "cost_source": "+".join(sources) if sources else "unknown",
             "cost_complete": len(known) == len(self.calls),
             "price_table": self.prices.version if "price_table" in sources else None,
@@ -240,7 +240,7 @@ WEB_SEARCH_ROLES = ("openrouter_web_search", "tavily_search")
 def add(total: dict, turn: dict) -> dict:
     """Chat totals from message summaries (same honesty flags: one unknown cost makes the total incomplete), with
     the per-role figures summed (the developer log: which agent used what) and the web searches."""
-    out = dict(total) if total else {"messages": 0, "model_calls": 0, "tokens_in": 0, "tokens_out": 0,
+    out: dict[str, Any] = dict(total) if total else {"messages": 0, "model_calls": 0, "tokens_in": 0, "tokens_out": 0,
                                      "cost_usd": 0.0, "cost_complete": True, "catalog_requests": 0,
                                      "picture_queries": 0, "currency": "USD"}
     roles = {k: dict(v) for k, v in (out.get("by_role") or {}).items()}

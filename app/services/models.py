@@ -73,9 +73,9 @@ class ModelPool:
     def model_id_for(self, role: str) -> str:
         role_default = self.role_defaults.get(role) or self.default
         chosen = _selected.get()
-        if chosen and self.allowed(chosen):
-            if ROLE_NEEDS.get(role, set()) <= self.choice(chosen).capabilities:
-                return chosen
+        choice = self.choice(chosen) if chosen else None
+        if choice is not None and ROLE_NEEDS.get(role, set()) <= choice.capabilities:
+            return choice.id
         return role_default if self.allowed(role_default) else self.default
 
     def for_role(self, role: str):

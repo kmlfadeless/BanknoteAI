@@ -16,7 +16,7 @@ from app.agent.llm import NoAnswer
 from app.agent.middleware import QAContext
 from app.agent.render import say
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import AFTER_RESULTS, analysis_of, on_screen, shown
+from app.agent.state_view import AFTER_RESULTS, analysis_of, kind_of, on_screen, shown
 from app.services import budget, evaluation, failures, offers
 from app.tools.registry import ToolContext
 
@@ -28,8 +28,8 @@ def _goal_job(deps: Dependencies, state: SearchState, runtime: Runtime[ChatConte
     user_id = runtime.context.user_id
     selected = set(state.get("selected_item_ids", []))
     return goal_agent.GoalJob(
-        kind=state["item_kind"], items=goal_agent.items_of(
-            shown(state), state["item_kind"], selected, render.status_label,
+        kind=kind_of(state), items=goal_agent.items_of(
+            shown(state), kind_of(state), selected, render.status_label,
             lambda ref: deps.memory.get(runtime.context.chat_id, ref.catalog_key) if ref.catalog_key else None),
         country=deps.country_of(user_id) if deps.country_of else offers.DEFAULT,
         wants=state.get("wants") or {}, event=event, user_id=user_id,
@@ -139,7 +139,7 @@ def answer_question(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
     selected = set(state.get("selected_item_ids", []))
     job = _goal_job(deps, state, runtime, {"type": "conversation"})
     context = QAContext(
-        kind=state["item_kind"],
+        kind=kind_of(state),
         numbers=tuple(screen),
         selected_numbers=tuple(n for n, r in screen.items() if r.id in selected),
         facts=_qa_facts(deps, state, runtime),

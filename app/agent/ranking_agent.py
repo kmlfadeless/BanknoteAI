@@ -133,8 +133,9 @@ class RankJob:
         if new:  # the results' catalog pictures at the same time (a few connections)
             from concurrent.futures import ThreadPoolExecutor
 
+            score, signatures = self.picture_score, self._signatures
             with ThreadPoolExecutor(max_workers=min(4, len(new))) as pool:
-                scores = list(pool.map(lambda n: self.picture_score(self._signatures, self.items[n].image_urls), new))
+                scores = list(pool.map(lambda n: score(signatures, self.items[n].image_urls), new))
             self.photo_scores.update(zip(new, scores))
         out = []
         for number in numbers:

@@ -2,6 +2,8 @@
 intro and footer. No model sees these as instructions (the prompts are in app/agent/prompts.py). English only.
 """
 
+from app.agent.state import ReadState
+
 WELCOME = (
     "Hi! I help you find a banknote or a coin. What are you looking for?\n\n"
     "Please note: I only search for items as they were officially issued, not for misprints or other printing defects."
@@ -290,7 +292,7 @@ OTHER_CURRENCY = ("Our AI knows this {kind} only in **{known}**, not in **{state
                   "check the currency or the country.")
 
 
-def currency_hint(state: dict) -> str:
+def currency_hint(state: ReadState) -> str:
     """After a corrected country: what became of the currency named before. Empty in every other turn."""
     from app.services.dialogue import CURRENCY_ONLY_A_HINT as CODE
 
@@ -375,7 +377,7 @@ def without_catalog(reason: str | None, objective, kind: str) -> str:
     return text.format(kind=kind, themes=themes, place="")
 
 
-def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool, no_room: int = 0) -> dict:
+def results_texts(refs, state: ReadState, objective, name_of, unchecked, more: bool, no_room: int = 0) -> dict:
     """Intro and footer of a result list, with what was and was not verified (our own words only). no_room: how many
     more fit, beyond the list's size."""
     if str(objective.mode) == "thematic_search":
@@ -388,7 +390,7 @@ def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool, 
     return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
 
 
-def _thematic_texts(refs, state: dict, objective, name_of, unchecked) -> tuple[str, list[str]]:
+def _thematic_texts(refs, state: ReadState, objective, name_of, unchecked) -> tuple[str, list[str]]:
     """(intro, footer lines) of a list of examples showing a theme."""
     from app.services.presentation import theme_line
 
@@ -413,7 +415,7 @@ def _thematic_texts(refs, state: dict, objective, name_of, unchecked) -> tuple[s
     return intro, lines
 
 
-def _checked_page_line(state: dict, themes: list[str], name_of) -> str:
+def _checked_page_line(state: ReadState, themes: list[str], name_of) -> str:
     """Which catalog page was checked for a theme, and how many of its items are not shown."""
     last = state.get("last_search", {})
     considered = len(state.get("considered") or [])
@@ -427,7 +429,7 @@ def _checked_page_line(state: dict, themes: list[str], name_of) -> str:
     return note
 
 
-def _identification_texts(refs, state: dict, themes: list[str]) -> tuple[str, list[str]]:
+def _identification_texts(refs, state: ReadState, themes: list[str]) -> tuple[str, list[str]]:
     """(intro, footer lines) of the possible matches for one item."""
     from app.services.presentation import theme_line
 

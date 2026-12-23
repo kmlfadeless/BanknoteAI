@@ -16,8 +16,10 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent import devlog, evidence, goal_agent, prompts, render, vision
@@ -32,7 +34,7 @@ from app.agent.numista import NumistaCatalog
 from app.agent.qa_agent import build_qa_agent
 from app.agent.results import InMemoryResultsStore, ResultsStore
 from app.agent.schemas import FoundEntry, ResultRef
-from app.agent.state import RUN_INPUTS, ChatContext
+from app.agent.state import RUN_INPUTS, ChatContext, ReadState
 from app.agent.state_view import AFTER_RESULTS, BEFORE_RESULTS, photos_in_question, plans_left, shown
 from app.agent.picture_check import PhotoCheck, PictureCheck
 from app.agent.pictures import CommonsPictures
@@ -44,8 +46,8 @@ from app.services.enrichment import attach_pictures
 from app.services import (app_tokens, budget, failures, models, offers, photos as photo_store, search_results,
                           timezones, usage)
 from app.tools import build_registry
-from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings
-from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, PostgresModelAllowance, PostgresQuota, Quota,
+from app.tools.settings import InMemoryToolSettings, PostgresToolSettings, ToolSettings, ToolSettingsStore
+from app.services.quota import (InMemoryModelAllowance, InMemoryQuota, ModelAllowance, PostgresModelAllowance, PostgresQuota, Quota,
                                 QuotaPolicy, QuotaRefused, SHOP_LIMIT_MESSAGE, SHOP_PROVIDER)
 from config import SETTINGS, Limits
 
@@ -143,16 +145,16 @@ class ChatService:
         self._running_lock = threading.Lock()
         self.progress = Tracker()  # what a running request is doing: the waiting animation
         self.tool_settings: ToolSettings | None = None  # the deployment's tools (app/tools/settings.py)
-        self.quota = None
-        self.model_allowance = None  # AI model calls per customer and day (create_chat_service); None: no limit
-        self.app_tokens = app_tokens.InMemoryAppTokens()  # sign-ins of the Android app (PostgreSQL with a database)
+        self.quota: Quota | None = None
+        self.model_allowance: ModelAllowance | None = None  # AI model calls per customer and day (create_chat_service); None: no limit
+        self.app_tokens: app_tokens.AppTokens = app_tokens.InMemoryAppTokens()  # sign-ins of the Android app (PostgreSQL with a database)
         self.sign_in_codes = app_tokens.SignInCodes()  # one-time codes from the browser to the app
         self.image_analyzer: ImageAnalyzer = DisabledImageAnalyzer()  # the vision analyzer when switched on
         self.models: models.ModelPool | None = None  # allowed models and role defaults
         self.deps: Dependencies | None = None  # the graph's dependencies (lazy picture enrichment)
         self.preferences = models.Preferences()  # the model choice, "Save my photos" and the timezone
-        self.photos = photo_store.InMemoryPhotoStore()  # the customer's photos, only with "Save my photos" on
-        self.usage = usage.UsageStore()  # usage per chat
+        self.photos: photo_store.PhotoStore = photo_store.InMemoryPhotoStore()  # the customer's photos, only with "Save my photos" on
+        self.usage: usage.UsageStore | usage.PostgresUsageStore = usage.UsageStore()  # usage per chat
         self.prices = usage.PriceTable("unset", {})
         self.recent_photos = vision.RecentPhotos()  # the reduced photos, in memory, for the picture check (1 hour)
         self.photo_checker: PhotoCheck | None = None  # our vision model vs open-licence pictures (None: no check)
@@ -356,7 +358,7 @@ class ChatService:
         if method == "photo" and not self.photos_available(user_id):
             raise ChatStateError("Identification by photo is not available.")
 
-        def allowed(state: dict) -> bool:
+        def allowed(state: ReadState) -> bool:
             phase = state.get("phase")
             return phase == "choose_method" or (method == "photo" and phase == "describe"
                                                 and bool(state.get("photo_offered"))) \
@@ -375,7 +377,7 @@ class ChatService:
         if not 1 <= len(photos) <= MAX_IMAGES:
             raise ChatStateError("Please send one or two photos.")
 
-        def read(state: dict, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
+        def read(state: ReadState, turn: budget.TurnBudget, recorder) -> tuple[dict, str]:
             # Decoded only here: after the limit of parallel actions, inside the chat's lock, for a chat that takes
             # photos now and a customer with allowance left. A photo we do not take ends the action; nothing is charged.
             try:
@@ -410,8 +412,8 @@ class ChatService:
                 state.get("held_identifications"), seen)
             self.recent_photos.keep(chat_id, prepared, add=other_side)
             prepared.clear()
-            for photo in saved:
-                self.photos.save(photo)
+            for kept in saved:
+                self.photos.save(kept)
             text = vision.summary(readings, kind)
             title = next((g[0].title for g in vision.groups(readings, kind) if g[0].title), None)
             message = HumanMessage(text, additional_kwargs={"photos": [p.id for p in saved]} if saved else {})
@@ -463,7 +465,7 @@ class ChatService:
 
     def stores_photos(self, user_id: str | None) -> bool:
         """The customer's "Save my photos" setting: off unless they switched it on."""
-        return bool(user_id) and self.preferences.get(user_id, photo_store.PREFERENCE) == "1"
+        return user_id is not None and self.preferences.get(user_id, photo_store.PREFERENCE) == "1"
 
     def set_store_photos(self, user_id: str, on: object) -> dict:
         if not isinstance(on, bool):
@@ -489,7 +491,7 @@ class ChatService:
 
     def has_photos(self, user_id: str | None) -> bool:
         """At least one saved photo: the "My photos" page is in the menu."""
-        return bool(user_id) and bool(self.photos.of_user(user_id))
+        return user_id is not None and bool(self.photos.of_user(user_id))
 
     def my_photos(self, user_id: str, offset: int = 0, limit: int | None = None) -> list[dict]:
         """The "My photos" page: each saved photo with its link, a small version's link (thumb_url) and the chat
@@ -581,7 +583,7 @@ class ChatService:
                 turn.charge("model_calls")
             except budget.BudgetExhausted:
                 return [], "not checked (budget)"
-        return self.photo_checker(photos, found, kind, config)
+        return self.photo_checker(photos, found, kind, config if isinstance(config, dict) else None)
 
     def _model_calls_allowed(self, user_id: str) -> bool:
         if self.model_allowance is None:
@@ -627,7 +629,7 @@ class ChatService:
         if not self._catalog_allowed(user_id):
             raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
 
-        def check(state: dict) -> None:
+        def check(state: ReadState) -> None:
             self._check_revision(state, revision)
             if not plans_left(state):
                 raise ChatStateError("There is no other search to try. Tell me more details instead.")
@@ -639,7 +641,7 @@ class ChatService:
         """The skip button ("Continue without another photo" / "Skip this question and show results") while the
         review step's question is open: the kept results are ranked and shown
         without a new catalog request. Program logic: the button needs no model call."""
-        def check(state: dict) -> None:
+        def check(state: ReadState) -> None:
             if not state.get("held_hits"):
                 raise ChatStateError("There are no results waiting to be shown.")
         said = held_label(self._state(chat_id)) or HELD_OTHER
@@ -653,7 +655,7 @@ class ChatService:
             raise ChatStateError("Catalog lookups are switched off in Settings (local-only mode).")
         number = _number(number)
 
-        def check(state: dict) -> None:
+        def check(state: ReadState) -> None:
             ref = self._listed_item(state, number, revision)
             if not ref.ai_only or ref.catalog_check:
                 raise ChatStateError("That item was already looked up in the catalog.")
@@ -662,7 +664,7 @@ class ChatService:
                          lambda phase: phase in AFTER_RESULTS, "There is no list to check right now.", check=check)
 
     @staticmethod
-    def _check_revision(state: dict, revision: object) -> None:
+    def _check_revision(state: ReadState, revision: object) -> None:
         """A button of an older list (another tab, a stale page) must not act on the current one."""
         if revision is None:
             return
@@ -727,7 +729,7 @@ class ChatService:
         if self._chats.owner(chat_id) is None:
             raise ChatStateError(NO_CHAT)
 
-    def _listed_item(self, state: dict, number: int, revision: object) -> ResultRef:
+    def _listed_item(self, state: ReadState, number: int, revision: object) -> ResultRef:
         """The item a card's button is about: of the latest list, by its number; refused for an older list."""
         self._check_revision(state, revision)
         ref = shown(state).get(number) if state.get("phase") in AFTER_RESULTS else None
@@ -815,13 +817,14 @@ class ChatService:
             self.progress.start(chat_id, (payload or {}).get("item_kind") or state.get("item_kind"))
             turn = budget.TurnBudget(budget.BudgetLimits(), user_id=user_id)
             recorder = usage.UsageRecorder(self.prices)
+            given = payload or {}
             try:
                 # Every metered call of this run is charged to this turn; the customer's model choice applies.
                 with budget.opened(turn), models.selected(self.model_of(user_id)):
                     if prepare is not None:
-                        payload, title = prepare(state, turn, recorder)
+                        given, title = prepare(state, turn, recorder)
                     result = self._graph.invoke(
-                        dict.fromkeys(RUN_INPUTS) | payload,
+                        dict.fromkeys(RUN_INPUTS) | given,
                         self._config(chat_id) | self._trace_config(chat_id)
                         | {"callbacks": [self.progress.handler(chat_id), recorder]},
                         context=ChatContext(user_id=user_id, chat_id=chat_id, tools=self.tools_on(user_id)),
@@ -844,8 +847,8 @@ class ChatService:
                 "more_search": result.get("last_search") != search_before  # offered right after a search only
                 and plans_left(result), "photo_offered": bool(result.get("photo_offered")),
                 "photo_question": photos_in_question(result),
-                "user_text": str(payload["messages"][0].content) if prepare is not None else None,
-                "user_photos": self._as_dict(chat_id, payload["messages"][0]).get("photos")
+                "user_text": str(given["messages"][0].content) if prepare is not None else None,
+                "user_photos": self._as_dict(chat_id, given["messages"][0]).get("photos")
                 if prepare is not None else None,
                 "chat_title": display_title(*self._title_of(user_id, chat_id)),
                 "usage": {"message": _usage_for_customer(turn_usage), "chat": chat_usage}}
@@ -854,14 +857,14 @@ class ChatService:
         chat = self._chats.titles(user_id).get(chat_id) or {}
         return chat.get("title"), chat.get("item_kind")
 
-    def _as_dict(self, chat_id: str, message: BaseMessage, state: dict | None = None) -> dict:
+    def _as_dict(self, chat_id: str, message: BaseMessage, state: ReadState | None = None) -> dict:
         if isinstance(message, HumanMessage):
-            sent = {"role": "user", "text": str(message.content)}
+            sent: dict[str, Any] = {"role": "user", "text": str(message.content)}
             if ids := message.additional_kwargs.get("photos"):  # saved photos: their links (owner only)
                 kept = self.photos.ids_of_chat(chat_id)  # a photo removed in "My photos" is not shown
                 sent["photos"] = [f"/api/chat/{chat_id}/photos/{i}" for i in ids if i in kept]
             return sent
-        reply = {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
+        reply: dict[str, Any] = {"role": "assistant", "text": render.for_customer(message, self._memory, chat_id)}
         if picker := render.result_items(message, self._memory, chat_id):
             reply["picker"] = picker
         if card := render.card_view(message, self._memory, chat_id):
@@ -905,14 +908,20 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
     # Per-customer daily counters are stored under a keyed pseudonym of the account (app/services/quota.py).
     quota: Quota = InMemoryQuota(policy, secret=counter_secret)
     daily_model_calls = limits.model_calls.customer_daily
-    model_allowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
+    model_allowance: ModelAllowance = InMemoryModelAllowance(daily_model_calls, secret=counter_secret)
     # Shop searches per customer and UTC day (both providers together).
     daily_shop_searches = limits.shop_searches.customer_daily
-    shop_allowance = InMemoryModelAllowance(daily_shop_searches, secret=counter_secret, provider=SHOP_PROVIDER,
-                                            message=SHOP_LIMIT_MESSAGE)
-    tokens = app_tokens.InMemoryAppTokens()
+    shop_allowance: ModelAllowance = InMemoryModelAllowance(daily_shop_searches, secret=counter_secret,
+                                                            provider=SHOP_PROVIDER, message=SHOP_LIMIT_MESSAGE)
+    tokens: app_tokens.AppTokens = app_tokens.InMemoryAppTokens()
     tools = make_graph_tools(CommonsPictures(commons_user_agent))  # pictures: Wikimedia Commons, searched in parallel
     memory = ShortTermMemory()
+    checkpointer: BaseCheckpointSaver
+    store: ResultsStore
+    chats: ChatStore
+    photos: photo_store.PhotoStore
+    settings_store: ToolSettingsStore
+    usage_store: usage.UsageStore | usage.PostgresUsageStore
     if database_url:
         from langgraph.checkpoint.postgres import PostgresSaver
 
@@ -921,8 +930,9 @@ def create_chat_service(api_key: str, model: str, base_url: str, numista_api_key
         pool = create_pool(database_url)
         atexit.register(pool.close)
         apply_schema(pool)
-        checkpointer = PostgresSaver(pool)
-        checkpointer.setup()
+        saver = PostgresSaver(pool)
+        saver.setup()
+        checkpointer = saver
         store, chats = PostgresResultsStore(pool), PostgresChatStore(pool)
         photos = photo_store.PostgresPhotoStore(pool)
         quota = PostgresQuota(pool, policy, secret=counter_secret)
@@ -986,7 +996,7 @@ HELD_PHOTO = "Continue without another photo"
 HELD_OTHER = "Skip this question and show results"
 
 
-def held_label(state: dict) -> str | None:
+def held_label(state: ReadState) -> str | None:
     """The button that shows the kept results while the assistant's question is open (no new catalog request):
     worded for what was asked (another photo, or another question)."""
     if not state.get("held_hits"):
@@ -994,7 +1004,7 @@ def held_label(state: dict) -> str | None:
     return HELD_PHOTO if state.get("phase") == "await_photos" else HELD_OTHER
 
 
-def _goals(state: dict) -> dict:
+def _goals(state: ReadState) -> dict:
     """History texts and shop offers of the current list, by list number (shown on the cards; never regenerated
     on a reload: they are kept with the chat)."""
     if state.get("phase") not in AFTER_RESULTS:
@@ -1009,13 +1019,13 @@ def _usage_for_customer(turn: dict) -> dict:
         "catalog_requests": sum((turn.get("catalog_requests") or {}).values())}
 
 
-def _mine(state: dict) -> list[int]:
+def _mine(state: ReadState) -> list[int]:
     """The numbers in the latest list the customer marked as theirs (the "Yours" badge)."""
     marked = set(state.get("selected_item_ids") or [])
     return [n for n, ref in shown(state).items() if ref.id in marked] if state.get("phase") in AFTER_RESULTS else []
 
 
-def _not_mine(state: dict) -> list[int]:
+def _not_mine(state: ReadState) -> list[int]:
     """The numbers in the latest list the customer said are not theirs (the "Not yours" badge)."""
     rejected = set(state.get("rejected_item_ids") or [])
     # an item shown again after a correction (reconsidered) is not marked

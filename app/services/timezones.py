@@ -4,6 +4,7 @@ Times are stored in UTC; only what is shown is converted. The zone names are the
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TypeGuard
 from functools import cache
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -19,7 +20,7 @@ def names() -> tuple[str, ...]:
     return ("UTC", *sorted(zones))
 
 
-def valid(name: object) -> bool:
+def valid(name: object) -> TypeGuard[str]:
     return isinstance(name, str) and name in names()
 
 

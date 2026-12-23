@@ -114,7 +114,7 @@ class CommonsPictures:
                 return []
             pages = described.get("pages", [])
         order = {name: i for i, name in enumerate(chosen)}
-        found = [p for p in (_picture(page) for page in sorted(pages, key=lambda p: order.get(p.get("title"), 1e9)))
+        found = [p for p in (_picture(page) for page in sorted(pages, key=lambda p: order.get(p.get("title") or "", 1e9)))
                  if p]
         with self._lock:
             if len(self._cache) >= CACHE_SIZE:
@@ -174,7 +174,10 @@ def search_with_prefixes(source: PictureSource, queries_: list[str], prefixes: l
     if by_prefix is not None:
         seen = {p.image for p in found}
         for prefix in prefixes or []:
-            found += [p for p in by_prefix(prefix) if p.image not in seen and not seen.add(p.image)]
+            for p in by_prefix(prefix):
+                if p.image not in seen:
+                    seen.add(p.image)
+                    found.append(p)
     return found
 
 
@@ -361,7 +364,7 @@ def fitting(item: ItemDetails, found: list[Picture]) -> list[Picture]:
     # Its other forms ("hryvnia" / "hryven") and its ISO codes ("10UAH2015avers.jpg").
     money_words = _words(f"{item.currency} {item.title}") - _words(item.country)
     unit = canonical_unit(unit_of_record(item.denomination, item.title)) or canonical_unit(item.currency)
-    codes = set(ISO_CODES.get(unit, ()))
+    codes = set(ISO_CODES.get(unit or "", ()))
     issuer = countries.identify_issuer(item.country)
     other_kind = _COIN if item.kind == "banknote" else _NOTE
     kept, dated = [], set()

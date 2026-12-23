@@ -123,3 +123,6 @@ class PostgresPhotoStore:
     def delete_chat(self, chat_id: str) -> None:
         with self._pool.connection() as conn:
             conn.execute("DELETE FROM chat_photos WHERE chat_id = %s", (chat_id,))
+
+
+PhotoStore = InMemoryPhotoStore | PostgresPhotoStore

@@ -44,9 +44,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from app.agent import prompts, replies
+from app.agent.state import ReadState
 from app.agent.tool_loop import ToolLoop, ToolResult
 from app.services import budget, offers
-from app.services.quota import QuotaRefused
+from app.services.quota import ModelAllowance, QuotaRefused
 from app.tools.builtin import GOAL_AGENT_TOOLS
 from app.tools.registry import ToolContext, ToolRefused, ToolRegistry
 
@@ -99,7 +100,7 @@ def _shop_query(tool: str, facts: offers.ShopFacts, country: offers.Country, str
     if strategy.get("feature") and not feature:
         raise ToolRefused(tool, "feature must be a few words of one of search_options.identifying_features",
                           "invalid_arguments")
-    return facts.query(country, language, spelling, year, with_reference, feature), {
+    return facts.query(country, str(language), spelling, year, with_reference, feature), {
         "language": language, "currency_spelling": spelling or "usual", "year_strategy": year,
         "catalogue_reference": with_reference, "feature": bool(feature)}
 
@@ -116,6 +117,12 @@ class GoalItem:
     confirmed: bool = False
     source: str = ""  # what the customer sees as the result's source ("Numista N#202676"); never sent to a model
 
+    def known(self) -> offers.ShopFacts:
+        """The facts of a result a shop search is made for (`_shop` refuses one without)."""
+        if self.facts is None:
+            raise ValueError(f"result {self.number} has no identification of our own")
+        return self.facts
+
 
 @dataclass
 class GoalJob:
@@ -127,7 +134,7 @@ class GoalJob:
     user_id: str
     history_writer: Callable[[str, list[dict], bool], dict[int, str]] | None
     offer_search: offers.OfferSearch | None
-    allowance: object | None  # the customer's daily shop searches (check / add), both providers
+    allowance: ModelAllowance | None  # the customer's daily shop searches (check / add), both providers
     offer_judge: offers.Judge | None = None  # the semantic check of the pages a search returned (one model call)
     history: dict = field(default_factory=dict)  # ref id -> {"intro": str, "detail": str}
     shop: dict = field(default_factory=dict)  # ref id -> {"provider", "country", "outcome", "offers": [...], ...}
@@ -346,14 +353,14 @@ class GoalJob:
         if stored:  # ALL of that search's pages; the semantic check's verdicts only where it was told the same about
             # the item (same design words, years, ...)
             judged = dict(stored.get("judged") or {})
-            told = offers.judge_key(item.facts, country)
-            attempt = offers.assess(provider, stored["pages"], item.facts, country, self._judge(), judged.get(told))
+            told = offers.judge_key(item.known(), country)
+            attempt = offers.assess(provider, stored["pages"], item.known(), country, self._judge(), judged.get(told))
             judged[told] = (judged.get(told) or {}) | attempt.verdicts
             self._keep_candidates(key, stored["number"], stored["pages"], judged)
             return attempt, "candidates"
         # Its candidates expired with the chat's short-term memory: only the shown offers are left.
         kept = self.shop.get(self.items[earlier["number"]].ref_id) or {}
-        return offers.reassess(provider, kept.get("offers") or [], item.facts, country,
+        return offers.reassess(provider, kept.get("offers") or [], item.known(), country,
                                kept.get("judged_for", "")), "kept_offers"
 
     def _reserve_request(self) -> bool:
@@ -369,6 +376,8 @@ class GoalJob:
     def _new_search(self, item: GoalItem, provider: str, query: str, key: str) -> offers.Attempt:
         """The provider request (one is reserved), its pages checked for this result and kept for the others."""
         sent: list = []  # this call's own requests (the provider client is shared by all chats)
+        if self.offer_search is None:  # its tools are offered only with a configured provider
+            return offers.Attempt(provider, "provider_unavailable")
         pages = self.offer_search.fetch(provider, query, self.country, sent)
         made = len(sent)
         self.shop_requests += made
@@ -377,8 +386,8 @@ class GoalJob:
         if isinstance(pages, str):
             return offers.Attempt(provider, pages)
         country = offers.COUNTRIES[self.country]
-        attempt = offers.assess(provider, pages, item.facts, country, self._judge())
-        self._keep_candidates(key, item.number, pages, {offers.judge_key(item.facts, country): attempt.verdicts})
+        attempt = offers.assess(provider, pages, item.known(), country, self._judge())
+        self._keep_candidates(key, item.number, pages, {offers.judge_key(item.known(), country): attempt.verdicts})
         return attempt
 
     def _candidates(self, key: str) -> dict | None:
@@ -414,7 +423,7 @@ class GoalJob:
              duplicate: dict | None) -> None:
         """The developer log of one search: where the facts came from, the year strategy, duplicates, the
         location filter and the market evidence (codes and counts; never words, pages or catalog values)."""
-        facts = item.facts
+        facts = item.known()
         years = facts.year_range()
         sent = bool(facts.year_words(used["year_strategy"]))
         self.diagnostics.append({
@@ -435,8 +444,8 @@ class GoalJob:
             self.searched_refs.append(item.ref_id)
         kept = self.shop.get(item.ref_id)
         country = offers.COUNTRIES[self.country].name
-        same_run = bool(kept) and kept.get("run") == self.run and kept.get("country") == country
-        if same_run and kept.get("offers") and attempt.outcome != "relevant_offers_found":
+        this_run = kept if kept and kept.get("run") == self.run and kept.get("country") == country else {}
+        if this_run.get("offers") and attempt.outcome != "relevant_offers_found":
             return  # a weaker later answer of this step does not replace offers already found
         if kept and kept.get("country") == country and kept.get("offers") and not attempt.offers:
             # Nor does a later message's search that failed or found nothing. Its key is not theirs: `searched` has it
@@ -446,8 +455,8 @@ class GoalJob:
                 kept["placement"] = "chat"
             return
         found = attempt.offers
-        if same_run and kept.get("offers"):  # another useful search of this run: both kept, best first
-            found = offers.combine(kept["offers"], found)
+        if this_run.get("offers"):  # another useful search of this run: both kept, best first
+            found = offers.combine(this_run["offers"], found)
         self.kept_after.pop(item.ref_id, None)  # found now, after a failure earlier in this step
         keys = list(dict.fromkeys([*((kept or {}).get("keys") or []), key]))
         self.shop[item.ref_id] = {
@@ -476,7 +485,7 @@ class GoalJob:
         if self.wants.get("buy") or self.event.get("goal") == "buy" or self.shop_requests or not self.written:
             return []
         if self.event.get("type") == "customer_asked":
-            item = self.items.get(self.event.get("number"))
+            item = self.items.get(self.event.get("number") or 0)
             return [item.number] if item is not None and any(r == item.ref_id for r, _ in self.written) else []
         if self.event.get("type") in ("new_list", "confirmed"):
             return list(dict.fromkeys(n for n, i in self.items.items() if any(r == i.ref_id for r, _ in self.written)))
@@ -492,14 +501,15 @@ class GoalJob:
 
     def _judge(self) -> offers.Judge | None:
         """The semantic check, within this message's model-call budget (refused: the deterministic checks decide)."""
-        if self.offer_judge is None:
+        ask = self.offer_judge
+        if ask is None:
             return None
 
         def judge(facts: dict, candidates: list[dict]) -> dict[int, dict]:
             turn = budget.current()
             if turn is not None:
                 turn.charge("model_calls")
-            return self.offer_judge(facts, candidates)
+            return ask(facts, candidates)
         return judge
 
     # --- what the customer reads: ours, in English -------------------------------------------------------------------
@@ -681,8 +691,8 @@ def _finish_by_program(job: GoalJob) -> None:
 # --- From the chat's results to the agent's items (our own data only) ---------------------------------------------
 def _listed(numbers: list[int]) -> str:
     """1 / 1 and 2 / 1, 2 and 3"""
-    numbers = [str(n) for n in sorted(set(numbers))]
-    return (", ".join(numbers[:-1]) + f" and {numbers[-1]}") if len(numbers) > 1 else numbers[0]
+    words = [str(n) for n in sorted(set(numbers))]
+    return (", ".join(words[:-1]) + f" and {words[-1]}") if len(words) > 1 else words[0]
 
 
 def facts_of(ref, kind: str, record=None) -> tuple[offers.ShopFacts | None, dict]:
@@ -725,7 +735,7 @@ def items_of(refs: dict, kind: str, selected_ids: set[str], status: Callable,
 PAGE_FIELDS = ("provider", "country", "outcome", "offers")
 
 
-def view(state: dict, refs: dict) -> dict:
+def view(state: ReadState, refs: dict) -> dict:
     """What the pages show for the current list: history texts and shop offers by list number. What the customer
     asked for is in its own chat message; the card only learns that it exists (in_chat: no second copy)."""
     history, shop = state.get("history") or {}, state.get("shop") or {}
@@ -735,7 +745,7 @@ def view(state: dict, refs: dict) -> dict:
                        for n, r in refs.items() if shop.get(r.id)}}
 
 
-def offers_view(state: dict, message_offers: dict) -> dict | None:
+def offers_view(state: ReadState, message_offers: dict) -> dict | None:
     """The offers of a request's chat message, from the chat's kept shop search (not a second copy). A newer
     search for the same result replaced them: the message says so."""
     shop = (state.get("shop") or {}).get(message_offers.get("ref_id")) or {}

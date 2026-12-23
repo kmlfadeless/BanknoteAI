@@ -133,8 +133,9 @@ def callback():
     service = _service()
     code = None
     if service is not None:
-        in_time = pending and time.time() - pending.get("at", 0) < APP_SIGN_IN_SECONDS
-        session["user"]["since"], code = service.sign_in(session["user"], pending["challenge"] if in_time else None)
+        in_time = pending is not None and time.time() - pending.get("at", 0) < APP_SIGN_IN_SECONDS
+        session["user"]["since"], code = service.sign_in(session["user"],
+                                                         pending["challenge"] if pending and in_time else None)
     if code:
         response = make_response(render_template("app_signed_in.html", link=f"{APP_LINK}?code={code}"))
         response.headers["Cache-Control"] = "no-store"

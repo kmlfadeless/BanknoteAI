@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
 
+from app.domain.years import span
 from app.knowledge.validate import load_countries, load_knowledge, load_motifs, load_themes
 
 log = logging.getLogger(__name__)
@@ -255,9 +256,9 @@ class Retriever:
 
 
 def _overlaps(doc: Document, year_from: int | None, year_to: int | None) -> bool:
-    low, high = year_from or year_to, year_to or year_from
+    period = span(year_from, year_to)
     start, end = doc.year_from or -9999, doc.year_to or 9999
-    return start <= high and end >= low
+    return period is None or (start <= period[1] and end >= period[0])
 
 
 @lru_cache(maxsize=1)

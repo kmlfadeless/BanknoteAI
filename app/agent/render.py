@@ -10,6 +10,7 @@ An external model never gets the N# or the record link (D27): `for_model` gives 
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage
 
@@ -224,7 +225,7 @@ def result_items(message: BaseMessage, memory: ShortTermMemory, chat_id: str) ->
     items = []
     for ref in (ResultRef(**r) for r in view["refs"]):
         item = catalog_item(memory, chat_id, ref)
-        entry = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "ids": "",
+        entry: dict[str, Any] = {"number": ref.number, "numista_id": ref.numista_id, "url": ref.url, "images": [], "ids": "",
                  "note": "A feature you described is on the other side."
                  if item is not None and item.match.side_mismatch else "", "status": status_label(ref),
                  "source": source(ref), "ai": ref.source == "ai",
@@ -261,8 +262,8 @@ def details(ref: ResultRef, item: ItemDetails | None) -> dict:
         return {"more": [[label, value] for label, value in rows if value], "about": known.description or "",
                 "expired": False, "ai": True}
     if item is None:
-        known = ref.identification
-        return {"more": [], "about": known.description if known and known.description else "", "expired": True}
+        own = ref.identification
+        return {"more": [], "about": own.description if own and own.description else "", "expired": True}
     ids = item.catalog_ids
     catalog = ", ".join(v for v in (ids.pick, ids.krause, *ids.others) if v)
     more = item.more or [[label, value] for label, value in (

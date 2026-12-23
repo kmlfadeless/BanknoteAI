@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool
 
 from app.services import budget
@@ -62,7 +62,7 @@ def _checked(reply: object) -> AIMessage:
             raise MalformedReply
         if call.get("args") is not None and not isinstance(call["args"], dict):  # none at all means no arguments
             raise MalformedReply
-        if not all(isinstance(call.get(key), str) and call[key].strip() for key in ("name", "id")):
+        if not all(isinstance(value, str) and value.strip() for value in (call.get("name"), call.get("id"))):
             raise MalformedReply
         if call["id"] in seen:
             raise MalformedReply
@@ -87,7 +87,7 @@ class ToolLoop:
         self._messages: list = [SystemMessage(system), HumanMessage(brief)]
         self._rounds_left = max_rounds
 
-    def next_calls(self) -> list[dict]:
+    def next_calls(self) -> list[ToolCall]:
         """Ask the model once more: its tool calls, all checked before any runs, or none when the loop has ended (see
         `outcome`)."""
         if self._rounds_left <= 0:
@@ -113,7 +113,7 @@ class ToolLoop:
             self.outcome = "no_decision"
         return reply.tool_calls
 
-    def run_tool(self, call: dict, refused: str | None = None) -> ToolResult:
+    def run_tool(self, call: ToolCall, refused: str | None = None) -> ToolResult:
         """Run one call of `next_calls` and tell it the result. refused: the agent's reason why nothing may run any more
         (its job is decided): the call is answered without running, so it uses no budget, request or allowance."""
         name, args, code = known_tool(call["name"], self._registry.names()), call.get("args") or {}, ""

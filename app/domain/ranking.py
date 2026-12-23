@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from app.domain.denomination import names_meet, same_unit
+from app.domain.years import span
 
 
 class Code(StrEnum):
@@ -187,10 +188,10 @@ def shows(theme: list[frozenset[str]], words: set[str]) -> bool:
 
 
 def _overlaps(years: list[int], low: int | None, high: int | None) -> bool | None:
-    if not years or not (low or high):
+    period = span(low, high)
+    if not years or period is None:
         return None
-    low, high = low or high, high or low
-    return any(low <= y <= high for y in years)
+    return any(period[0] <= y <= period[1] for y in years)
 
 
 def score(record: Record, customer: Customer, hypotheses: list[Hypothesis], linked: int | None,
@@ -306,8 +307,9 @@ def word_evidence(tally: Tally, record: Record, customer: Customer, weights: Wei
 def side_evidence(tally: Tally, record: Record, customer: Customer, weights: Weights) -> None:
     """What the customer described on a side, compared with real side descriptions only. Found on the other side: it
     still counts, with a note (customers mix up front and back)."""
-    if customer.side_words and record.sides is None:
-        tally.note(Code.SIDES_UNKNOWN)
+    if record.sides is None:
+        if customer.side_words:
+            tally.note(Code.SIDES_UNKNOWN)
         return
     for claimed, wanted in customer.side_words:
         hits = [name for name, words in record.sides.items() if wanted & words]

@@ -11,13 +11,16 @@ Numista data allowed).
 
 from __future__ import annotations
 
+from typing import Any
+
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolCallLimitMiddleware
 from langchain_core.language_models import BaseChatModel
-from langchain_core.runnables import ensure_config
+from langchain_core.runnables import RunnableConfig, ensure_config
 
 from app.agent.middleware import BanknoteQAMiddleware, QAContext
 from app.knowledge.retriever import search_knowledge
+from app.services.models import ModelPool
 from app.tools.builtin import GOAL_TOOLS, QA_TOOLS
 from app.tools.registry import ToolContext, ToolRegistry
 
@@ -25,7 +28,7 @@ from app.tools.registry import ToolContext, ToolRegistry
 class QAAgent:
     """`.invoke({"messages": [...]}, context=QAContext)`: builds the run's tools from the server context."""
 
-    def __init__(self, model: BaseChatModel, registry: ToolRegistry, knowledge=search_knowledge) -> None:
+    def __init__(self, model: BaseChatModel | ModelPool, registry: ToolRegistry, knowledge=search_knowledge) -> None:
         self._model, self._registry, self._knowledge = model, registry, knowledge
 
     def tool_context(self, context: QAContext) -> ToolContext:
@@ -36,7 +39,7 @@ class QAAgent:
         return ToolContext(user_id=context.user_id, chat_id=context.chat_id, phase=context.phase, enabled=enabled,
                            services=services)
 
-    def invoke(self, payload: dict, context: QAContext):
+    def invoke(self, payload: dict, context: QAContext) -> dict:
         tool_context = self.tool_context(context)
         tools = self._registry.offered(tool_context, QA_TOOLS)
         # History and shop tools only with a list (their job); a shop provider only when it is configured.
@@ -46,27 +49,28 @@ class QAAgent:
         tools = [t for t in tools if (t.name not in GOAL_TOOLS or context.goals is not None)
                  and (t.name not in providers or configured.get(providers[t.name]))]
         model = self._model.for_role("qa") if hasattr(self._model, "for_role") else self._model
+        middleware: list[AgentMiddleware[Any, QAContext, Any]] = [
+            BanknoteQAMiddleware(self._registry, tool_context),
+            # Cost and loop protection for one answer. At the model limit there is no answer: an error, so that the
+            # graph replies in our words (LangChain's own text would reach the customer).
+            ModelCallLimitMiddleware(run_limit=5, exit_behavior="error"),
+            ToolCallLimitMiddleware(run_limit=6, exit_behavior="continue"),
+        ]
         agent = create_agent(
             model,
             tools=tools,
-            middleware=[
-                BanknoteQAMiddleware(self._registry, tool_context),
-                # Cost and loop protection for one answer. At the model limit there is no answer: an error, so that the
-                # graph replies in our words (LangChain's own text would reach the customer).
-                ModelCallLimitMiddleware(run_limit=5, exit_behavior="error"),
-                ToolCallLimitMiddleware(run_limit=6, exit_behavior="continue"),
-            ],
+            middleware=middleware,
             context_schema=QAContext,
             name="qa_agent",
         )
         # The graph node's configurable values (thread id), plus the tools' context. The node's callbacks, tags and
         # metadata (tracing, usage, progress) are inherited from the run that calls this (LangChain's ensure_config).
-        config = ensure_config()
-        config = {"configurable": {**config.get("configurable", {}), **tool_context.config()["configurable"]}}
-        result = agent.invoke(payload, context=context, config=config)
+        config: RunnableConfig = {"configurable": {**ensure_config().get("configurable", {}),
+                                                   **tool_context.config().get("configurable", {})}}
+        result = agent.invoke({"messages": payload["messages"]}, context=context, config=config)
         result["tool_calls"] = tool_context.calls  # our own log: tool, outcome, ms
         return result
 
 
-def build_qa_agent(model: BaseChatModel, registry: ToolRegistry) -> QAAgent:
+def build_qa_agent(model: BaseChatModel | ModelPool, registry: ToolRegistry) -> QAAgent:
     return QAAgent(model, registry)

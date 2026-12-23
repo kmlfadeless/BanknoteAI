@@ -22,6 +22,7 @@ from decimal import Decimal
 from typing import Annotated, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic.config import JsonDict
 from pydantic.json_schema import SkipJsonSchema
 
 from app.agent.periods import search_years
@@ -30,7 +31,7 @@ from app.domain.denomination import stated_value, unit_of
 # A field the model must always answer ("" or [] when the message does not state it): an optional field was left
 # out of short answers even when stated (e.g. "5 rubles" in a correction was dropped in repeated runs).
 # compact_schema (app/agent/llm.py) turns the mark into "required"; an empty value counts as not given.
-ALWAYS = {"x-always": True}
+ALWAYS: JsonDict = {"x-always": True}
 
 
 # --- Lenient reading of the model's numbers ----------------------------------------------------------------------
@@ -235,7 +236,7 @@ class SearchCriteria(BaseModel):
             return self.model_copy()
         if era in ("current", "old") and (self.year_from or self.year_to):
             low, high = search_years(None, None, era)
-            if not all(low <= y <= high for y in (self.year_from, self.year_to) if y):
+            if low and high and not all(low <= y <= high for y in (self.year_from, self.year_to) if y):
                 return self.model_copy(update={"era": era, "year_from": None, "year_to": None,
                                                "approximate_years": False})
         return self.model_copy(update={"era": era})
@@ -458,13 +459,13 @@ class CurrencyOverview(_Currency):
         "too, each with its own years; the notes stay few. It asks about one currency, or a country's money in general: "
         "[]"), json_schema_extra=ALWAYS)
 
-    def currencies(self) -> list[_Currency]:
+    def currencies(self) -> list[CurrencyOverview | FurtherCurrency]:
         """Every currency of the answer in the order they were used, each once: the same name is another currency only in
         years of its own (the Belarusian ruble before and after 2016)."""
         def span(c: _Currency) -> tuple[int, int]:
             return c.year_from or c.year_to or 0, c.year_to or 9999
 
-        found: list[_Currency] = [self]
+        found: list[CurrencyOverview | FurtherCurrency] = [self]
         for one in self.others:
             first, last = span(one)
             if not any(one.currency.casefold() == c.currency.casefold() and one.country.casefold() == c.country.casefold()

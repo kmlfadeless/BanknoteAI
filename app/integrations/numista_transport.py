@@ -70,7 +70,7 @@ class MeteredTransport:
             self._drop_old(now)
             event = self._in_flight.get(key)
             leader = event is None
-            if leader:
+            if event is None:
                 event = self._in_flight[key] = threading.Event()
         if not leader:  # the same request is on its way: wait for it instead of sending another
             event.wait(self._timeout + 5)

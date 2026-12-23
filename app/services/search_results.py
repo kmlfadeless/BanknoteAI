@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from app.agent import countries, lookup, picture_check, ranking_agent
 from app.agent.catalog import CatalogError, catalog_number, record_url
-from app.agent.schemas import Identification, ItemDetails, Picture, ResultRef, SearchCriteria, ai_id
-from app.agent.state import MAX_RESULTS_SHOWN
+from app.agent.schemas import Identification, ItemDetails, ItemKind, Picture, ResultRef, SearchCriteria, ai_id
+from app.agent.state import MAX_RESULTS_SHOWN, ReadState
 from app.domain.denomination import same_unit, stated_value, unit_of, written_unit
 from app.domain.objective import SETTLED, SearchMode, SearchObjective
 from app.domain.ranking import Code, Ranked, shows
@@ -20,7 +20,7 @@ from app.services.search_flow import SEARCH_LIMIT, reconsidered, still_rejected
 from app.tools.registry import ToolContext
 
 
-def linked_records(deps, state: dict, chat_id: str,
+def linked_records(deps, state: ReadState, chat_id: str,
                    candidates: list[Identification]) -> list[tuple[ItemDetails, int | None, int]]:
     """The hits still in short-term memory: (record, the hypothesis it is linked to, its place in the model's order).
     A hit found for one hypothesis is compared with that one only."""
@@ -51,7 +51,7 @@ def record_ref(ranked: Ranked, item: ItemDetails, hypothesis: Identification | N
 
 
 def with_suggestions(refs: list[ResultRef], links: dict[str, int | None], candidates: list[Identification],
-                     criteria: SearchCriteria, objective: SearchObjective, state: dict,
+                     criteria: SearchCriteria, objective: SearchObjective, state: ReadState,
                      revision: int) -> tuple[list[ResultRef], int]:
     """(the list with our uncovered hypotheses, how many were added). Hypotheses no presented record covers are
     results in their own right: in a discovery search they fill the list up to its size; when identifying one item
@@ -61,14 +61,14 @@ def with_suggestions(refs: list[ResultRef], links: dict[str, int | None], candid
     # Covered: a hypothesis a presented record is linked to, or the very same claim (country, value, unit, years,
     # numbers and title). A shared title alone never hides a different item.
     used = {ai_id(ref.identification) for ref in refs if ref.identification}
-    covered = {links[ref.id] for ref in refs if links.get(ref.id) is not None}
+    covered = {linked for ref in refs if (linked := links.get(ref.id)) is not None}
     covered |= {i for i, c in enumerate(candidates) if ai_id(c) in used}
     suggestions = ai_suggestions(candidates, covered, criteria, objective, state, room, revision)
     if suggestions:
         order = {ref.id: links.get(ref.id) for ref in refs} | {ref.id: index for index, ref in suggestions}
         refs = refs + [ref for _, ref in suggestions]
         if thematic:  # the model's order of relevance; catalog records no hypothesis named come after
-            refs.sort(key=lambda ref: order[ref.id] if order.get(ref.id) is not None else float("inf"))
+            refs.sort(key=lambda ref: place if (place := order.get(ref.id)) is not None else float("inf"))
         _number(refs)
     return refs, len(suggestions)
 
@@ -87,7 +87,7 @@ def list_outcome(refs: list[ResultRef], outcome: str) -> str:
     return outcome
 
 
-def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective) -> dict:
+def rank_and_present(deps, state: ReadState, chat_id: str, objective: SearchObjective) -> dict:
     """Local ranking by independent evidence (no model call), then the presentation policy. The evidence stays with
     the record in short-term memory; the state gets coarse statuses only. "results" is the new list, which the graph keeps
     as a draft until it is shown; empty: nothing to present."""
@@ -149,7 +149,7 @@ def photo_comparison(deps, photos: list) -> str:
     return "available" if picture_check.available() else "unavailable"
 
 
-def _rank_job(deps, state: dict, chat_id: str, enabled: frozenset[str], shown: list[ResultRef],
+def _rank_job(deps, state: ReadState, chat_id: str, enabled: frozenset[str], shown: list[ResultRef],
               items: dict[int, ItemDetails], photos: list, comparison: str) -> ranking_agent.RankJob:
     """What the agent's tools may work with."""
     tools = getattr(deps, "tools", {}) or {}
@@ -184,7 +184,7 @@ def _rank_report(run, job: ranking_agent.RankJob, context: ToolContext, comparis
     return report
 
 
-def rank_with_agent(deps, state: dict, user_id: str, chat_id: str, enabled: frozenset[str]) -> dict:
+def rank_with_agent(deps, state: ReadState, user_id: str, chat_id: str, enabled: frozenset[str]) -> dict:
     """app/agent/ranking_agent.py. The model only orders the shown catalog results (nobody is dropped; AI suggestions
     stay after them) and gives checked reasons; pictures its searches found go on the cards. Without a tool-calling
     model, for a currency overview or with fewer than two catalog results: nothing (the local order stays)."""
@@ -273,7 +273,7 @@ def allowed_issuers(criteria: SearchCriteria) -> set[str]:
 
 
 def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, objective: SearchObjective,
-                        kind: str = "banknote") -> list[str]:
+                        kind: ItemKind = "banknote") -> list[str]:
     """What an AI suggestion claims against the customer's own facts: issuer (a ruled-out one, another one, a
     successor of a historical one, outside the regions), face value and unit, currency, period, catalogue number
     and ruled-out designs. A field the customer is unsure of, only prefers or does not mind is never a
@@ -318,7 +318,7 @@ def candidate_conflicts(candidate: Identification, criteria: SearchCriteria, obj
     return out
 
 
-def known_in_other_currency(state: dict) -> str | None:
+def known_in_other_currency(state: ReadState) -> str | None:
     """Every hypothesis of our model fits the customer's facts but the currency ("100 Mark" from Austria): the currency it
     knows instead. None when one fits, or something else differs too."""
     objective, criteria = dialogue.objective_of(state), SearchCriteria(**state.get("criteria", {}))
@@ -330,7 +330,7 @@ def known_in_other_currency(state: dict) -> str | None:
 
 
 def ai_suggestions(candidates: list[Identification], covered: set[int], criteria: SearchCriteria,
-                   objective: SearchObjective, state: dict, room: int, revision: int) -> list[tuple[int, ResultRef]]:
+                   objective: SearchObjective, state: ReadState, room: int, revision: int) -> list[tuple[int, ResultRef]]:
     """(hypothesis index, reference) for up to `room` hypotheses no presented catalog record covers: not rejected,
     not contradicted by the customer's facts, each once (stable id), in the model's order. In a discovery search a
     suggestion must claim the theme asked for. Nothing here is verified: no N#, no link, status "unverified"."""
@@ -369,7 +369,7 @@ _DISAGREES = {Code.VALUE_CONFLICT: "the face value", Code.UNIT_CONFLICT: "the cu
               Code.NUMBER_CONFLICT: "the catalogue number our AI expected"}
 
 
-def recheck(item: ItemDetails, ref: ResultRef, state: dict) -> tuple[ItemDetails, str]:
+def recheck(item: ItemDetails, ref: ResultRef, state: ReadState) -> tuple[ItemDetails, str]:
     """"More details": the record is evaluated again with the same ranking (the customer's criteria and themes, the
     hypothesis the item was linked to). Only the transient match in short-term memory changes: the published list,
     its numbers and its revision stay; no search, no model call. Returns the item and, when the check changed
@@ -422,7 +422,7 @@ def preload(deps, chat_id: str, entries: list, item_id: str | None, outcome: str
     return full
 
 
-def unchecked_hypotheses(state: dict) -> list[Identification]:
+def unchecked_hypotheses(state: ReadState) -> list[Identification]:
     """Our hypotheses the executed lookup did not cover (for an honest coverage note)."""
     candidates = [Identification(**i) for i in state.get("identifications", [])]
     plans = state.get("search_plans") or []

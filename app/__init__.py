@@ -47,7 +47,7 @@ def create_app(config_class: type = Config) -> Flask:
 
     # In production the app runs behind a reverse proxy that terminates HTTPS.
     # This makes Flask build https:// URLs (needed for the Google callback URL).
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)  # type: ignore[method-assign]  # Flask's own way
 
     from app.auth import bp as auth_bp, oauth
     from app.chat import bp as chat_bp

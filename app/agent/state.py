@@ -7,8 +7,9 @@ short-term memory (app/agent/memory.py).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
@@ -100,6 +101,11 @@ class SearchState(TypedDict, total=False):
     presentation: dict  # how many were presented / considered, shared hypotheses (developer log)
     searched_keys: list[list]  # catalog requests already made in this chat (never pay twice for the same one)
     searched_pages: dict  # request key -> the ids it returned (data: short-term memory; ranked again, not re-requested)
+
+
+# What a function that only reads the state takes: the state of a node (`SearchState`), or the plain dict the
+# checkpointer returns or a step has added to.
+ReadState = Mapping[str, Any]
 
 
 # "Input of that run only": every run starts without them. A node clears its own, but a run that failed on the way
