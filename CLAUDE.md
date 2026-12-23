@@ -22,18 +22,20 @@ Return a nonzero exit code when a required check or test fails.
 
 - Configure linting, static analysis and type checking where supported.
 - Check for duplicated code, dead code and excessive complexity.
-- Scan for secrets and audit dependencies for known vulnerabilities.
+- Use Gitleaks for secret scanning. Audit dependencies for known vulnerabilities.
 - Maintain unit and integration tests. Add a regression test for each bug fix.
 - Share check commands and configuration between local development and CI.
 
 ## Pre-commit hooks
 
 - Add version-controlled pre-commit hooks. Provide `make hooks` to install them.
-- Run fast, local checks on staged changes, including linting and secret scanning.
+- Run linting and Gitleaks on staged changes before every commit.
 - Keep full test suites, slow analysis and network-dependent checks in CI.
 
 ## GitHub Actions
 
+- Run Gitleaks on the full Git history with redacted output. Fetch the full
+  history for this job and block publication and deployment on failure.
 - Run all applicable checks on pull requests and pushes to the default branch.
 - Fail CI on lint, type, test or secret-detection failures. Document which other
   findings block CI and surface advisory results in the workflow summary.
