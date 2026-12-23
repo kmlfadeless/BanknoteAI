@@ -13,7 +13,7 @@
 # /app, which would hide an environment in /app/.venv (or replace it by the developer's own, made for another system).
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv-binary
 
-FROM python:3.13-slim AS base
+FROM python:3.15-slim AS base
 
 FROM base AS uv
 COPY --from=uv-binary /uv /usr/local/bin/uv
