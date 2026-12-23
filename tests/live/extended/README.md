@@ -132,7 +132,11 @@ rubrics are not comparable.
   evidence, so a page with one category is a fixture gap.
 - D08 ("blue" alone): a question, or the documented reply that this is not enough to search (decision `insufficient`);
   either way without a hypothesis, a card or a catalog request.
-- F03: a card that shows a bird does not fit the request. F08 needs cards of both karbovanets and hryvnia.
+- F03: a card that shows a bird anywhere in its claim (title, sides or description) does not fit the request, whatever
+  our model said about it. A card is an animal by a word of the list (whole words). A design the list does not know is
+  `review` when our model recorded that it shows the theme, so a person looks at it, and unrelated when it did not.
+- F08: the overview must name both karbovanets and hryvnia, and needs cards of both. A page without the notes excuses
+  missing cards, never a currency left out.
 
 **Dialogues (G)**
 - G02: after the correction the leading candidate must be Austrian. A German alternative is a warning while "Mark" is

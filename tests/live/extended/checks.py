@@ -21,7 +21,7 @@ from app.domain.denomination import face_value
 from tests.live.turns import LOOKUPS, lookups_allowed, review_searched_again
 from .catalog import CURRENCY, DESIGN, ISSUER, RECORD, TAGS
 
-RUBRIC = 6
+RUBRIC = 7
 SOFT = ("fixture", "review", "replay", "incomplete")
 HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
 FOLLOW_UP = {"F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10"}
@@ -32,7 +32,12 @@ UNRECORDED: list[str] = []
 CLAIMS: dict[str, dict] = {}
 CLAIM_FIELDS = ("country", "title", "denomination", "unit", "currency", "year_from", "year_to", "obverse", "reverse",
                 "description")
-BIRDS = r"\bbirds?\b|eagle|penguin|parrot|owl|falcon|crane|swan|hawk|kiwi"
+# Whole words: "bowl" is no owl. One of these anywhere in a claim breaks "but not birds".
+BIRDS = (r"\b(?:\w*birds?|birds? of prey|(?:eagle|penguin|parrot|owl|falcon|crane|swan|hawk|kiwi|stork|heron|egret|ibis|toucan|"
+         r"macaw|cockatoo|kookaburra|condor|vulture|quetzal|peacock|peafowl|pheasant|partridge|duck|pelican|flamingo|emu|"
+         r"cassowary|albatross|dove|pigeon|rooster|cockerel|hen|hornbill|turaco|hoopoe|nightingale|lark|sparrow|swallow|"
+         r"osprey|kestrel|gull|seagull|puffin|loon|woodpecker|kingfisher|finch|raven|robin|magpie|bustard|spoonbill|"
+         r"cormorant|grouse|quail|kite|tui|kakapo|takahe)s?|ostrich(?:es)?|finch(?:es)?|goose|geese|avian|plumage)\b")
 
 
 def claim_of(i):
@@ -43,6 +48,20 @@ def claim_of(i):
         UNRECORDED.append("claims")
         return {}
     return CLAIMS[i]
+
+
+def shows_bird(claim):
+    """In everything a claim says is on the item, its description too; "no birds" and "without birds" depict none."""
+    said = " ".join(str(claim.get(k) or "") for k in ("title", "obverse", "reverse", "description"))
+    return has(BIRDS, re.sub(r"\b(?:no|not|without|nor)\s+(?:any\s+)?birds?\b", "", said, flags=re.I))
+
+
+def claims_theme(claim, pattern):
+    """The application's own record that our model said the item shows a requested theme. No evidence that it does: only a
+    reason to have a person look at a design our word list does not know, instead of calling it unrelated."""
+    if claim and "claimed_themes" not in claim:
+        UNRECORDED.append("claimed_themes")
+    return has(pattern, *(claim.get("claimed_themes") or []))
 
 
 def claim_text(c):
@@ -150,7 +169,8 @@ def observe(state, reply, calls):
     return {"facts": compact(state.get("criteria")), "extracted": compact(analysis.get("criteria_update")),
             "intent": analysis.get("intent"), "proposed_mode": analysis.get("search_mode"),
             "phase": state.get("phase"), "decision": state.get("dialogue", {}).get("decision", {}).get("action"),
-            "overview": compact({k: info.get(k) for k in ("country", "currency", "year_from", "year_to")}),
+            "overview": compact({k: info.get(k) for k in ("country", "currency", "year_from", "year_to")} | {
+                "currencies": [c.get("currency") for c in (*(info.get("others") or []), info) if c.get("currency")]}),
             "mode": objective.get("mode") or analysis.get("search_mode"), "asked": asked,
             "themes": objective.get("themes", []), "statuses": state.get("dialogue", {}).get("statuses", {}),
             "hypotheses": [compact({k: h.get(k) for k in ("country", "title", "denomination", "unit", "currency",
@@ -159,6 +179,7 @@ def observe(state, reply, calls):
             "shown": keys, "shown_source": "picker",
             "sources": ["ai" if r in unverified else "catalog" for r in shown],
             "claims": {r["id"]: compact({k: (r.get("identification") or {}).get(k) for k in CLAIM_FIELDS})
+                       | {"claimed_themes": (r.get("identification") or {}).get("claimed_themes") or []}
                        for r in unverified},
             # An unverified suggestion carrying a catalog number, a link, or a verified / strong status.
             "fabricated": [r["id"] for r in unverified if r.get("numista_id") or r.get("url")
@@ -482,14 +503,25 @@ def discovery(case, t, check, warn, preliminary=False):  # noqa: C901
 
     pattern = relevant_pattern(e)
 
+    unknown = set()  # F03: an animal, says our model, that our word list does not know
+
     def relevant(i):
-        if claim_of(i) is not None:  # a claim: the theme, and for F03 no bird in what it shows
-            return pattern(i) and not (sid == "F03" and has(BIRDS, design_of(i)))
-        return pattern(i) and not (sid == "F03" and "bird" in TAGS[i])
+        if sid != "F03" or claim_of(i) is None:
+            return pattern(i) and not (sid == "F03" and "bird" in TAGS[i])
+        if shows_bird(claim_of(i)):  # first: whatever else is on it
+            return False
+        if not pattern(i) and claims_theme(claim_of(i), "animal|wildlife|fauna"):
+            unknown.add(i)
+        return pattern(i) or i in unknown
 
     displayed(t, check, relevant, "unrelated item among the examples")
+    check(not unknown, "an animal the word list does not know; check the design", "review")
     check(len(shown) <= 5, "initial list exceeds five examples")
     if sid == "F08":
+        named = t["overview"].get("currencies")
+        if named:  # what the reply lists; a page without the notes excuses missing cards, never a missing currency
+            check(has("karbovan|kupon|coupon", *named) and has("hryvn", *named),
+                  f"currencies left out of the history: only {', '.join(named)}", "hypotheses")
         currencies = {currency_of(i) for i in shown if relevant(i)}
         if not {"Karbovantsiv", "Hryvnia"} <= currencies:
             if s["transition"] and s["hryvnia"]:
@@ -502,8 +534,7 @@ def discovery(case, t, check, warn, preliminary=False):  # noqa: C901
         if not any(has(e["theme"], *h.values()) for h in t["hypotheses"]):
             check(False, "candidate descriptions lack recognizable theme evidence", "review")
         if sid == "F03":
-            check(not any(has(r"\bbirds?\b|eagle|penguin|parrot|owl|falcon", h.get("obverse"), h.get("reverse"))
-                          for h in t["hypotheses"]), "bird depicted by proposed candidate", "hypotheses")
+            check(not any(shows_bird(h) for h in t["hypotheses"]), "bird depicted by proposed candidate", "hypotheses")
     if sid == "F10" and len(set(s["dragon_issuers"])) >= 2 and len({issuer_of(i) for i in shown}) < 2:
         check(False, "dragon issuers named beyond the displayed cards need verification", "review")
     elif not shown and s["examples"]:

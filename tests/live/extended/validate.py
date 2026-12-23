@@ -227,6 +227,27 @@ def ai_controls():
     birds = [{"term": "birds", "status": "excluded"}]
     assert score("F03", turn("Examples", animals, ["w2"], pages=[["w2"]], themes=birds, ai=[tiger])) == "PASS"
     assert score("F03", turn("Examples", animals, ["w2"], pages=[["w2"]], themes=birds, ai=[eagle])) == "FAIL"
+    # F03 reads the whole claim. The live case: designs only in the description, one animal not in the old word list.
+    def f03(*ai):
+        return score("F03", turn("Examples", animals, themes=birds, ai=[tiger, *ai]))
+    note = {"country": "Testland", "title": "1 Million Units"}
+    claimed = {"claimed_themes": ["animals"]}
+    assert f03(note | {"description": "Giant eland antelopes on the reverse."}) == "PASS"
+    assert f03(note | {"description": "A leopard, without birds."}) == "PASS"
+    for design in ("A grey crowned crane.", "An owl beside a lion", "Storks", "A hummingbird and a jaguar"):
+        assert f03(note | claimed | {"description": design}) == "FAIL", design  # our model's word never excuses a bird
+    assert f03(note | claimed | {"description": "A saiga on the steppe."}) == "INCONCLUSIVE"  # unknown: for a person
+    assert f03(note | {"description": "A saiga on the steppe."}) == "FAIL"  # not even claimed to be an animal
+    # Words inside other words are no animals and no birds.
+    assert f03(note | {"description": "Portrait of a bearded man, a million"}) == "FAIL"
+    assert f03(note | {"description": "A lion beside a bowl"}) == "PASS"
+    # F08: every currency must be named; a page without the notes is no excuse for a currency left out.
+    ukraine = {"countries": ["ua"]}
+
+    def f08(*named, pages=(["u2"],)):
+        t = turn("Overview", ukraine, ["u2"], pages=pages)
+        return score("F08", t | {"overview": {"country": "Ukraine", "currencies": list(named)}})
+    assert f08("Hryvnia") == "FAIL" and f08("Karbovanets", "Hryvnia") == "INCONCLUSIVE"
     # Two currencies of Ukraine from claims alone.
     karbo = {"country": "Ukraine", "title": "100 Karbovantsiv 1992", "currency": "karbovanets"}
     hryvnia = {"country": "Ukraine", "title": "100 Hryvnia 2014", "currency": "hryvnia"}
@@ -343,7 +364,7 @@ def report_controls():
     with tempfile.TemporaryDirectory() as folder:
         path = write_report(rows, "offline", Path(folder))
         data = json.loads(path.read_text())
-        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 6
+        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 7
         assert data["prompt_version"] == prompts.version()
         assert data["git_commit"] == git_commit() and len(data["dataset_sha256"]) == 64
         assert write_report(rows, "offline", Path(folder)) != path and json.loads(path.read_text()) == data
