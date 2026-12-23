@@ -243,6 +243,27 @@ def test_saved_photos_on_postgres_belong_to_their_chat_and_owner(pool):
     assert photos.of_user("user-1") == []
 
 
+def test_a_sign_in_code_is_for_its_own_account_on_postgres(pool):
+    from app.services.app_tokens import PostgresAppTokens, challenge_of
+
+    service, verifier = make_service(pool, ScriptedBrain(), ShortTermMemory()), "v" * 43
+    service.app_tokens = PostgresAppTokens(pool)
+    user = {"id": "code-user", "email": "code@example.org", "name": "Code"}
+
+    def code():
+        return service.sign_in(user, challenge_of(verifier))[1]
+    token, signed_in = service.app_token_for_code(code(), verifier)
+    assert signed_in["id"] == "code-user" and service.app_tokens.user_for(token)["id"] == "code-user"
+    old, kept = code(), dict(service.sign_in_codes._codes)
+    service.remove_account("code-user")
+    service.sign_in_codes._codes.update(kept)
+    assert service.app_token_for_code(old, verifier) is None and service.account_since("code-user") is None
+    service.sign_in(user)  # a new account
+    service.sign_in_codes._codes.update(kept)
+    assert service.app_token_for_code(old, verifier) is None and service.app_tokens.user_for(token) is None
+    service.remove_account("code-user")
+
+
 def test_removing_an_account_on_postgres_leaves_nothing_of_it(pool):
     brain = ScriptedBrain()
     service = make_service(pool, brain, ShortTermMemory())

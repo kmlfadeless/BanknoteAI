@@ -5,6 +5,7 @@ import pytest
 from app import create_app
 from app.agent.chat_store import make_title
 from config import Config
+from tests.conftest import sign_in
 from tests.test_graph import LIST
 
 
@@ -92,8 +93,7 @@ def client(chat):
     app = create_app(PageConfig)
     app.extensions["chat_service"] = chat.service
     client = app.test_client()
-    with client.session_transaction() as session:
-        session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann"}
+    sign_in(client, {"id": "user-1", "email": "ann@example.org", "name": "Ann"})
     return client
 
 
@@ -147,8 +147,7 @@ def test_stale_selection_then_correction_and_reopening_found(chat, client):
 def test_switching_accounts_in_an_open_tab_cannot_change_results(chat, client):
     describe(chat)
     base = f"/api/chat/{chat.id}"
-    with client.session_transaction() as session:
-        session["user"] = {"id": "user-2"}
+    sign_in(client, {"id": "user-2"})
     for action, body in [("messages", {"text": "start over"}), ("mine", {"number": 1}), ("delete", {})]:
         assert client.post(f"{base}/{action}", json=body).status_code == 404
     assert chat.service.owns("user-1", chat.id)

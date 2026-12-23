@@ -19,6 +19,7 @@ from app.auth import oauth
 from app.services.google_id import GoogleIdTokens, GoogleKeys
 from config import Config
 from tests import api_consumers
+from tests.conftest import sign_in
 from tests.test_app_google_sign_in import CLIENT, GOOGLE, FakeGoogle, id_token
 from tests.test_app_sign_in import VERIFIER, browser_sign_in
 from tests.test_graph import LIST, OUR_50
@@ -85,8 +86,7 @@ def app(chat, monkeypatch):
 def browser(app):
     """The website: the session cookie."""
     client = app.test_client()
-    with client.session_transaction() as session:
-        session["user"] = dict(ANN)
+    sign_in(client, dict(ANN))
     return client
 
 

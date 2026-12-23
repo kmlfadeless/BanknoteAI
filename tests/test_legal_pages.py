@@ -4,6 +4,7 @@ import pytest
 
 from app import create_app
 from config import Config
+from tests.conftest import sign_in
 
 
 class PageConfig(Config):
@@ -79,8 +80,7 @@ def test_the_privacy_policy_is_honest_about_email_and_providers(client):
 
 
 def test_the_signed_in_home_page_also_names_the_author_the_project_and_the_ai(client):
-    with client.session_transaction() as session:
-        session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann Lee"}
+    sign_in(client, {"id": "user-1", "email": "ann@example.org", "name": "Ann Lee"})
     page = flat(client.get("/"))
     assert page.index("<h1>Welcome back, Ann</h1>") < page.index('An educational AI project by <a href="https://lozhkin.dev"')
     assert "free, non-commercial, experimental project" in page

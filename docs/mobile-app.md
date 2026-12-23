@@ -123,7 +123,10 @@ Rules:
   for 90 days after its last use.
 - A website page's `/api/` call whose session has ended gets the same `401` with "Please sign in again."; only pages
   redirect to the sign-in.
-- "Remove my account" revokes all of the customer's tokens. "Clear all data" keeps them, because the account stays.
+- "Remove my account" revokes all of the customer's tokens and one-time codes. A code belongs to the account that signed
+  in: it never makes an account and never opens a newer one of the same customer; the app gets the usual `400` "The
+  sign-in has expired. Please sign in again." Sign-ins and the removal take turns per account (`ChatService.sign_in`,
+  `sign_in_app`, `app_token_for_code`, `remove_account`), so no token outlives a removal at the same moment. "Clear all data" keeps them, because the account stays.
 - The one-time codes are kept in memory: the app runs as one process. A restart during a sign-in only means signing in
   again.
 - The code and the token never appear in logs: the access log has no query strings, and no headers are logged.

@@ -166,6 +166,34 @@ class ChatService:
         """When the account was made; None: there is no such account (any more)."""
         return self._chats.account_since(user_id)
 
+    # Every way to sign in and the removal of the account take the account's lock, so a removal is either before a sign-in
+    # (which then makes a new account, or fails for an old code) or after it (and ends its token and code too).
+    def sign_in(self, user: dict, challenge: str | None = None) -> tuple[str | None, str | None]:
+        """After Google on the website: the account's row, and (its `since`, for the session; the one-time code for the
+        app's challenge, if there is one)."""
+        with self._account_locks[user["id"]]:
+            self.remember_user(user["id"], user.get("name"), user.get("email"))
+            since = self.account_since(user["id"])
+            return since, self.sign_in_codes.issue(user | {"since": since}, challenge) if challenge else None
+
+    def sign_in_app(self, user: dict) -> str:
+        """After Google in the app (one tap): the account's row, and an app token."""
+        with self._account_locks[user["id"]]:
+            self.remember_user(user["id"], user.get("name"), user.get("email"))
+            return self.app_tokens.issue(user)
+
+    def app_token_for_code(self, code: str, verifier: str) -> tuple[str, dict] | None:
+        """(An app token, its user) for a one-time code; None: a bad or old code, or its account is gone. A code never
+        makes an account: the sign-in it comes from did."""
+        user = self.sign_in_codes.redeem(code, verifier)
+        if user is None:
+            return None
+        with self._account_locks[user["id"]]:
+            since = self.account_since(user["id"])
+            if since is None or since != user["since"]:
+                return None
+            return self.app_tokens.issue(user), user
+
     def new_chat(self, user_id: str) -> str:
         """Creates the chat and runs the graph once without customer input: it greets and offers the buttons.
         A chat that has not started yet is opened instead, so "New chat" does not pile up empty chats."""
@@ -245,6 +273,7 @@ class ChatService:
         sign-ins."""
         with self._account_locks[user_id]:
             self.app_tokens.revoke_user(user_id)  # first: no new action from the app meanwhile
+            self.sign_in_codes.forget_user(user_id)
             self.clear_account(user_id)
             self._chats.forget_user(user_id)
 

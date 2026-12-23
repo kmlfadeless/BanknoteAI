@@ -221,10 +221,11 @@ version made on request and never stored).
   "keep in Found" only its Found items and a stub with the title stay, until they are removed in Found.
 - **Clear all data in the account:** every chat (also stubs), Found, saved photos, usage records and settings. The
   account and Android sign-ins stay.
-- **Remove my account:** every Android token first, then all of the above and the `users` row. A website session is a
+- **Remove my account:** every Android token and one-time sign-in code first, then all of the above and the `users` row. A website session is a
   signed cookie, so each request checks that its account still exists (`app/auth.py`): the other browsers are signed out,
-  also when the customer has signed in again since. Only a sign-in makes a `users` row, and no chat is opened while an
-  account is being removed.
+  also when the customer has signed in again since. A session without the account's date (`since`, from a version before
+  this check) is signed out too: that customer signs in once more. Only a sign-in makes a `users` row, and no chat is opened and
+  nobody signs in while an account is being removed.
 - **Not deleted** with a chat or the account: today's pseudonymous daily counters (gone after the UTC day),
   LangSmith traces (the plan's retention), nginx logs (see [nginx-logging.md](nginx-logging.md)).
 

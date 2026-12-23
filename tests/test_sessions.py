@@ -52,15 +52,17 @@ def test_signing_in_again_makes_a_new_account_and_old_sessions_stay_ended(app, c
     assert old.get("/api/chats").status_code == 401 and not signed_in(old)
 
 
-def test_a_session_from_before_this_check_goes_on_while_its_account_exists(app, chat):
-    client = app.test_client()
-    with client.session_transaction() as session:
-        session["user"] = {"id": "user-1", "email": "one@example.org", "name": "One"}  # as main writes it
-    assert client.get("/api/chats").status_code == 200
-    with client.session_transaction() as session:
-        assert session["user"]["since"] == chat.service.account_since("user-1")
-    chat.service.remove_account("user-1")
-    assert client.get("/api/chats").status_code == 401
+def test_a_session_from_before_this_check_must_sign_in_again(app, chat):
+    """It does not say which account it belongs to: the customer may have removed that one and made another since."""
+    for recreate in (False, True):
+        client = app.test_client()
+        with client.session_transaction() as session:
+            session["user"] = {"id": "user-1", "email": "one@example.org", "name": "One"}  # as older versions wrote it
+        if recreate:
+            chat.service.remove_account("user-1")
+            chat.service.remember_user("user-1", "One", "one@example.org")
+        answer = client.get("/api/chats")
+        assert answer.status_code == 401 and answer.json == {"error": "Please sign in again."} and not signed_in(client)
 
 
 def test_signing_in_twice_is_the_same_account(app):

@@ -8,6 +8,7 @@ from app import create_app
 from app.auth import oauth
 from app.services import timezones
 from config import Config
+from tests.conftest import sign_in
 
 
 class PageConfig(Config):
@@ -26,8 +27,7 @@ def app(chat):
 @pytest.fixture
 def client(app):
     client = app.test_client()
-    with client.session_transaction() as session:
-        session["user"] = {"id": "user-1", "email": "ann@example.org", "name": "Ann"}
+    sign_in(client, {"id": "user-1", "email": "ann@example.org", "name": "Ann"})
     return client
 
 

@@ -9,7 +9,9 @@
 4. The app sends the token as `Authorization: Bearer <token>` with every `/api/` call.
 
 Only a SHA-256 hash of a token is stored, never the token itself. A token lasts 90 days after its last use; signing
-out in the app revokes it, removing the account revokes all of the customer's tokens.
+out in the app revokes it, removing the account revokes all of the customer's tokens. A code is for the account that
+signed in: once that is removed it is worth nothing, also when the customer has made a new one since
+(`ChatService.app_token_for_code`).
 """
 
 from __future__ import annotations
@@ -60,11 +62,12 @@ class SignInCodes:
         with self._lock:
             now = self._now()
             self._codes = {k: v for k, v in self._codes.items() if v[2] > now}
-            self._codes[_hash(code)] = (_account(user), challenge, now + CODE_LIFETIME)
+            self._codes[_hash(code)] = (_account(user) | {"since": user.get("since")}, challenge, now + CODE_LIFETIME)
         return code
 
     def redeem(self, code: str, verifier: str) -> dict | None:
-        """The account for a valid code and its verifier, once; None otherwise (a wrong verifier also spends it)."""
+        """The account for a valid code and its verifier, once; None otherwise (a wrong verifier also spends it). `since`
+        says which account it was: whether that one still exists is for the caller to check."""
         if not code or not VERIFIER_PATTERN.match(verifier or ""):
             return None
         with self._lock:
@@ -75,6 +78,10 @@ class SignInCodes:
         if expires <= self._now() or not hmac.compare_digest(challenge, challenge_of(verifier)):
             return None
         return user
+
+    def forget_user(self, user_id: str) -> None:
+        with self._lock:
+            self._codes = {k: v for k, v in self._codes.items() if v[0]["id"] != user_id}
 
 
 class InMemoryAppTokens:

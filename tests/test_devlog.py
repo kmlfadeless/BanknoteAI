@@ -7,6 +7,7 @@ import pytest
 from app import create_app
 from app.agent import devlog
 from config import Config
+from tests.conftest import sign_in
 from tests.test_graph import CATALOG_ONLY, DETAILED, LIST
 
 
@@ -64,14 +65,9 @@ def client(chat):
     return app.test_client()
 
 
-def sign_in(client, email):
-    with client.session_transaction() as s:
-        s["user"] = {"id": "user-1", "name": "Dev", "email": email}
-
-
 def test_developers_get_the_button_and_the_file(client, chat):
     chat_with_a_search(chat)
-    sign_in(client, "Dev@Example.org")
+    sign_in(client, {"id": "user-1", "name": "Dev", "email": "Dev@Example.org"})
     assert "Load logs" in client.get(f"/chat/{chat.id}").get_data(as_text=True)
     response = client.get(f"/chat/{chat.id}/log")
     assert response.status_code == 200 and "attachment" in response.headers["Content-Disposition"]
@@ -79,6 +75,6 @@ def test_developers_get_the_button_and_the_file(client, chat):
 
 
 def test_other_customers_get_neither(client, chat):
-    sign_in(client, "someone@example.org")
+    sign_in(client, {"id": "user-1", "name": "Dev", "email": "someone@example.org"})
     assert "Load logs" not in client.get(f"/chat/{chat.id}").get_data(as_text=True)
     assert client.get(f"/chat/{chat.id}/log").status_code == 404

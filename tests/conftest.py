@@ -210,6 +210,14 @@ def chat():
     return Chat()
 
 
+def sign_in(client, user):
+    """A website session of this user, as Google's callback writes it."""
+    service = client.application.extensions.get("chat_service")
+    since = service.account_since(user["id"]) if service else None
+    with client.session_transaction() as session:
+        session["user"] = {**user, "since": since}
+
+
 # --- Test kinds -------------------------------------------------------------------------------------------------------
 # unit: isolated (no graph run, no service, no database, no web app); integration: the offline end-to-end tests
 # (graph, chat service, Flask app or the test database); llm: live model tests (tests/live, `make test-llm` only).
