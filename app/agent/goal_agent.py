@@ -34,8 +34,10 @@ start of the chat are shown on the result cards.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -63,6 +65,18 @@ STOP_REASONS = ("goal_met", "no_suitable_offers", "results_not_told_apart", "not
                 "limit_reached", "nothing_to_do")
 SHOWN = ("relevant_offers_found", "partial_matches_only", "no_relevant_offers")  # the provider answered
 DAILY_LIMIT_REACHED = {"outcome": "daily_limit_reached", "applies_to": "every shop provider: stop shopping"}
+
+
+def _in_turn(lock: str):
+    """A GoalJob method that runs one call at a time: a model may ask for several tools in one reply, and their threads
+    would otherwise all read a limit, or the searches made, before any of them counts."""
+    def decorate(method):
+        @functools.wraps(method)
+        def locked(self, *args, **kwargs):
+            with getattr(self, lock):
+                return method(self, *args, **kwargs)
+        return locked
+    return decorate
 
 
 def _shop_query(tool: str, facts: offers.ShopFacts, country: offers.Country, strategy: dict) -> tuple[str, dict]:
@@ -134,6 +148,9 @@ class GoalJob:
     # Requests of this run that left no offers to show, and why (daily_limit_reached, insufficient_identification):
     # the customer reads our message for each, never a generic one.
     blocked: dict = field(default_factory=dict)  # ref id -> outcome code
+    kept_after: dict = field(default_factory=dict)  # ref id -> the outcome of a search that left the older offers
+    shop_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    history_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     limit_reached: bool = False  # the customer's daily shop limit: no provider is asked again in this run
 
     @property
@@ -197,6 +214,7 @@ class GoalJob:
             raise ToolRefused("goals", f"result {number} is not in the list")
         return item
 
+    @_in_turn("history_lock")
     def write_intros(self, numbers: list[int]) -> dict:
         wanted = [self._item(n) for n in dict.fromkeys(numbers)]
         skipped = [{"number": i.number, "reason": "no identification of our own"} for i in wanted if i.facts is None]
@@ -219,6 +237,7 @@ class GoalJob:
                 written.append(item.number)
         return {"outcome": "written" if written else "no_text", "written": written, "skipped": skipped}
 
+    @_in_turn("history_lock")
     def write_detail(self, number: int) -> dict:
         item = self._item(number)
         if item.facts is None:
@@ -247,6 +266,7 @@ class GoalJob:
             log.warning("history writer failed: %s", type(error).__name__)
             return None
 
+    @_in_turn("shop_lock")
     def search_shops(self, provider: str, number: int, strategy: dict) -> dict:
         """One shop search for one result: the observation for the model. The same search is never sent twice in a
         chat; the pages of an earlier one are checked again for this result instead."""
@@ -418,9 +438,17 @@ class GoalJob:
         same_run = bool(kept) and kept.get("run") == self.run and kept.get("country") == country
         if same_run and kept.get("offers") and attempt.outcome != "relevant_offers_found":
             return  # a weaker later answer of this step does not replace offers already found
+        if kept and kept.get("country") == country and kept.get("offers") and not attempt.offers:
+            # Nor does a later message's search that failed or found nothing. Its key is not theirs: `searched` has it
+            # when the provider answered, and a failed one may be made again.
+            self.kept_after[item.ref_id] = offers.SHOWN_OUTCOME.get(attempt.outcome, "failed")
+            if self.placement == "chat":
+                kept["placement"] = "chat"
+            return
         found = attempt.offers
         if same_run and kept.get("offers"):  # another useful search of this run: both kept, best first
             found = offers.combine(kept["offers"], found)
+        self.kept_after.pop(item.ref_id, None)  # found now, after a failure earlier in this step
         keys = list(dict.fromkeys([*((kept or {}).get("keys") or []), key]))
         self.shop[item.ref_id] = {
             "provider": provider, "country": country,
@@ -540,7 +568,9 @@ class GoalJob:
             lines.append(replies.OFFERS_FAILED)
         if shop.get("left_out_elsewhere"):
             lines.append(replies.OFFERS_LEFT_OUT.format(count=shop["left_out_elsewhere"], country=country))
-        if shop.get("run") != self.run:
+        if after := self.kept_after.get(item.ref_id):
+            lines.append(replies.OFFERS_KEPT_AFTER[after])
+        elif shop.get("run") != self.run:
             lines.append(replies.OFFERS_ALREADY)
         elif shop.get("checked_again_from"):
             lines.append(replies.OFFERS_SAME_SEARCH.format(other=shop["checked_again_from"]))

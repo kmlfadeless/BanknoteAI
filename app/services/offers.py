@@ -60,6 +60,8 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from langchain_core.callbacks import dispatch_custom_event
 
+from app.domain import denomination
+
 log = logging.getLogger(__name__)
 
 PREFERENCE = "country"  # models.Preferences key: the customer's profile country
@@ -147,8 +149,6 @@ CURRENCIES: tuple[dict, ...] = (
     {"aliases": ("yuan", "jiao", "renminbi"), "code": "CNY", "en": ("Yuan",), "de": ("Yuan",)},
     {"aliases": ("rupee", "rupees", "rupien"), "code": "INR", "en": ("Rupees",), "de": ("Rupien",)},
 )
-_MULTIPLIERS = ("thousand", "million", "millions", "billion", "billions", "trillion", "trillions", "tausend",
-                "millionen", "milliarden", "billionen", "trillionen")
 
 TIMEOUT = 12.0
 MAX_RESULTS = 8
@@ -180,11 +180,18 @@ _COIN_WORDS = re.compile(r"\bcoins?\b|münze|munze|moneta|mince|pièce|érme|mø
 _YEAR = re.compile(r"(?<!\d)(1[6-9]\d\d|20\d\d)(?!\d)")
 _REF = {"banknote": re.compile(r"\b(?:pick|p)\s*[#.\-]?\s*(?:p\s*[\-.]?\s*)?(\d{1,4})\s*\.?\s*([a-z]{0,2})\b", re.I),
         "coin": re.compile(r"\bkm\s*[#.\-]?\s*(\d{1,4})\s*\.?\s*([a-z]{0,2})\b", re.I)}
-_AMOUNT = r"\d{1,3}(?:[.,\u00a0\u202f]\d{3})*(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d{1,2})?(?!\d)"
+# A figure with thousands separators, one kind in one figure: "1.250", "1,250", "1'250", "1 250". Whether a plain space
+# separates thousands or two numbers ("P-119 250 UAH") is for the caller to decide.
+_GROUPED = "(?:" + "|".join(rf"\d{{1,3}}(?:{s}\d{{3}})+" for s in (r"\.", ",", "['’]", "[\u00a0\u202f]", " ")) + ")"
+# Never a part of a longer figure: no price is better than "250 Kč" for "1 250 Kč".
+_WHOLE = r"(?![.,'’]?\d)"
+_AMOUNT = rf"{_GROUPED}(?:[.,]\d{{1,2}})?{_WHOLE}|\d+(?:[.,]\d{{1,2}})?{_WHOLE}"
+_FIGURE = rf"(?:{_GROUPED}(?!\d)|\d+(?:[.,]\d+)?)"
+_BEFORE_REFERENCE = re.compile(r"(?:\b(?:pick|p|km|ref|lot)\b\.?|[#/-])\s*$", re.I)  # the figure after it is no amount
 # A symbol before the amount ("€ 12,50", "US$ 20"; not "Z$100", a face value), or a code after it ("12,50 EUR").
 _PRICE = re.compile(
     rf"(?:(?P<sym>US\$|[€£]|(?<![A-Za-z])\$)\s?(?P<a>{_AMOUNT})"
-    rf"|(?<![\w.,])(?P<b>{_AMOUNT})\s?(?P<sym2>€|EUR|US\$|USD|GBP|CHF|PLN|UAH|CZK|Kč|zł|SEK|DKK|NOK|HUF)(?![A-Za-z]))")
+    rf"|(?<![\w.,'’])(?P<b>{_AMOUNT})\s?(?P<sym2>€|EUR|US\$|USD|GBP|CHF|PLN|UAH|CZK|Kč|zł|SEK|DKK|NOK|HUF)(?![A-Za-z]))")
 # A shipping cost: "Versand: 4,90 €", "zzgl. Versand 4,90 €", "+ 7,50 EUR" (not a label such as "Worldwide shipping").
 _SHIPPING = re.compile(r"((versand|shipping|postage|porto|delivery|lieferung|doprava|wysyłka)\s*(kosten|costs?)?\s*[:]"
                        r"|zzgl\.?\s*\S*|zuzüglich\s*\S*|\+)\s*$", re.I)
@@ -207,7 +214,8 @@ def price_in(text: str, face_value: str = "", face_code: str = "") -> str | None
     """The one price a text states ("€ 12,50", "12.50 EUR", "450 Kč"), as written; "(starting bid)" when it says
     so. None without a price, with several different prices (a list, not one offer), or for a shipping cost only.
     The same price in two currencies side by side ("164,52 EUR 179.99 US$") counts once (the first). The item's own
-    face value in its own currency ("10 UAH" for a 10 hryvnia note) is not a price."""
+    face value in its own currency ("10 UAH" for a 10 hryvnia note) is not a price. An amount that can be read in two
+    ways ("100 250 Kč" for a 100 korun note) is none either."""
     text = text or ""
     if cut := _OTHER_ITEMS.search(text):
         text = text[:cut.start()]
@@ -216,14 +224,19 @@ def price_in(text: str, face_value: str = "", face_code: str = "") -> str | None
     for match in _PRICE.finditer(text):
         start, end = match.span()
         before = text[max(0, start - 30):start]
-        amount = (match.group("a") or match.group("b")).strip()
+        amount = match.group("a") or match.group("b")
+        if " " in amount:  # a plain space, not a no-break one: one figure, or two?
+            amount = _one_figure(amount, before, text[end:], face_value, bool(match.group("sym")))
+            if amount is None:
+                return None
+        amount = " ".join(amount.split())
         code = match.group("sym") or match.group("sym2")
         beside = start - last_end <= 3 and not text[last_end:start].strip()
         last_end = end
         if _SHIPPING.search(before) or _SHIPPING_AFTER.match(text, end) or beside:
             continue
         own = {"$", "US$", "USD"} if face_code == "$" else {face_code.upper()}
-        if face_value and amount == face_value and code.upper() in own:
+        if face_value and denomination.amounts(amount) == denomination.amounts(face_value) and code.upper() in own:
             continue
         value = f"{code}{amount}" if match.group("sym") else f"{amount} {code}"
         if value not in (f for f, _ in found):
@@ -232,6 +245,17 @@ def price_in(text: str, face_value: str = "", face_code: str = "") -> str | None
         return None
     value, bid = found[0]
     return f"{value} (starting bid)" if bid else value
+
+
+def _one_figure(amount: str, before: str, after: str, face_value: str, symbol_first: bool) -> str | None:
+    """An amount whose figure may have plain spaces: "1 250" is one, but in "Pick 119 250 UAH" the first number is the
+    catalogue number's. None when the text does not tell ("Bankovka 100 250 Kč", "€ 20 100 pcs")."""
+    first, rest = amount.split(" ", 1)
+    if symbol_first:
+        return amount if re.search(r"[.,]\d\d?$", amount) or not re.match(r"\s*\w", after) else None
+    if _BEFORE_REFERENCE.search(before):
+        return rest
+    return None if face_value and denomination.amounts(first) == denomination.amounts(face_value) else amount
 
 
 def _norm(word: str) -> str:
@@ -305,16 +329,27 @@ class ShopFacts:
 
     @property
     def value(self) -> str:
-        """The face value's number and multiplier: "10", "100 Trillion"."""
-        words = (self.denomination or "").split()
-        if not words or not re.fullmatch(r"\d+(?:[.,]\d+)?", words[0]):
-            return ""
-        return " ".join(words[:2] if len(words) > 1 and words[1].casefold() in _MULTIPLIERS else words[:1])
+        """The face value's number and multiplier: "10", "100 Trillion", "1000000" (written "1 000 000")."""
+        number, rest = self._stated()
+        return " ".join(["".join(number.split()), *denomination.number_words(rest)]) if number else ""
+
+    def _stated(self) -> tuple[str, str]:
+        """Our denomination as (figure, the words after it); no figure: ("", all of it)."""
+        text = (self.denomination or "").strip()
+        match = re.match(rf"{_FIGURE}(?![.,/]|\s*\d)", text)
+        return (match.group(), text[match.end():]) if match else ("", text)
+
+    def amounts(self) -> frozenset[float]:
+        """The number our face value means, to compare with a seller's spelling of it (both, if two are possible)."""
+        number, rest = self._stated()
+        return denomination.amounts(number, rest) if number else frozenset()
 
     @property
     def unit(self) -> str:
         """The denomination's currency word ("hryven"), when it has one."""
-        return " ".join((self.denomination or "").split()[len(self.value.split()):])
+        number, rest = self._stated()
+        words = rest.split() if number else (self.denomination or "").split()
+        return " ".join(words[len(denomination.number_words(rest)) if number else 0:])
 
     @property
     def usable(self) -> bool:
@@ -721,7 +756,7 @@ def assess(provider: str, pages: list[tuple], facts: ShopFacts, country: Country
         _apply_judgement(c, known.get(c.url), unavailable=judged == "unavailable" and c.url not in known)
     for c in candidates:
         if c.verdict == "relevant":
-            c.price = price_in(f"{c.title} {c.snippet}", facts.value.split()[0] if facts.value else "",
+            c.price = price_in(f"{c.title}\n{c.snippet}", facts.value.split()[0] if facts.value else "",
                                facts.price_code())
         if c.verdict != "rejected":
             seller_market(c)
@@ -832,11 +867,18 @@ def seller_market(c: Candidate) -> None:
 def _candidate(title, url, snippet) -> Candidate | None:
     if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return None
-    site = (urlparse(url).hostname or "").removeprefix("www.")
+    try:
+        site = (urlparse(url).hostname or "").removeprefix("www.")
+    except ValueError:  # "https://[bad/": no address, and no reason to lose the other pages
+        return None
     if not site:
         return None
-    title = " ".join(str(title or site).split())[:140]
-    return Candidate(title=title, url=url, site=site, snippet=" ".join(str(snippet or "").split())[:600])
+    return Candidate(title=_spaced(title or site)[:140], url=url, site=site, snippet=_spaced(snippet)[:600])
+
+
+def _spaced(text: object) -> str:
+    """One space between words; a no-break space inside a figure stays: it says that the figure is one ("1 250 Kč")."""
+    return " ".join(re.split(r"(?:(?!(?<=\d)[\u00a0\u202f](?=\d{3}))\s)+", str(text or ""))).strip()
 
 
 def _reject(candidate: Candidate, reason: str) -> None:
@@ -854,7 +896,7 @@ def _check(c: Candidate, facts: ShopFacts) -> None:
     if reason := _unusable_page(c) or _other_kind(c, facts):
         return _reject(c, reason)
     value = facts.value.split()[0] if facts.value else ""
-    if _value_conflicts(c, facts, value):
+    if _value_conflicts(c, facts):
         return _reject(c, "other_denomination")
     if _issuer_in(facts, f"{c.title} {c.snippet}"):
         c.matches.append("issuer")
@@ -896,14 +938,18 @@ def _other_kind(c: Candidate, facts: ShopFacts) -> str:
     return "wrong_item_type" if named else ""
 
 
-def _value_conflicts(c: Candidate, facts: ShopFacts, value: str) -> bool:
-    """Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion"). Without
-    our face value (""), a stated one is no conflict."""
+def _value_conflicts(c: Candidate, facts: ShopFacts) -> bool:
+    """Face value: numbers next to a currency word in the title ("50 Hrywnja", "UAH 10", "Z$100 Trillion"), compared as
+    numbers: "100.000 Mark" is our 100000 Mark, "100 Dollars" is not our 100 Trillion. Without a face value of ours, a
+    stated one is no conflict."""
+    ours = facts.amounts()
+    if not ours:
+        return False
     values = _face_values(c.title, facts.currency_pattern())
-    if value and values and value not in values:
+    if values and not values & ours:
         return True
-    if value in values or (value and re.search(rf"(?<![\d.,]){re.escape(value)}(?![\d.,])", c.title)
-                           and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
+    if values or (any(ours & _readings(m, c.title) for m in _LONE_FIGURE.finditer(c.title))
+                  and _issuer_in(facts, c.title, currency=True)):  # the number beside our money words
         c.matches.append("value")
     return False
 
@@ -992,16 +1038,38 @@ def ref_match(ours: tuple[str, str], found: tuple[str, str]) -> str:
     return "other_variety"
 
 
-def _face_values(title: str, currency: str) -> set[str]:
-    """Numbers next to a currency word in a title (years are not face values)."""
+_LONE_FIGURE = re.compile(rf"(?<![\d.,/'’])(?P<number>{_FIGURE})(?![.,/]?\d)")
+
+
+def _readings(match: re.Match, title: str, beside_end: bool | None = None) -> set[float]:
+    """The values a figure in a title can mean, with the number words after it. With plain spaces it may be two numbers
+    ("Pick 45 100 Mark"): then also the part beside the currency word, which is at the figure's end (True), at its start
+    (False) or not known (None). A "000" never begins a number, so "100 000 Mark" is no "100" and no "0"."""
+    groups, rest = match.group("number").split(" "), title[match.end("number"):]
+    texts = [" ".join(groups)]
+    for i in range(1, len(groups)):
+        if groups[i] != "000":
+            texts += [" ".join(groups[i:])] if beside_end is not False else []
+            texts += [" ".join(groups[:i])] if not beside_end else []
+    return {value for text in texts for value in denomination.amounts(text, rest)}
+
+
+def _face_values(title: str, currency: str) -> set[float]:
+    """The values next to a currency word in a title (years are not face values)."""
     if not currency:
         return set()
-    found = set()
-    for match in re.finditer(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:[A-Za-zÀ-ž]+\s+)?" + currency, title, re.I):
-        found.add(match.group(1))
-    for match in re.finditer(currency + r"\w*\s?(\d+(?:[.,]\d+)?)(?![\d.,])", title, re.I):
-        found.add(match.group(1))
-    return {v for v in found if not _YEAR.fullmatch(v)}
+    found: set[float] = set()
+    before = rf"(?<![\d.,/'’])(?P<number>{_FIGURE})\s*(?P<words>(?:[^\W\d_]+\s+){{0,2}}?){currency}"
+    after = rf"{currency}[^\W\d]*\s?(?P<number>{_FIGURE})(?![.,/]?\d)"
+    for pattern, beside_end in ((before, True), (after, False)):
+        for match in re.finditer(pattern, title, re.I):
+            words = (match.groupdict().get("words") or "").split()
+            if len(words) == 2 and not denomination.number_words(words[0]):  # "45 Weimar Republic Mark": not its value
+                continue
+            if _YEAR.fullmatch(match.group("number")) and not denomination.number_words(title[match.end("number"):]):
+                continue
+            found |= _readings(match, title, beside_end)
+    return found
 
 
 def _issuer_in(facts: ShopFacts, text: str, currency: bool = False) -> bool:

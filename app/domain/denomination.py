@@ -62,6 +62,23 @@ def factors(rest: str, long_scale: bool | None = None) -> tuple[float, ...]:
     return (factor,)
 
 
+def number_words(rest: str) -> list[str]:
+    """The number words a text begins with: "Trillion Dollars" -> ["Trillion"]."""
+    out = []
+    for word in rest.split():
+        if fold(word) not in NUMBER_WORDS and fold(word) not in _BY_SCALE:
+            break
+        out.append(word)
+    return out
+
+
+def amounts(number: str, rest: str = "") -> frozenset[float]:
+    """Every value a figure and the words after it can mean, to compare two texts whose language is not known:
+    "100.000" -> {100000}, ("1", "Billion Mark") -> {1e9, 1e12}."""
+    value = stated_value(number)
+    return frozenset() if value is None else frozenset(value * factor for factor in factors(rest))
+
+
 def _looks_like_year(number: str, rest: str) -> bool:
     # Only a whole four-digit number can be a year: "0.25" or "2,50" never is (and never raises).
     return len(number) == 4 and number.isdigit() and 1600 <= int(number) <= 2100 \

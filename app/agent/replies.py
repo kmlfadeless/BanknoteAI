@@ -449,6 +449,11 @@ OFFERS_LEFT_OUT = "I left out {count} listing(s) whose seller does not sell or s
 OFFERS_SAME_SEARCH = ("The search for number {other} already covered this item (the same details), so I checked its "
                       "offers again for this one instead of searching again.")
 OFFERS_ALREADY = "These are the offers found earlier in this chat; the same search was not repeated."
+OFFERS_KEPT_AFTER = {  # the new search's outcome: why older offers are shown
+    "quota_exhausted": "The shop search service has used up its own allowance for now, so these are the offers found "
+                       "earlier in this chat.",
+    "no_relevant_results": "The new search found nothing more suitable, so these are the offers found earlier in this chat.",
+    "failed": "The new shop search did not work just now, so these are the offers found earlier in this chat."}
 OFFERS_NOT_TOLD_APART = ("Numbers {numbers} are separate catalog entries, and the details a shop search can use do "
                          "not tell them apart: check the exact variant (year, signature) on each listing before you "
                          "buy.")

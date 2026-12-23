@@ -2,6 +2,8 @@
 model chooses tools and reacts to their observations, the server enforces scope, privacy, country and limits."""
 import hashlib
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
@@ -9,7 +11,7 @@ import requests
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.agent import goal_agent, prompts
+from app.agent import goal_agent, prompts, replies
 from app.services import offers
 from app.services.quota import InMemoryModelAllowance
 from app.tools import build_registry
@@ -426,6 +428,56 @@ def test_expired_pages_leave_the_shown_offers_and_then_nothing():
     lost = shopping(shop={}, searched=first.searched)
     assert lost.search_shops("tavily", 1, {})["outcome"] == "already_searched" and counted(lost) == (0, 0)
     assert lost.diagnostics[0]["duplicate"]["reason"] == "earlier_search_not_kept"
+
+
+@pytest.mark.parametrize("answer, outcome, reason", [
+    (Response(503), "temporary_failure", "failed"), (Response(432), "provider_quota_exhausted", "quota_exhausted"),
+    (Response(200, {"results": []}), "no_relevant_offers", "no_relevant_results")])
+def test_a_later_search_that_finds_nothing_keeps_the_offers_and_says_so(answer, outcome, reason):
+    first = shopping(PAGES)
+    first.search_shops("tavily", 1, {})
+    later = shopping(answer, PAGES, earlier=first)
+    told = later.search_shops("tavily", 1, {"language": "english"})
+    assert told["outcome"] == outcome and told["offers_for_this_result"]["shown"] == 1
+    [message] = later.customer_messages()
+    assert replies.OFFERS_KEPT_AFTER[reason] in message["text"] and replies.OFFERS_ALREADY not in message["text"]
+    assert message["offers"]["run"] == later.shop["r1"]["run"] == first.run and sites(later, "r1") == ["a.example.de"]
+    # A provider that answered is not asked the same again; one that failed may be.
+    repeated = later.search_shops("tavily", 1, {"language": "english"})["outcome"]
+    assert repeated == ("no_relevant_offers" if reason == "no_relevant_results" else "relevant_offers_found")
+    assert counted(later)[0] == (1 if reason == "no_relevant_results" else 2)
+    if reason != "no_relevant_results":  # found now: this message's own offers
+        assert "earlier in this chat" not in later.customer_messages()[0]["text"]
+
+
+def test_tools_called_together_respect_the_limits_and_never_ask_the_same_twice():
+    """One model reply may name several tools; they run in threads."""
+    class Slow(Session):
+        def post(self, *args, **kwargs):
+            time.sleep(0.05)
+            return super().post(*args, **kwargs)
+    different = [{}, {"language": "english"}, {"include_year": False, "include_catalogue_reference": False},
+                 {"language": "english", "include_catalogue_reference": False}, {"feature": "Ivan Mazepa"}]
+    for strategies, allowed in ((different, goal_agent.MAX_SHOP_REQUESTS), ([{}] * 5, 1)):
+        job = shopping(daily=50, offer_search=offers.OfferSearch("t", "", session=Slow(*[PAGES] * 5)))
+
+        def search(strategy, job=job):
+            try:
+                return job.search_shops("tavily", 1, strategy)["outcome"]
+            except ToolRefused as refused:
+                return refused.code
+        with ThreadPoolExecutor(5) as threads:
+            outcomes = list(threads.map(search, strategies))
+        assert counted(job) == (allowed, allowed) and job.shop_requests == allowed
+        assert outcomes.count("relevant_offers_found") == allowed
+
+    def write(kind, items, detail):
+        time.sleep(0.05)
+        return {i["number"]: "A text." for i in items}
+    job = shopping(history_writer=write)
+    with ThreadPoolExecutor(5) as threads:
+        list(threads.map(lambda _: job.write_intros([1]), range(5)))
+    assert job.history_calls == 1 and job.written == [("r1", "intro")]
 
 
 def test_offers_replaced_by_another_countrys_are_searched_again():
