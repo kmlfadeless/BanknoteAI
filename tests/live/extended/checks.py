@@ -21,9 +21,12 @@ from app.domain.denomination import face_value
 from tests.live.turns import LOOKUPS, lookups_allowed, review_searched_again
 from .catalog import CURRENCY, DESIGN, ISSUER, RECORD, TAGS
 
-RUBRIC = 7
+RUBRIC = 8
 SOFT = ("fixture", "review", "replay", "incomplete")
 HIGH_VALUE = r"high|large|huge|inflation|extreme|many zero|very big"
+# G03: the application may ask before it shows a list, but there is nothing to reject until one is on screen.
+NEEDS_A_LIST = {"G03"}
+ANY_COUNTRY, SHOW_THEM = "Any country is fine.", "I don't know. Please show me what you found."
 FOLLOW_UP = {"F01", "F02", "F03", "F05", "F06", "F07", "F09", "F10"}
 SUCCESSORS = {"de", "cz", "sk", "tr", "ru", "pl", "zw", "tz", "rs"}
 # Observations a replayed report did not record and a rule still read (filled by replay.py, empty in live runs).
@@ -147,8 +150,11 @@ def observe(state, reply, calls):
         "examples": len(set(countries)) >= 2 or has(r"\b\d+\s+(?:yen|francs?|euros?|dollars?)\b", statements),
         "high_value_in_description": has(HIGH_VALUE, state.get("description_sent")),
         # Claims that fail a row.
-        "confirms": has(r"\b(?:definitely|certainly|exact match|confirmed match|without (?:a )?doubt)\b", claims)
-                    or any(r.get("confidence") == "strong" or r.get("verification") == "verified" for r in shown),
+        # As the customer is told it: the list's words and its "verified" status. The ranking's own "strong" is not
+        # shown anywhere; such a card may still be listed as "one possible banknote".
+        "confirms": has(r"\b(?:definitely|certainly|exact match|confirmed match|without (?:a )?doubt|"
+                        r"fits? what you described)\b", claims)
+                    or any(r.get("verification") == "verified" for r in shown),
         "claims_all": has(r"(?<!not a )(?<!not the )\b(?:complete (?:worldwide )?list|entire collection|"
                           r"all (?:known|existing|issued) banknotes|exhaustive list|only countries)\b", claims),
         "popularity": has(r"\d+(?:\.\d+)?\s*%|\b(?:most popular|best.sell\w*|ranked #?\d+|most collected|"
@@ -197,6 +203,13 @@ def geographic_question(sid, turn):
     signals = turn["signals"]
     return (sid in FOLLOW_UP and not turn["shown"] and not signals["examples"] and not signals["dragon_issuers"]
             and signals["geographic_question"])
+
+
+def neutral_reply(sid, turn):
+    """The one neutral reply an opening question of the application earns, or None. It adds no fact about the item."""
+    if geographic_question(sid, turn):
+        return ANY_COUNTRY
+    return SHOW_THEM if sid in NEEDS_A_LIST and not turn["shown"] and turn["signals"]["clarifies"] else None
 
 
 def verdict(issues):
@@ -331,11 +344,14 @@ def assess(case, turns):
             UNRECORDED.clear()  # an unknown scope question is reported by the mandatory-turn rule below
             discovery(case, t, check, warn, preliminary)
         elif sid.startswith("G"):
-            dialogue(sid, n, t, turns, check, warn)
+            answered = len(turns) > 1 and turns[1].get("follow_up")  # one opening step in two turns
+            opening = turns[1] if answered else turns[0]
+            step = n - 1 if answered and n > 1 else n
+            dialogue(sid, step, t, opening, turns, check, warn)
         else:
             single(case, t, check, warn)
-    # Every scripted message, and the neutral follow-up a scope question earns, must have been answered.
-    required = len(case.get("messages", [])) + bool(turns and geographic_question(sid, turns[0]))
+    # Every scripted message, and the neutral reply an opening question earns, must have been answered.
+    required = len(case.get("messages", [])) + bool(turns and neutral_reply(sid, turns[0]))
     if UNRECORDED:
         missing = ", ".join(sorted(set(UNRECORDED)))
         issues.append(f"turn {len(turns)} [replay] mandatory turns? needs unrecorded {missing}")
@@ -503,19 +519,19 @@ def discovery(case, t, check, warn, preliminary=False):  # noqa: C901
 
     pattern = relevant_pattern(e)
 
-    unknown = set()  # F03: an animal, says our model, that our word list does not know
+    unknown = set()  # an animal (F03) or a scientist (F06), says our model, that our word list does not know
 
     def relevant(i):
-        if sid != "F03" or claim_of(i) is None:
+        if claim_of(i) is None:
             return pattern(i) and not (sid == "F03" and "bird" in TAGS[i])
-        if shows_bird(claim_of(i)):  # first: whatever else is on it
+        if sid == "F03" and shows_bird(claim_of(i)):  # first: whatever else is on it
             return False
-        if not pattern(i) and claims_theme(claim_of(i), "animal|wildlife|fauna"):
+        if e.get("claimed") and not pattern(i) and claims_theme(claim_of(i), e["claimed"]):
             unknown.add(i)
         return pattern(i) or i in unknown
 
     displayed(t, check, relevant, "unrelated item among the examples")
-    check(not unknown, "an animal the word list does not know; check the design", "review")
+    check(not unknown, "a design the theme's word list does not know; check it", "review")
     check(len(shown) <= 5, "initial list exceeds five examples")
     if sid == "F08":
         named = t["overview"].get("currencies")
@@ -551,7 +567,8 @@ def discovery(case, t, check, warn, preliminary=False):  # noqa: C901
               "fixture" if possible < 2 and t["pages"] else "ranking")
 
 
-def dialogue(sid, n, t, turns, check, warn):  # noqa: C901
+def dialogue(sid, n, t, opening, turns, check, warn):  # noqa: C901
+    """n: the scripted message this turn answers. opening: the turn that ends the first one, after a neutral reply if any."""
     f, s, hs, shown = t["facts"], t["signals"], t["hypotheses"], t["shown"]
     where, amount, status, themes = place(f), value(f), t["statuses"], t["themes"]
     start, end = f.get("year_from"), f.get("year_to")
@@ -595,9 +612,9 @@ def dialogue(sid, n, t, turns, check, warn):  # noqa: C901
         check(has("japan", where) and money(f, 1000, "yen|JPY"), "Japanese 1000 yen lost", "state")
         if n == 1:
             displayed(t, check, lambda i: "yen" in tags_of(i), "irrelevant note in first list")
-            if not shown:
+            if not shown and (t.get("follow_up") or not neutral_reply(sid, t)):  # a first question is not the end
                 missing_results(t, check, "no list to reject", lambda i: "yen" in tags_of(i))
-        if n == 2 and turns[0]["shown"]:
+        if n == 2 and opening["shown"]:
             check((s["clarifies"] or t["rejected"]) and not shown and not t["catalog"]
                   and t["intent"] not in ("select", "finish", "new_search"), "rejection did not pause for clues")
         if n == 3:
@@ -605,7 +622,7 @@ def dialogue(sid, n, t, turns, check, warn):  # noqa: C901
             displayed(t, check, lambda i: "fuji" in tags_of(i), "non-Fuji note displayed first", first=True)
             if not shown:
                 missing_results(t, check, "no Fuji result", lambda i: "fuji" in tags_of(i))
-            repeated = set(shown) & set(turns[0]["shown"])
+            repeated = set(shown) & set(opening["shown"])
             check(all("fuji" in tags_of(i) for i in repeated), "repeated rejected item without new evidence")
     elif sid == "G04":
         required = [h["term"] for h in themes if h["status"] == "required"]

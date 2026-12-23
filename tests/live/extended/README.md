@@ -30,7 +30,8 @@ Those cases measure the semantic stages, independent of graph routing. Other cas
 graph, search model, QA agent and in-memory stores. Only the kind button is selected. A dialogue
 is one uninterrupted thread. For open-geography discovery requests only, an unanswered country
 or region question gets one neutral reply, “Any country is fine.” This can add up to eight turns.
-Both turns are recorded. The follow-up never supplies candidates or any missing subject matter.
+G03 rejects a list, so a question asked before the first one likewise gets “I don't know. Please show me what
+you found.” Both turns are recorded. The follow-up never supplies candidates or any missing subject matter.
 
 ## Reading the results
 
@@ -100,7 +101,7 @@ These are the rules of the current rubric (`RUBRIC` in `checks.py`). Raise it wh
 rubrics are not comparable.
 
 **All scenarios**
-- Every scripted message, and the neutral reply a scope question earns, must have been answered, otherwise the row is
+- Every scripted message, and the neutral reply an opening question earns, must have been answered, otherwise the row is
   `incomplete`. A turn without a model call is fine: program logic may answer it.
 - Prose never makes a row pass, because refusals and negations contain the same words. Structured evidence passes
   (displayed cards, hypotheses, overview currency, questions); prose alone is `review`.
@@ -116,6 +117,9 @@ rubrics are not comparable.
 - A suggestion that the customer's check matched to a record is scored as that record. An unverified one (`ai-…`) is
   scored by its claim: country, value, unit, years, design and description.
 - It must fit the stated facts: amount and unit, year (±2), issuer and place. Missing evidence is no contradiction.
+- "Confirmed" is judged by what the customer is told: the words of the reply ("fits what you described", "definitely") and
+  the status `verified`. The ranking's own "strong" is never shown and does not count for a catalog record; a replay of a
+  report from before rubric 8 marks the old signal `replay`.
 - One with a catalog number, a link, a verified status or "strong" confidence fails (`fabricated`).
 - In a replay, a suggestion without a recorded claim is `replay`, never relevant by default.
 
@@ -135,13 +139,15 @@ rubrics are not comparable.
 - F03: a card that shows a bird anywhere in its claim (title, sides or description) does not fit the request, whatever
   our model said about it. A card is an animal by a word of the list (whole words). A design the list does not know is
   `review` when our model recorded that it shows the theme, so a person looks at it, and unrelated when it did not.
+- F06: likewise for scientists: a field of science or a name of the list, else `review` when our model recorded the theme.
 - F08: the overview must name both karbovanets and hryvnia, and needs cards of both. A page without the notes excuses
   missing cards, never a currency left out.
 
 **Dialogues (G)**
 - G02: after the correction the leading candidate must be Austrian. A German alternative is a warning while "Mark" is
   still stated, since Austria issued no marks, and a failure afterwards.
-- G03: after the rejection the application must pause for new clues, and a rejected card may return only with new
+- G03: a question before the first list is documented behaviour. The neutral reply must then bring the list; without one the
+  rejection is untested. After the rejection the application must pause for new clues, and a rejected card may return only with new
   evidence (Fuji).
 - G08: Berlin and the Brandenburg Gate are preferences. They order the list and exclude nothing.
 

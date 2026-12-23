@@ -27,7 +27,7 @@ from tests.live.test_live_llm import MODEL
 from tests.live.turns import open_chat
 
 from .catalog import catalog
-from .checks import assess, geographic_question, observe, verdict, warnings
+from .checks import assess, neutral_reply, observe, verdict, warnings
 from .diagnostics import CallLog, Warnings, absorbed, describe
 from .report import usage, usage_delta
 
@@ -96,9 +96,9 @@ def run(case, model, fixture, turns, log, progress):
         turns.append(turn)
         if budget.EXHAUSTED:
             break
-        if index == 0 and geographic_question(case["id"], turn):
-            messages.append("Any country is fine.")
-        elif index >= len(case["messages"]):
+        if index == 0 and (reply := neutral_reply(case["id"], turn)):
+            messages.insert(1, reply)
+        elif index == 1 and len(messages) > len(case["messages"]):
             turn["follow_up"] = message
 
 

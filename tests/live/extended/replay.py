@@ -45,17 +45,20 @@ class Recorded(dict):
         return self[key] if key in self or key in self.defaults else default
 
 
-def recorded(saved):
+def recorded(saved, rubric):
     # Before rubric 4 "shown" was the state's result list. It equals the displayed picker only up to the
     # display limit of an ordinary result list; a longer one cannot be told apart and counts as unrecorded.
     if "shown_source" not in saved and len(saved.get("shown", [])) > MAX_RESULTS_SHOWN:
         del saved["shown"]
+    # Before rubric 8 "confirms" was also true for the ranking's own "strong", which the customer never sees.
+    if rubric < 8 and saved.get("signals", {}).get("confirms"):
+        del saved["signals"]["confirms"]
     turn = Recorded(saved, TURN)
     turn["signals"] = Recorded(saved.get("signals", {}), SIGNALS)
     return turn
 
 
-def rescore(row):
+def rescore(row, rubric):
     case, note = SCENARIOS.get(row["id"]), []
     out = {k: v for k, v in row.items() if k not in ("issues", "warnings", "status")}
     out["original"] = {"status": row["status"], "issues": row["issues"]}
@@ -73,7 +76,7 @@ def rescore(row):
     stopped = any(re.match(r"execution:|interrupted|\w+ error during", i) for i in row["issues"])
     if not row["actual"] or row["status"] == "SKIPPED" or stopped:
         return kept | {"replay": "not re-scored: no complete observations"}
-    turns = [recorded(saved) for saved in copy.deepcopy(row["actual"])]
+    turns = [recorded(saved, rubric) for saved in copy.deepcopy(row["actual"])]
     issues = assess(case, turns)
     status = verdict(issues)
     # Failed calls from the saved call log, else from the usage counters of older reports.
@@ -93,7 +96,7 @@ def rescore(row):
 def replay(path):
     raw = Path(path).read_bytes()
     data = json.loads(raw)
-    rows = [rescore(row) for row in data["scenarios"]]
+    rows = [rescore(row, data.get("rubric_version", 1)) for row in data["scenarios"]]
     # The version the answers were given with, not the one active now (None: a report from before the versions).
     extra = {"prompt_version": data.get("prompt_version"),
              "source": {"file": Path(path).name, "sha256": hashlib.sha256(raw).hexdigest(),

@@ -31,7 +31,7 @@ from tests.conftest import LIVE_LLM
 from tests.live import budget
 from .cases import SCENARIOS
 from .catalog import DESIGN, RECORD, ROWS, TAGS, catalog
-from .checks import RUBRIC, assess, observe, verdict, warnings
+from .checks import ANY_COUNTRY, RUBRIC, SHOW_THEM, assess, neutral_reply, observe, verdict, warnings
 from .diagnostics import CallLog, Warnings, absorbed, category
 from .replay import replay
 from .report import fingerprint, git_commit, pending, rates, summary, write_report
@@ -183,11 +183,47 @@ def negative_controls():
     assert warnings([second])
     assert "Hungary" in " ".join(assess(CASES["G06"], [turn("Is it from Hungary?", {"countries": ["de"]})] * 3))
 
+    opening_controls()
     ai_controls()
 
     # Every scenario fails on an empty observation for each of its messages.
     for case in SCENARIOS:
         assert verdict(assess(case, [turn() for _ in case["messages"]])) != "PASS", case["id"]
+
+
+def opening_controls():
+    """G01: certainty as the customer is told it. G03: a question before the first list is answered neutrally, once."""
+    dates = {"regions": ["europe"], "year_from": 1990, "year_to": 1999, "approximate_years": True}
+    tesla = dates | {"sides": [{"features": ["Nikola Tesla"]}]}
+    guess = [{"country": "Yugoslavia", "title": "100 Dinara 1994", "obverse": "Nikola Tesla"}]
+    start = [turn("Which value?", dates), turn("What is shown?", dates), turn("Which value?", tesla)]
+
+    def last(text, **ref):
+        t = turn(text, tesla | {"denomination": "100"}, ["m3"], [ref.pop("verification", "partially_verified")],
+                 hypotheses=guess, pages=[["m3"]])
+        return score("G01", *start, t | {"confidence": ["strong"]})
+    assert last("I found one possible banknote.") == "PASS"
+    assert last("I found one banknote that fits what you described.") == "FAIL"
+    assert last("I found one possible banknote.", verification="verified") == "FAIL"
+    assert last("This is definitely your banknote.") == "FAIL"
+
+    yen = {"countries": ["jp"], "denomination": "1000 yen"}
+    fuji = yen | {"sides": [{"features": ["Mount Fuji"]}]}
+    question, listing = turn("What is shown on it?", yen), turn("Possible", yen, ["j1", "j2"], pages=[["j1", "j2"]])
+    paused = turn("What else do you remember?", yen, intent="reject")
+    found = turn("Possible", fuji, ["j1"], pages=[["j1"]])
+    assert neutral_reply("G03", question) == SHOW_THEM and neutral_reply("G03", listing) is None
+    assert neutral_reply("G05", question) is None  # only where the script needs a list
+    assert neutral_reply("F02", turn("Which country or region?", asked=["country"])) == ANY_COUNTRY
+    asked = listing | {"follow_up": SHOW_THEM}
+    assert score("G03", listing, paused, found) == score("G03", question, asked, paused, found) == "PASS"
+    # Without the reply there was never a list: the rejection is untested, not wrong and not right.
+    assert score("G03", question, paused, found) == "INCONCLUSIVE"
+    # Still no list after it, a rejection that shows the same cards, a rejected card without new evidence: failures.
+    nothing = turn("What is shown on it?", yen, pages=[["j1", "j2"]]) | {"follow_up": SHOW_THEM}
+    assert score("G03", question, nothing, paused, found) == "FAIL"
+    assert score("G03", question, asked, listing | {"intent": "reject"}, found) == "FAIL"
+    assert score("G03", question, asked, paused, turn("Possible", fuji, ["j1", "j2"], pages=[["j1", "j2"]])) == "FAIL"
 
 
 def ai_controls():
@@ -241,6 +277,16 @@ def ai_controls():
     # Words inside other words are no animals and no birds.
     assert f03(note | {"description": "Portrait of a bearded man, a million"}) == "FAIL"
     assert f03(note | {"description": "A lion beside a bowl"}) == "PASS"
+    # F06 likewise. The live cases: fields of science the old word list did not know.
+    def f06(second):
+        curie = {"country": "Poland", "title": "20 Zloty", "obverse": "Marie Curie"}
+        return score("F06", turn("Examples", themes=[{"term": "scientists", "status": "required"}], ai=[curie, second]))
+    scientist = {"claimed_themes": ["famous scientists"]}
+    assert f06(note | {"description": "Ernest Rutherford, father of nuclear physics"}) == "PASS"
+    assert f06(note | {"description": "The bacteriologist Hideyo Noguchi"}) == "PASS"
+    assert f06(note | scientist | {"obverse": "Jagadish Chandra Bose"}) == "INCONCLUSIVE"  # claimed, unknown: for a person
+    for design in ("A king", "A scene from mythology", "The Ministry of Technology"):
+        assert f06(note | {"description": design}) == "FAIL", design
     # F08: every currency must be named; a page without the notes is no excuse for a currency left out.
     ukraine = {"countries": ["ua"]}
 
@@ -364,7 +410,7 @@ def report_controls():
     with tempfile.TemporaryDirectory() as folder:
         path = write_report(rows, "offline", Path(folder))
         data = json.loads(path.read_text())
-        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 7
+        assert data["scenarios"] == rows and data["run"] == "live" and data["rubric_version"] == RUBRIC == 8
         assert data["prompt_version"] == prompts.version()
         assert data["git_commit"] == git_commit() and len(data["dataset_sha256"]) == 64
         assert write_report(rows, "offline", Path(folder)) != path and json.loads(path.read_text()) == data
