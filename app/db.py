@@ -11,6 +11,8 @@ The schema is applied at start (CREATE ... IF NOT EXISTS); LangGraph creates and
 
 from __future__ import annotations
 
+from datetime import UTC
+
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -184,9 +186,13 @@ class PostgresChatStore:
                 (user_id, name, email),
             )
 
-    def create(self, chat_id: str, user_id: str) -> None:
+    def account_since(self, user_id: str) -> str | None:
         with self._pool.connection() as conn:
-            conn.execute("INSERT INTO users (id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
+            row = conn.execute("SELECT created_at FROM users WHERE id = %s", (user_id,)).fetchone()
+        return row["created_at"].astimezone(UTC).isoformat() if row else None
+
+    def create(self, chat_id: str, user_id: str) -> None:
+        with self._pool.connection() as conn:  # the account's row must exist: a removed account is never made again here
             conn.execute("INSERT INTO chats (id, user_id, phase) VALUES (%s, %s, 'choose_kind')", (chat_id, user_id))
 
     def owner(self, chat_id: str) -> str | None:

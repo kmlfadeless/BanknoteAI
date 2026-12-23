@@ -61,7 +61,7 @@ def test_the_app_signs_in_through_the_browser_and_calls_the_api_with_its_token(a
     assert phone.get(f"/api/chat/{chat.id}/usage", headers=bearer(token)).status_code == 200
     other = chat.service.new_chat("user-2")
     assert phone.get(f"/api/chat/{other}/usage", headers=bearer(token)).status_code == 404
-    assert phone.get(f"/api/chat/{chat.id}/usage").status_code == 302  # without the token: not signed in
+    assert phone.get(f"/api/chat/{chat.id}/usage").status_code == 401  # without the token: not signed in
 
 
 def test_a_code_works_once_and_only_with_its_verifier(app):

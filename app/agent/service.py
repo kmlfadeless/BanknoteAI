@@ -104,12 +104,23 @@ class ChatStateError(Exception):
     """The action does not fit the chat's phase (e.g. a text message before banknote or coin was chosen)."""
 
 
+def plain_text(text: str) -> str:
+    """Without what PostgreSQL cannot store (NUL, half of a surrogate pair): found only when the reply is saved, after the
+    model was asked and paid."""
+    return text.replace("\0", "").encode("utf-8", "ignore").decode("utf-8")
+
+
+class SignedOut(ChatStateError):
+    """The account behind the request does not exist any more."""
+
+
 # The photo check's model call after the reply (lazy pictures): its config (the usage recorder), or False when the
 # customer's daily AI limit is reached. None (in the graph): the call inherits the run's config.
 _PHOTO_CHECK: contextvars.ContextVar[dict | bool | None] = contextvars.ContextVar("photo_check", default=None)
 
 
 NO_CHAT = "This chat does not exist."
+SIGN_IN_AGAIN = "Please sign in again."
 NOT_LISTED = "That item is not in the list any more."
 
 
@@ -127,6 +138,7 @@ class ChatService:
         self._chats = chats
         self.settings: dict = {}  # model and catalog, for the developer log
         self._chat_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._account_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
         self._running: dict[str, int] = {}  # actions in progress per customer (MAX_RUNNING_PER_USER)
         self._running_lock = threading.Lock()
         self.progress = Tracker()  # what a running request is doing: the waiting animation
@@ -146,15 +158,24 @@ class ChatService:
         self.photo_checker: PhotoCheck | None = None  # our vision model vs open-licence pictures (None: no check)
 
     def remember_user(self, user_id: str, name: str | None, email: str | None) -> None:
+        """At sign-in only: the account's row. Nothing else makes one, so a removed account does not come back from a
+        browser that is still signed in."""
         self._chats.remember_user(user_id, name, email)
+
+    def account_since(self, user_id: str) -> str | None:
+        """When the account was made; None: there is no such account (any more)."""
+        return self._chats.account_since(user_id)
 
     def new_chat(self, user_id: str) -> str:
         """Creates the chat and runs the graph once without customer input: it greets and offers the buttons.
         A chat that has not started yet is opened instead, so "New chat" does not pile up empty chats."""
-        if unused := self._chats.unused(user_id):
-            return unused
-        chat_id = uuid.uuid4().hex
-        self._chats.create(chat_id, user_id)
+        with self._account_locks[user_id]:  # never while the account is being removed, nor after
+            if self.account_since(user_id) is None:
+                raise SignedOut(SIGN_IN_AGAIN)
+            if unused := self._chats.unused(user_id):
+                return unused
+            chat_id = uuid.uuid4().hex
+            self._chats.create(chat_id, user_id)
         self._run(user_id, chat_id, {"messages": []}, lambda phase: phase is None, "", metered=False)
         return chat_id
 
@@ -222,9 +243,10 @@ class ChatService:
     def remove_account(self, user_id: str) -> None:
         """"Remove my account": all of the above, then the account itself (name and email), and the app's
         sign-ins."""
-        self.clear_account(user_id)
-        self._chats.forget_user(user_id)
-        self.app_tokens.revoke_user(user_id)
+        with self._account_locks[user_id]:
+            self.app_tokens.revoke_user(user_id)  # first: no new action from the app meanwhile
+            self.clear_account(user_id)
+            self._chats.forget_user(user_id)
 
     def remove_from_found(self, user_id: str, chat_id: str, numista_id: str | None = None,
                           item_id: str | None = None) -> None:
@@ -681,7 +703,9 @@ class ChatService:
         return ref
 
     def send(self, user_id: str, chat_id: str, text: str) -> dict:
-        text = text.strip()[:MAX_MESSAGE_LENGTH]
+        text = plain_text(text).strip()[:MAX_MESSAGE_LENGTH]
+        if not text:
+            raise ChatStateError("Empty message.")
         return self._run(user_id, chat_id, {"messages": [HumanMessage(text)]},
                          lambda phase: phase not in ("choose_kind", "choose_method", "await_photos"),
                          "Please choose with the buttons first.", title=make_title(text))

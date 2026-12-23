@@ -50,7 +50,10 @@ def make_service(pool, brain, memory):
     store = PostgresResultsStore(pool)
     deps = Dependencies(brain=brain, tools=make_graph_tools(), store=store, qa_agent=FakeQAAgent(), catalog=DemoCatalog(),
                         memory=memory, comparator=LocalComparator())
-    return ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, PostgresChatStore(pool))
+    service = ChatService(build_graph(deps, checkpointer=checkpointer), store, memory, PostgresChatStore(pool))
+    service.remember_user("user-1", "Ann", "ann@example.org")  # signed in once
+    service.remember_user("user-2", None, None)
+    return service
 
 
 def test_a_chat_is_saved_per_customer_and_survives_a_restart(pool):
@@ -402,6 +405,7 @@ def test_paged_lists_on_postgres_are_stable_complete_and_per_owner(pool):
     chats, results, photos = PostgresChatStore(pool), PostgresResultsStore(pool), PostgresPhotoStore(pool)
     same = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
     for user, count in (("user-1", 23), ("user-2", 4)):
+        chats.remember_user(user, None, None)
         for n in range(count):
             chats.create(f"{user}-c{n:02d}", user)
     with pool.connection() as conn:
@@ -428,3 +432,34 @@ def test_paged_lists_on_postgres_are_stable_complete_and_per_owner(pool):
         conn.execute("UPDATE chat_photos SET created_at = %s", (same,))
     second = photos.of_user("user-1", 20, 20)
     assert [p["id"] for p in second] == ["ph_20", "ph_21"] and photos.count_of_user("user-1") == 22
+
+
+def test_a_message_with_characters_postgres_refuses_is_saved_without_them(pool):
+    brain = ScriptedBrain()
+    service = make_service(pool, brain, ShortTermMemory())
+    service.remember_user("nul-user", None, None)
+    chat_id = service.new_chat("nul-user")
+    service.choose_kind("nul-user", chat_id, "banknote")
+    brain.queue(intent="describe", criteria_update=LIST)
+    service.send("nul-user", chat_id, "Demo Republic\0 dollars \ud800")
+    assert "Demo Republic dollars" in [m["text"] for m in service.view(chat_id)["messages"]]
+    service.remove_account("nul-user")
+
+
+def test_the_account_row_says_since_when_and_only_a_sign_in_makes_one(pool):
+    import psycopg
+
+    from app.db import PostgresChatStore
+
+    chats = PostgresChatStore(pool)
+    assert chats.account_since("since-user") is None
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        chats.create("since-chat", "since-user")
+    chats.remember_user("since-user", "S", None)
+    since = chats.account_since("since-user")
+    chats.remember_user("since-user", "S2", None)  # signed in again: the same account
+    assert since and chats.account_since("since-user") == since
+    chats.forget_user("since-user")
+    chats.remember_user("since-user", "S", None)
+    assert chats.account_since("since-user") != since
+    chats.forget_user("since-user")

@@ -33,6 +33,21 @@ def _service():
     return current_app.extensions.get("chat_service")
 
 
+@bp.before_app_request
+def _website_account():
+    """The website's session is only a signed cookie: it is good while its account exists. After "Remove my account" the
+    other browsers are signed out too, also when the customer has signed in again since (another account: `since`).
+    Sessions from before this check are taken over with their account."""
+    user, service = session.get("user"), _service()
+    if user is None or service is None or request.endpoint == "static" or request.headers.get("Authorization") is not None:
+        return
+    since = service.account_since(user["id"])
+    if since is None or user.get("since", since) != since:
+        session.clear()
+    elif "since" not in user:
+        session["user"] = {**user, "since": since}
+
+
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
@@ -117,6 +132,9 @@ def callback():
         "picture": info.get("picture"),
     }
     service = _service()
+    if service is not None:
+        service.remember_user(info["sub"], session["user"]["name"], session["user"]["email"])
+        session["user"]["since"] = service.account_since(info["sub"])
     if pending and service is not None and time.time() - pending.get("at", 0) < APP_SIGN_IN_SECONDS:
         code = service.sign_in_codes.issue(session["user"], pending["challenge"])
         response = make_response(render_template("app_signed_in.html", link=f"{APP_LINK}?code={code}"))

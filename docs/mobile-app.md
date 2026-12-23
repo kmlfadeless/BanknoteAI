@@ -121,6 +121,8 @@ Rules:
   and an invalid or missing token gets `401` with `{"error": …}`.
 - Only a SHA-256 hash of each token is stored (table `app_tokens`, or memory without a database). A token stays valid
   for 90 days after its last use.
+- A website page's `/api/` call whose session has ended gets the same `401` with "Please sign in again."; only pages
+  redirect to the sign-in.
 - "Remove my account" revokes all of the customer's tokens. "Clear all data" keeps them, because the account stays.
 - The one-time codes are kept in memory: the app runs as one process. A restart during a sign-in only means signing in
   again.

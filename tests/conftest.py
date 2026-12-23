@@ -177,6 +177,8 @@ def chat():
                         memory=memory, comparator=LocalComparator())
     chats = InMemoryChatStore()
     service = ChatService(build_graph(deps, checkpointer=InMemorySaver()), store, memory, chats, catalog)
+    for user in ("user-1", "user-2"):
+        service.remember_user(user, None, None)  # signed in once
     chat_id = service.new_chat("user-1")
 
     class Chat:

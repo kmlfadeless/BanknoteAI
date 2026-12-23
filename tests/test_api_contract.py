@@ -299,7 +299,7 @@ def test_a_cookie_and_a_token_reach_the_same_reads_and_a_header_never_falls_back
         assert by_cookie.status_code == by_token.status_code == 200
         assert by_cookie.get_json().keys() == by_token.get_json().keys()
     error(browser.get("/api/chats", headers={"Authorization": "Bearer made-up"}), 401)
-    assert app.test_client().get("/api/chats").status_code == 302  # neither: the sign-in page
+    assert app.test_client().get("/api/chats").status_code == 401  # neither: an answer the page can show
     error(browser.post("/api/app/logout"), 401)  # signing out is for a token only
 
 
