@@ -39,7 +39,7 @@ CUSTOMER = "customer"  # export-local pseudonym (never the account id or e-mail)
 STATE_FIELDS = (
     "phase", "item_kind", "method", "analysis", "criteria", "objective", "dialogue", "period_asked",
     "clarification_rounds", "identifications", "search_plans", "plans_done", "search_decision", "agent_question",
-    "last_search", "catalog_hits", "results", "search_outcome", "presentation", "considered", "naming",
+    "last_search", "catalog_hits", "draft", "results", "search_outcome", "presentation", "considered", "naming",
     "picture_search", "overview", "overview_plan", "rejected_item_ids", "selected_item_ids", "result_revision",
     "published_revision", "search_failed", "search_error", "searched_keys", "searched_pages", "more_search",
     "photo_readings", "photo_failures", "photo_hypotheses", "ranking", "review", "follow_up_done", "review_asked",
@@ -167,6 +167,8 @@ def _shape(key: str, value: Any) -> Any:
     value = _drop(value)
     if key in NESTED:
         return _allow(value, NESTED[key])
+    if key == "draft" and isinstance(value, dict):
+        return {k: _shape(k, value[k]) for k in ("results", "overview") if k in value}
     if key == "results" and isinstance(value, list):
         return [{k: _ref_value(k, r[k]) for k in REF_FIELDS if k in r} for r in value if isinstance(r, dict)]
     if key == "catalog_hits" and isinstance(value, list):

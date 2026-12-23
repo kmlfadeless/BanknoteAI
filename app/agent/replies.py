@@ -225,6 +225,11 @@ NOTHING_ELSE_ON_PAGE = "There are no other items from the last catalog lookup to
 CONSIDERED_INTRO = ("The other items from the same catalog lookup. They could not be linked to your description, "
                     "so none of them is confirmed:")
 
+MORE_FITTING = ("{count} more from the same search fit{s} your description too: say **show the others** to see {them} (no "
+                "extra lookup).")
+
+MORE_FITTING_INTRO = "More from the same catalog lookup that fit your description:"
+
 CONSIDERED_FOOTER = "Press **Save to Found** on any you want to keep, or tell me more to search again."
 
 SAVE_LABEL = "Save to Found"
@@ -278,13 +283,16 @@ def without_catalog(reason: str | None, objective, kind: str) -> str:
     return text.format(kind=kind, themes=themes, place="")
 
 
-def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool) -> dict:
-    """Intro and footer of a result list, with what was and was not verified (our own words only)."""
+def results_texts(refs, state: dict, objective, name_of, unchecked, more: bool, no_room: int = 0) -> dict:
+    """Intro and footer of a result list, with what was and was not verified (our own words only). no_room: how many
+    more fit, beyond the list's size."""
     if str(objective.mode) == "thematic_search":
         intro, lines = _thematic_texts(refs, state, objective, name_of, unchecked)
     else:
         intro, lines = _identification_texts(refs, state, objective.required_themes())
-    lines = [_suggestions_line(refs), *lines, _reconsidered_line(refs), MORE_SEARCH_OFFER if more else ""]
+    lines = [_suggestions_line(refs), *lines, _reconsidered_line(refs),
+             MORE_FITTING.format(count=no_room, s="s" if no_room == 1 else "", them="it" if no_room == 1 else "them")
+             if no_room else "", MORE_SEARCH_OFFER if more else ""]
     return {"intro": intro, "footer": "\n\n".join(line for line in lines if line)}
 
 

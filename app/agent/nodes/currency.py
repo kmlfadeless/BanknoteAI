@@ -13,7 +13,7 @@ from app.agent.periods import search_years
 from app.agent.render import say
 from app.agent.schemas import CurrencyOverview, ResultRef
 from app.agent.state import ChatContext, SearchState
-from app.agent.state_view import criteria_of
+from app.agent.state_view import PUBLISHED, criteria_of, drafted
 from app.domain.denomination import face_value
 from app.services import evaluation, search_flow
 from app.services.dialogue import objective_of
@@ -125,7 +125,7 @@ def browse_currency(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
                               url=numista_url(numista_id, item.kind), found_by="currency overview",
                               revision=revision))
     return {"search_failed": False, "last_search": last_search, "catalog_hits": [{"id": i.id} for i in kept],
-            "results": [r.model_dump() for r in refs], "results_saved": False, "overview": True,
+            "draft": {"results": [r.model_dump() for r in refs], "overview": True}, "results_saved": False,
             "result_revision": revision, **cache,
             "considered": [{"id": i.id, "found_by": "currency overview"} for i in kept if i not in shown_items]}
 
@@ -134,7 +134,7 @@ def present_overview(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
     """The overview's answer: a few representative examples of the page (lowest to highest value), saved in
     Found, with the scope in counts we really have: one catalog page is never called the whole collection."""
     plan, kind, chat_id = state["overview_plan"], state["item_kind"], runtime.context.chat_id
-    refs = [ResultRef(**r) for r in state["results"]]
+    refs = [ResultRef(**r) for r in drafted(state)["results"]]
     deps.store.add(chat_id, runtime.context.user_id, kind, refs)
     info = CurrencyOverview(**plan["info"]) if plan["info"] else None
     year_from, year_to = plan["years"]
@@ -151,8 +151,9 @@ def present_overview(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
     footer = template.format(shown=len(refs), count=count, kinds_lower=f"{kind}s", kind=kind)
     message = render.results_message(refs, kind, intro, footer, mine_buttons=False,
                                      revision=state.get("result_revision", 0))
-    return {"messages": [message], "phase": "results", "published_revision": state.get("result_revision", 0),
-            "results_saved": True, "selected_item_ids": [], "identifications": [], "catalog_hits": []}
+    return PUBLISHED | {"messages": [message], "results": [r.model_dump() for r in refs], "overview": True,
+                        "published_revision": state.get("result_revision", 0), "selected_item_ids": [],
+                        "identifications": [], "catalog_hits": []}
 
 
 def report_no_overview(state: SearchState) -> dict:

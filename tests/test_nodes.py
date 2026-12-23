@@ -193,8 +193,8 @@ def test_a_search_is_one_call_with_the_customers_tools(deps, monkeypatch, node, 
         "follow_up_done": False, "held_hits": None, "held_identifications": None, "review": None, "review_next": None})
 
 
-def test_held_results_are_ranked_again_without_a_request():
-    update = search.rerank_held(state(show_held=True, held_hits=[{"id": "n1"}], held_identifications=[NOTE]))
+def test_held_results_are_ranked_again_without_a_request(deps):
+    update = search.rerank_held(deps, state(show_held=True, held_hits=[{"id": "n1"}], held_identifications=[NOTE]), RUN)
     assert update["catalog_hits"] == [{"id": "n1"}] and update["identifications"] == [NOTE]
     assert update["held_hits"] is update["held_identifications"] is update["show_held"] is None
     assert update["follow_up_done"] is True  # never reviewed twice

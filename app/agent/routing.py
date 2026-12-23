@@ -15,6 +15,7 @@ from app.agent.state_view import (
     analysis_of,
     criteria_of,
     decision_of,
+    drafted,
     last_customer_text,
     plans_left,
     typed_answer,
@@ -108,6 +109,8 @@ def route_intent(state: SearchState) -> str:
     """After a list: the message's intent decides (details it states were applied first: note_details)."""
     analysis = analysis_of(state)
     if analysis.intent == "request_more_results":  # the rest of the page first (free), else one more search
+        if state.get("held_hits"):
+            return "rerank_held"  # the newest results are still waiting behind a question
         return "show_considered" if state.get("considered") else (
             "search_more" if plans_left(state) else "merge_criteria")
     fixed = {"new_search": "suggest_new_chat", "finish": "finish", "reject": "reject_results",
@@ -178,7 +181,7 @@ def route_after_search(state: SearchState) -> str:
 
 def route_after_compare(deps: Dependencies, state: SearchState) -> str:
     """Nothing linked: say so (not a list of the country). Too many to show: more details first."""
-    if search_flow.should_review(deps, state, objective_of(state)):
+    if search_flow.should_review(deps, drafted(state), objective_of(state)):
         return "review_search"  # unclear: our model chooses one more search, a question, or the list
     return route_after_review(state)
 
@@ -194,7 +197,7 @@ def route_after_review(state: SearchState) -> str:
             decision = state.get("search_decision") or {}
             return "report_without_catalog" if decision.get("outcome") == "finished" else "report_no_results"
         return "report_unconfirmed"
-    count = len(state["results"])
+    count = len(drafted(state)["results"])
     identification = objective_of(state).mode != SearchMode.THEMATIC_SEARCH
     if identification and count > MAX_RESULTS_SHOWN \
             and state.get("clarification_rounds", 0) < MAX_CLARIFICATION_ROUNDS \
@@ -217,7 +220,7 @@ def route_after_overview(deps: Dependencies, state: SearchState) -> str:
 
 
 def route_after_pictures(state: SearchState) -> str:
-    return "present_overview" if state.get("overview") else "present_results"
+    return "present_overview" if drafted(state).get("overview") else "present_results"
 
 
 def route_after_ranking(deps: Dependencies, state: SearchState) -> str:

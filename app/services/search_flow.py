@@ -542,13 +542,30 @@ def follow_up_search(deps, state: dict, user_id: str, chat_id: str, enabled: fro
                         plan_index=chosen.get("plan"), plan_words=chosen.get("words") or "")
     first = [h for h in state.get("catalog_hits") or [] if deps.memory.get(chat_id, h["id"]) is not None]
     new = result.get("catalog_hits") or []
-    seen = {h["id"] for h in new}
-    asked_for = {h["id"] for h in first if h.get("customer_number")}  # found again: still the customer's number
-    merged = [h | {"customer_number": True} if h["id"] in asked_for else h for h in new] \
-        + [h for h in first if h["id"] not in seen]
+    merged = merged_hits(new, first)
     if result.get("search_failed"):  # the follow-up failed: the first search's records are still shown
         result = {k: v for k, v in result.items() if k not in ("search_failed", "search_error")}
     return result | {"catalog_hits": merged, "search_failed": False, "follow_up_done": True, "review_next": None}
+
+
+def merged_hits(new: list[dict], earlier: list[dict]) -> list[dict]:
+    """The hits of two searches for one message, each record once (`earlier` were found first)."""
+    seen = {h["id"] for h in new}
+    asked_for = {h["id"] for h in earlier if h.get("customer_number")}  # found again: still the customer's number
+    return [h | {"customer_number": True} if h["id"] in asked_for else h for h in new] \
+        + [h for h in earlier if h["id"] not in seen]
+
+
+def not_rejected(deps, state: dict, chat_id: str, hits: list[dict]) -> list[dict]:
+    """Hits kept from an earlier message, without what the customer rejected or ruled out since."""
+    criteria = SearchCriteria(**state.get("criteria", {}))
+    rejected = still_rejected(state, criteria, lambda item_id: deps.memory.get(chat_id, item_id))
+    excluded = set(criteria.excluded_countries)
+
+    def country(hit):
+        item = deps.memory.get(chat_id, hit["id"])
+        return countries.identify_issuer(item.country) if item is not None else None
+    return [h for h in hits if h["id"] not in rejected and (not excluded or country(h) not in excluded)]
 
 
 KEPT_PAGES = 6  # pages with records kept by id for re-ranking; empty pages are kept too (they cost nothing)

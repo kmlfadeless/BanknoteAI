@@ -89,7 +89,8 @@ def list_outcome(refs: list[ResultRef], outcome: str) -> str:
 
 def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective) -> dict:
     """Local ranking by independent evidence (no model call), then the presentation policy. The evidence stays with
-    the record in short-term memory; the state gets coarse statuses only."""
+    the record in short-term memory; the state gets coarse statuses only. "results" is the new list, which the graph keeps
+    as a draft until it is shown; empty: nothing to present."""
     candidates = [Identification(**i) for i in state.get("identifications", [])]
     criteria = SearchCriteria(**state.get("criteria", {}))
     hits = state.get("catalog_hits", [])
@@ -127,9 +128,9 @@ def rank_and_present(deps, state: dict, chat_id: str, objective: SearchObjective
             shared_hypothesis=selection.shared.get(linked, 0) if linked is not None else 0))
     refs, suggested = with_suggestions(refs, links, candidates, criteria, objective, state, revision)
     considered = [{"id": r.item_id, "found_by": found_by.get(r.item_id, "")} for r in selection.considered]
-    if not refs:  # nothing to present: the list on screen (if any) stays the current one, with its numbers
-        return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered,
-                "presentation": selection.to_dict()}
+    if not refs:
+        return {"search_outcome": "unconfirmed" if ranked else "empty", "considered": considered, "results": [],
+                "overview": False, "presentation": selection.to_dict()}
     return {"results": [r.model_dump() for r in refs], "results_saved": False,
             "overview": False, "search_outcome": list_outcome(refs, outcome), "result_revision": revision,
             "considered": considered, "presentation": selection.to_dict() | {"ai_suggestions": suggested}}

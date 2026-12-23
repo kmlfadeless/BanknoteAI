@@ -11,7 +11,8 @@ from app.agent.dependencies import Dependencies, has_goals, tools_on
 from app.agent.render import say
 from app.agent.schemas import ResultRef
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
-from app.agent.state_view import AFTER_RESULTS, analysis_of, criteria_of, on_screen, plans_left, shown
+from app.agent.state_view import (AFTER_RESULTS, PUBLISHED, analysis_of, criteria_of, drafted, on_screen, plans_left,
+                                  shown)
 from app.domain.objective import SearchMode
 from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
@@ -26,26 +27,41 @@ def _save_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatC
 def present_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """The list with honest statuses. Identification: saved in Found as the chat's outcome ("This is mine"
     narrows it). Thematic search: a bounded list of candidates, saved only when the customer saves one."""
-    objective = objective_of(state)
-    refs = list(shown(state).values())
+    state, objective = drafted(state), objective_of(state)
+    listed = [ResultRef(**r) for r in state.get("results", [])]
+    refs, rest = listed[:MAX_RESULTS_SHOWN], [r for r in listed[MAX_RESULTS_SHOWN:] if r.catalog_key]
+    # What fits but has no room in the list comes first in "show the others".
+    considered = [{"id": r.catalog_key, "found_by": r.found_by, "ref": r.model_dump()} for r in rest]
+    considered += [c for c in state.get("considered") or [] if c["id"] not in {r.catalog_key for r in rest}]
     thematic = objective.mode == SearchMode.THEMATIC_SEARCH
     _save_results(deps, state, runtime, refs, visible=not thematic)
     text = replies.results_texts(refs, state, objective, countries.name_of,
-                                 search_results.unchecked_hypotheses(state), plans_left(state))
+                                 search_results.unchecked_hypotheses(state), plans_left(state), len(rest))
     message = render.results_message(refs, state["item_kind"], intro=text["intro"], footer=text["footer"],
                                      revision=state.get("result_revision", 0), more_search=plans_left(state),
                                      mine_label=replies.SAVE_LABEL if thematic else None)
-    return {"messages": [message], "phase": "results", "selected_item_ids": [], "results_saved": True,
-            "published_revision": state.get("result_revision", 0)}
+    return PUBLISHED | {"messages": [message], "results": [r.model_dump() for r in refs], "overview": False,
+                        "considered": considered, "selected_item_ids": [],
+                        "published_revision": state.get("result_revision", 0)}
 
 
 def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-    """"Show the others": the records of the last page that were ranked but not shown (no new request)."""
-    considered = [c for c in state.get("considered") or [] if deps.memory.get(runtime.context.chat_id, c["id"])]
+    """"Show the others": the records of the last page that were ranked but not shown (no new request): first those that
+    fit but had no room in the list, with what is known about them, then the rest."""
+    chat_id = runtime.context.chat_id
+    rejected = search_flow.still_rejected(state, criteria_of(state), lambda i: deps.memory.get(chat_id, i))
+    considered = [c for c in state.get("considered") or [] if deps.memory.get(chat_id, c["id"])
+                  and c["id"] not in rejected]
+    fitting = [c for c in considered if c.get("ref")]
+    page = (fitting or considered)[:MAX_RESULTS_SHOWN]
+    left = [c for c in considered if c not in page]
     revision = state.get("result_revision", 0) + 1
     refs = []
-    for number, c in enumerate(considered[:MAX_RESULTS_SHOWN], 1):
-        item = deps.memory.get(runtime.context.chat_id, c["id"])
+    for number, c in enumerate(page, 1):
+        if fitting:
+            refs.append(ResultRef(**c["ref"] | {"number": number, "revision": revision}))
+            continue
+        item = deps.memory.get(chat_id, c["id"])
         numista_id = item.catalog_ids.numista or item.id
         refs.append(ResultRef(id=item.id, number=number, kind=item.kind, numista_id=numista_id,
                               url=numista_url(numista_id, item.kind), found_by=c.get("found_by", ""),
@@ -54,13 +70,13 @@ def show_considered(deps: Dependencies, state: SearchState, runtime: Runtime[Cha
                               revision=revision))
     if not refs:
         return say(replies.NOTHING_ELSE_ON_PAGE)
-    message = render.results_message(refs, state["item_kind"], intro=replies.CONSIDERED_INTRO,
+    message = render.results_message(refs, state["item_kind"],
+                                     intro=replies.MORE_FITTING_INTRO if fitting else replies.CONSIDERED_INTRO,
                                      footer=replies.CONSIDERED_FOOTER, revision=revision,
                                      mine_label=replies.SAVE_LABEL)
     _save_results(deps, state, runtime, refs, visible=False)
-    return {"messages": [message], "results": [r.model_dump() for r in refs], "result_revision": revision,
-            "published_revision": revision, "considered": considered[MAX_RESULTS_SHOWN:], "phase": "results",
-            "overview": False, "results_saved": True}
+    return PUBLISHED | {"messages": [message], "results": [r.model_dump() for r in refs], "result_revision": revision,
+                        "published_revision": revision, "considered": left, "overview": False}
 
 
 def verify_candidate(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:

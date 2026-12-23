@@ -55,12 +55,15 @@ class SearchState(TypedDict, total=False):
     review_next: str | None  # what the review step chose to do next in this run: search | ask (cleared when done)
     verify_number: int | None  # the "Check in catalog" button under an AI suggestion (input of that run only)
     last_verify: dict  # the last such check: plan, reused or not, requests, outcome code (developer log)
-    overview: bool  # the current list is a currency overview (all values, not limited to MAX_RESULTS_SHOWN)
+    overview: bool  # the list on screen is a currency overview (all values, not limited to MAX_RESULTS_SHOWN)
     clarification_rounds: int
     identifications: list[dict]  # Identification: the LLM's own idea of the item, from the last search
     catalog_hits: list[dict]  # the last lookup: item id, how it was found, which identification (data: memory)
     last_search: dict  # how the last search ran: places used, our queries and hit counts (developer log)
-    results: list[dict]  # ResultRef, in the order shown (number = position + 1)
+    results: list[dict]  # the list on screen: ResultRef, in the order shown (number = position + 1)
+    # {"results", "overview"} of the search in progress: ranked, named and ordered here, and moved to `results` only when
+    # the list is shown. A search that asks a question first (or fails) leaves the list on screen as it is.
+    draft: dict | None
     results_saved: bool  # the current results are in the results store (app/agent/results.py)
     selected_item_ids: list[str]  # marked "This is mine" (Found keeps only these)
     rejected_item_ids: list[str]  # "that's not it": left out of later searches in this chat
@@ -85,7 +88,9 @@ class SearchState(TypedDict, total=False):
     dialogue: dict  # this turn: what the message changed and the decision taken (developer log)
     search_decision: dict | None  # who chose the search step's outcome and why (developer log)
     agent_question: dict | None  # the search step decided to ask this (field, question)
-    considered: list[dict]  # records of the last lookup ranked but not shown (ids only; data: short-term memory)
+    # Records of the last lookup ranked but not shown: ids (data: short-term memory), and "ref" (a ResultRef) for one that
+    # fits the description but had no room in the list.
+    considered: list[dict]
     presentation: dict  # how many were presented / considered, shared hypotheses (developer log)
     searched_keys: list[list]  # catalog requests already made in this chat (never pay twice for the same one)
     searched_pages: dict  # request key -> the ids it returned (data: short-term memory; ranked again, not re-requested)

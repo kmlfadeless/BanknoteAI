@@ -55,7 +55,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
         given(messages.read_photos), clarify.set_period, given(messages.analyze_input), messages.defect_notice,
         given(messages.merge_criteria), given(messages.note_details), given(results.reject_results),
         given(search.identify_item), given(search.search_catalog), given(search.search_more),
-        given(search.compare_results), given(search.review_search), given(search.search_follow_up), search.rerank_held,
+        given(search.compare_results), given(search.review_search), given(search.search_follow_up), given(search.rerank_held),
         given(search.name_items), given(search.rank_results), given(search.find_pictures),
         given(results.present_results), given(currency.present_overview), given(results.mark_mine),
         given(answers.pursue_goals), given(currency.name_currency), given(currency.browse_currency))
@@ -64,7 +64,7 @@ def build_graph(deps: Dependencies, checkpointer: Checkpointer = None):
 
     after_analysis = ["reply_not_english", "defect_notice", "reply_off_topic", "merge_criteria", "reject_results",
                       "mark_mine", "answer_question", "suggest_new_chat", "finish", "show_considered", "search_more",
-                      "note_details"]
+                      "note_details", "rerank_held"]
     graph.add_conditional_edges(
         START, routing.route_start,
         ["ask_item_kind", "set_item_kind", "set_era", "set_method", "read_photos", "set_period", "mark_mine",

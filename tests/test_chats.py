@@ -213,10 +213,10 @@ def test_progress_results_are_counts():
     assert _result("search_catalog", {"catalog_hits": [{}] * 12}, "banknote") == \
         "Found 12 banknotes in the Numista catalog"
     assert _result("search_catalog", {"catalog_hits": []}, "coin") == "Nothing found in the Numista catalog"
-    assert _result("compare_results", {"results": [{}]}, "coin") == "1 coin fits your description"
-    pictures = {"results": [{"pictures": [{}]}, {"pictures": []}, {}]}
+    assert _result("compare_results", {"draft": {"results": [{}]}}, "coin") == "1 coin fits your description"
+    pictures = {"draft": {"results": [{"pictures": [{}]}, {"pictures": []}, {}]}}
     assert _result("find_pictures", pictures, "banknote") == "Pictures found for 1 of 3 banknotes"
-    assert _result("name_items", {"results": [{}]}, "banknote") is None
+    assert _result("name_items", {"draft": {"results": [{}]}}, "banknote") is None
 
 
 def test_search_settings_offer_the_model_and_save_my_photos_only(chat, client):

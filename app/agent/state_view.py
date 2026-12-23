@@ -37,10 +37,34 @@ def last_customer_text(state: SearchState) -> str:
     return next((str(m.content) for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
 
 
+DRAFT_FIELDS = ("results", "overview")
+
+
+def drafted(state: SearchState) -> dict:
+    """The state with the list being prepared in place of the one on screen: for the steps between the search and the
+    list (names, order, pictures, the review step, presenting)."""
+    return {**state, **(state.get("draft") or {})}
+
+
+def to_draft(state: SearchState, update: dict) -> dict:
+    """A step's update with its list kept as the draft: the list on screen changes only when a new one is shown."""
+    changed = {k: update[k] for k in DRAFT_FIELDS if k in update}
+    if not changed:
+        return update
+    return {k: v for k, v in update.items() if k not in changed} | {"draft": {**(state.get("draft") or {}), **changed}}
+
+
+# A published list replaces the draft and whatever an open question was holding back.
+PUBLISHED = {"draft": None, "results_saved": True, "phase": "results", "held_hits": None, "held_identifications": None}
+
+
 def shown(state: SearchState) -> dict[int, ResultRef]:
     """The result list as shown: list number -> reference. Numbers stay the same for the whole result."""
     shown = state.get("results", []) if state.get("overview") else state.get("results", [])[:MAX_RESULTS_SHOWN]
     refs = [ResultRef(**r) for r in shown]  # a currency overview shows its whole list
+    published = state.get("published_revision")
+    if published and any(ref.revision > published for ref in refs):
+        return {}  # saved by an earlier version, which put the draft here: not the list the customer sees
     return {ref.number: ref for ref in refs}
 
 

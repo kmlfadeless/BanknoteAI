@@ -11,7 +11,7 @@ from app.agent import evidence
 from app.agent.dependencies import Dependencies, tools_on
 from app.agent.schemas import CurrencyOverview, Identification, ResultRef, ai_id
 from app.agent.state import MAX_RESULTS_SHOWN, ChatContext, SearchState
-from app.agent.state_view import analysis_of, criteria_of, typed_answer
+from app.agent.state_view import analysis_of, criteria_of, drafted, to_draft, typed_answer
 from app.services import search_flow, search_results
 from app.services.dialogue import objective_of
 from app.services.enrichment import attach_pictures
@@ -56,16 +56,22 @@ def search_catalog(deps: Dependencies, state: SearchState, runtime: Runtime[Chat
 
 
 def search_more(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-    """The customer asked for one more search: the next plan not tried yet (one request)."""
-    return search_flow.run_search(deps, state, runtime.context.user_id, runtime.context.chat_id,
-                                  tools_on(deps, runtime), more=True, objective=objective_of(state)) | {
-        "more_search": None}
+    """The customer asked for one more search: the next plan not tried yet (one request). Results held while a question
+    is open are ranked together with what it finds, so they are neither lost nor shown later instead of its list."""
+    held = search_flow.not_rejected(deps, state, runtime.context.chat_id, state.get("held_hits") or [])
+    restored = {"identifications": state["held_identifications"]} if held and state.get("held_identifications") else {}
+    found = search_flow.run_search(deps, {**state, **restored}, runtime.context.user_id, runtime.context.chat_id,
+                                   tools_on(deps, runtime), more=True, objective=objective_of(state))
+    if held and not found.get("search_failed"):
+        found |= restored | {"catalog_hits": search_flow.merged_hits(found.get("catalog_hits") or [], held),
+                             "held_hits": None, "held_identifications": None}
+    return found | {"more_search": None}
 
 
 def review_search(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """After an unclear automatic search, our model chooses: one more search, one question before showing the
     results, or show them (app/agent/review_agent.py; the server checks and runs the choice)."""
-    return search_flow.review(deps, state, runtime.context.user_id, runtime.context.chat_id, tools_on(deps, runtime),
+    return search_flow.review(deps, drafted(state), runtime.context.user_id, runtime.context.chat_id, tools_on(deps, runtime),
                               objective_of(state))
 
 
@@ -75,11 +81,11 @@ def search_follow_up(deps: Dependencies, state: SearchState, runtime: Runtime[Ch
                                         tools_on(deps, runtime), objective_of(state))
 
 
-def rerank_held(state: SearchState) -> dict:
+def rerank_held(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """The results kept while the review step's question was open: ranked again with the answer (or shown on
     the skip button), without a new request. The answer, a photo of the other side or the customer's
     typed words, adds what it shows to the hypotheses the results were found with (app/agent/evidence.py: one
-    merge for both; another item is searched anew by the router instead)."""
+    merge for both; another item is searched anew by the router instead). Without what the customer rejected since."""
     held, record = state.get("held_identifications"), None
     if held and state.get("photo_hypotheses"):
         held, record = evidence.merge_photos(held, state["photo_hypotheses"])
@@ -87,15 +93,17 @@ def rerank_held(state: SearchState) -> dict:
         held, record = evidence.merge_text(held, analysis_of(state).criteria_update, criteria_of(state),
                                            state["item_kind"])
     return {**({"clarification": record} if record else {}),
-            "catalog_hits": state.get("held_hits") or [], "held_hits": None, "show_held": None,
+            "catalog_hits": search_flow.not_rejected(deps, state, runtime.context.chat_id, state.get("held_hits") or []),
+            "held_hits": None, "show_held": None,
             **({"identifications": held} if held is not None else {}), "held_identifications": None,
             "follow_up_done": True, "agent_question": None, "search_failed": False, "photo_hypotheses": None,
             "review_next": None}
 
 
 def compare_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
-    """Local ranking by independent evidence and the presentation policy (no LLM call)."""
-    return search_results.rank_and_present(deps, state, runtime.context.chat_id, objective_of(state))
+    """Local ranking by independent evidence and the presentation policy (no LLM call). Its list is a draft: the one on
+    screen stays until this one is shown."""
+    return to_draft({}, search_results.rank_and_present(deps, state, runtime.context.chat_id, objective_of(state)))
 
 
 def name_items(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
@@ -103,12 +111,13 @@ def name_items(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCont
     identification does not cover is compared locally with our LLM's list of the currency's notes. The overview
     has that list already; a search asks our LLM for it only if some shown item has no name (no catalog data
     goes to the LLM: only the customer's criteria)."""
-    refs = [ResultRef(**r) for r in state.get("results", [])]
-    shown_refs = refs if state.get("overview") else refs[:MAX_RESULTS_SHOWN]
+    draft = drafted(state)
+    refs = [ResultRef(**r) for r in draft.get("results", [])]
+    shown_refs = refs if draft.get("overview") else refs[:MAX_RESULTS_SHOWN]
     unnamed = [ref for ref in shown_refs if ref.identification is None]
     if not unnamed:
         return {"naming": {"unnamed": 0}}
-    plan = state.get("overview_plan") if state.get("overview") else None
+    plan = state.get("overview_plan") if draft.get("overview") else None
     asked_llm = not (plan and plan.get("info"))
     info = deps.brain.overview(state["item_kind"], criteria_of(state)) if asked_llm \
         else CurrencyOverview(**plan["info"])
@@ -128,18 +137,19 @@ def name_items(deps: Dependencies, state: SearchState, runtime: Runtime[ChatCont
     for ref in shown_refs:
         if ref.identification and ref.source == "catalog" and claims.count(ai_id(ref.identification)) > 1:
             ref.shared_hypothesis = max(ref.shared_hypothesis, claims.count(ai_id(ref.identification)))
-    return {"results": [r.model_dump() for r in refs],
-            "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}}
+    return to_draft(state, {
+        "results": [r.model_dump() for r in refs],
+        "naming": {"unnamed": len(unnamed), "named": named, "asked_llm": asked_llm, "llm_notes": len(notes)}})
 
 
 def rank_results(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """Our model orders the shown catalog results with tools (photo similarity, fit to the description, its own
     free-picture searches): app/agent/ranking_agent.py. Skipped for a currency overview, without a tool-calling
     model, or with fewer than two catalog results."""
-    return search_results.rank_with_agent(deps, state, runtime.context.user_id, runtime.context.chat_id,
-                                       tools_on(deps, runtime))
+    return to_draft(state, search_results.rank_with_agent(
+        deps, drafted(state), runtime.context.user_id, runtime.context.chat_id, tools_on(deps, runtime)))
 
 
 def find_pictures(deps: Dependencies, state: SearchState, runtime: Runtime[ChatContext]) -> dict:
     """After the Numista lookup (when pictures are not loaded lazily by the page): Commons pictures."""
-    return attach_pictures(deps, state, runtime.context.chat_id, tools_on(deps, runtime))
+    return to_draft(state, attach_pictures(deps, drafted(state), runtime.context.chat_id, tools_on(deps, runtime)))
