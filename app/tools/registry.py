@@ -16,6 +16,7 @@ the turn's tool budget once and logs the outcome (`call`). The context reaches a
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -80,7 +81,7 @@ def listed_numbers(arguments: object, limit: int = 12) -> list[int]:
     if isinstance(ranking, list):
         values += [entry.get("number") for entry in ranking if isinstance(entry, dict)]
     numbers = [int(v) if isinstance(v, str) else v for v in values
-               if (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())]
+               if (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and re.fullmatch(r"[0-9]{1,9}", v))]
     return numbers[:limit]
 
 

@@ -10,7 +10,7 @@ from app.agent import replies
 from app.plugins.calendar_years import convert_calendar_year
 from app.services import budget
 from app.tools import build_registry, builtin
-from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec
+from app.tools.registry import ToolContext, ToolRefused, ToolRegistry, ToolSpec, listed_numbers
 from app.tools.settings import InMemoryToolSettings, ToolSettings
 from tests.test_graph import LIST, OUR_50, texts
 
@@ -216,3 +216,9 @@ def test_identity_comes_from_the_server_not_the_model():
     assert set(registry.get("get_identification").tool.tool_call_schema.model_fields) == {"number"}
     with pytest.raises(ToolRefused, match="no item"):
         registry.call("get_identification", {"number": 9}, context(phase="results", facts={1: {}}))
+
+
+def test_result_numbers_are_plain_digits_of_a_sane_length():
+    """What a model writes as a number: Python's isdigit() also accepts "²", which int() does not."""
+    assert listed_numbers({"numbers": ["3", 4, "²", "٣", "9" * 5000, "-1", True, None, "x"]}) == [3, 4]
+    assert listed_numbers({"number": "²"}) == [] == listed_numbers("²")
