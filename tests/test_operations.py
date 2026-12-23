@@ -211,6 +211,17 @@ def test_the_production_image_gets_the_app_only_and_the_local_app_no_visitors():
     assert 'host="127.0.0.1"' in (ROOT / "wsgi.py").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(not (ROOT / "docker-compose.yml").is_file(), reason="not in the image: checked in the repository's test runs")
+def test_each_major_version_of_postgresql_has_a_volume_of_its_own():
+    """A new major version cannot read the files of the old one, and CI always starts with an empty database."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    database = compose["services"]["db"]
+    major = database["image"].removeprefix("postgres:").split(".")[0]
+    assert database["volumes"] == [f"db-data-{major}:/var/lib/postgresql"]
+    assert list(compose["volumes"]) == [f"db-data-{major}"]
+    assert "--tmpfs /var/lib/postgresql " in (ROOT / "scripts/test-offline.sh").read_text(encoding="utf-8")
+
+
 @pytest.mark.skipif(not (ROOT / ".github").is_dir(), reason="not in the image: checked in the repository's test runs")
 def test_only_the_publishing_job_may_write_and_it_runs_no_code_of_the_repository():
     workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))

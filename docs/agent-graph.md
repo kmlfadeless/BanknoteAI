@@ -809,8 +809,8 @@ Chats (`/chat` opens the latest one, with the list of chats beside it):
   of the chat (owner, kind, title, `deleted_at`) so the Found entry keeps its name; the stub goes when its last
   item is removed from Found. LangSmith traces, if tracing is on, are not deleted.
 
-- Locally the `db` service of `docker-compose.yml` (PostgreSQL 17) runs with no published port, and its data is
-  kept in the `db-data` volume.
+- Locally the `db` service of `docker-compose.yml` (PostgreSQL 19) runs with no published port, and its data is
+  kept in the `db-data-19` volume.
 - The schema is applied at start (`CREATE ... IF NOT EXISTS`).
 - Without `DATABASE_URL`, everything stays in memory, as the tests do.
 - The tests in `tests/test_database.py` run against the compose database, each in its own schema.

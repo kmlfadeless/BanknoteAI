@@ -66,11 +66,26 @@ A new major version cannot read the old data files. Green CI says nothing about 
 database. Production does not follow this repository either: its version is `banknote_app_db_image` in the infrastructure
 repository (`ansible/roles/banknote_app/defaults/main.yml`), which Renovate does not see here.
 
-- **Minor (17.12 to 17.13):** merge here, then set the same version in the infrastructure repository.
-- **Major:** first back up and plan the migration (dump and restore, or `pg_upgrade`) for production and for the local
-  volume `db-data`. From 18 on the official image also keeps its data in another folder, so the volume path in
-  `docker-compose.yml` and the `--tmpfs` path in `scripts/test-offline.sh` must change. Until then its CI is expected to
-  fail. Merge only when the migration is ready.
+- **Minor (19.0 to 19.1):** merge here, then set the same version in the infrastructure repository.
+- **Major:** production first, with the migration in the infrastructure repository (`docs/banknote-app.md`, "PostgreSQL
+  major upgrades"). Then here: the image and a new volume named after the version in `docker-compose.yml` (now
+  `db-data-19`; a test compares the two), and the local data as below.
+
+**Local data.** With a new volume the app starts with an empty database. To keep the old one, copy it before the first
+`make start`. From 17 to 19, in Git Bash:
+
+```sh
+docker compose stop web                 # with the old docker-compose.yml: nothing writes any more
+docker compose exec -T db pg_dump -U banknote -d banknote --no-owner > ../banknote-17.sql
+docker compose down                     # keeps the volumes
+# now take the new docker-compose.yml (git pull, or switch the branch)
+docker compose up -d --wait db
+docker compose exec -T db psql -U banknote -d banknote -q -v ON_ERROR_STOP=1 --single-transaction < ../banknote-17.sql
+make start
+```
+
+The dump holds personal data (chats, photos, e-mail addresses): keep it outside the repository and delete it afterwards.
+The old volume (`banknoteai_db-data`) stays as it was; remove it with `docker volume rm` once nothing is missing.
 
 ## Set up GitHub (once)
 

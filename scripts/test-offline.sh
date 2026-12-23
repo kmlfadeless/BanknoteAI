@@ -21,10 +21,10 @@ cleanup() { docker rm -f "$DB" >/dev/null 2>&1 || true; docker network rm "$NET"
 trap cleanup EXIT INT TERM
 cleanup
 docker network create --internal "$NET" >/dev/null
-docker run -d --rm --name "$DB" --network "$NET" --tmpfs /var/lib/postgresql/data \
+docker run -d --rm --name "$DB" --network "$NET" --tmpfs /var/lib/postgresql \
   -e POSTGRES_DB=test -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test "$DB_IMAGE" >/dev/null
 i=0
-until docker exec "$DB" pg_isready -U test -d test >/dev/null 2>&1; do
+until docker exec "$DB" pg_isready -h 127.0.0.1 -U test -d test >/dev/null 2>&1; do
   i=$((i + 1)); [ "$i" -gt 60 ] && { echo "test database did not start"; exit 1; }; sleep 1
 done
 sleep 1
