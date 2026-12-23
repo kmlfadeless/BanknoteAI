@@ -199,3 +199,20 @@ def test_the_website_pages_and_the_chat_lists_next_entries(chat, browser):
     assert "Page 3 of 3" in browser.get("/found?page=99").get_data(as_text=True)  # beyond the last: the last
     photos = browser.get("/photos?page=2").get_data(as_text=True)
     assert "Page 2 of 2" in photos and photos.count("?size=thumb") == 5
+
+
+def test_an_entry_of_found_knows_its_items_on_the_other_pages(app):
+    """found.js removes a whole entry only for its last item: it needs the total, not what this page shows."""
+    from pathlib import Path
+
+    from flask import render_template
+
+    from app.agent.schemas import FoundEntry, FoundItem
+
+    entry = FoundEntry(chat_id="c", user_id="u", kind="banknote", exact=False,
+                       items=[FoundItem(numista_id="N#7", item_id="numista-7", title="last of five")])
+    entry.title, entry.total_items = "My search", 5
+    with app.test_request_context("/found"):
+        page = render_template("found.html", entries=[entry], page=2, pages=2, total=21)
+    script = Path(app.static_folder, "found.js").read_text(encoding="utf-8")
+    assert 'data-total="5"' in page and "Number(entry.dataset.total) > 1" in script
