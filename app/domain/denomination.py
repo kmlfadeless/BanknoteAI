@@ -13,7 +13,6 @@ Unknown stays unknown: None, never a guess.
 
 from __future__ import annotations
 
-import os
 import re
 import unicodedata
 from collections.abc import Callable
@@ -188,7 +187,8 @@ def same_name(a: str, b: str) -> bool:
     shorter = min(len(a), len(b))
     if shorter < 4:
         return False
-    return len(os.path.commonprefix([a, b])) >= min(STEM, max(4, shorter - 2))  # noqa: RUF071 (letters, not paths)
+    beginning = min(STEM, max(4, shorter - 2))  # letters both must share
+    return a[:beginning] == b[:beginning]
 
 
 def names_meet(ours, theirs) -> bool:

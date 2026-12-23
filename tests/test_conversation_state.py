@@ -8,6 +8,8 @@
 - Every structured model answer is read leniently: valid decimal / fractional / zero values never raise.
 """
 
+import pytest
+
 from app.agent import countries, replies
 from app.agent.llm import criteria_facts
 from app.agent.overview import of_currency, of_value
@@ -177,6 +179,11 @@ def test_currency_names_match_across_diacritics_and_grammatical_forms():
     assert of_currency(items, ["Lei"]) == []  # short words only exactly: the model's variants add "Leu"
     assert [i.title for i in of_currency(items, ["Lei", "Leu"])] == ["1 Leu"]
     assert same_name("Hryvnia", "hryven") and not same_name("rupee", "rupiah") and not same_name("mark", "denmark")
+
+
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+def test_the_name_comparison_uses_nothing_that_python_will_remove():
+    assert same_name("koruna", "koruny") and not same_name("dinar", "dollar")
     assert same_unit("øre", "Öre") is True
 
 
