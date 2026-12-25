@@ -1,5 +1,5 @@
 """The signed-out home page and the legal pages: authorship, the educational and AI notices, the links next to Google
-sign-in, the legal notice in the footer, and the facts the Privacy Policy must state (Matomo, logs, Zoho)."""
+sign-in, the legal notice in the footer, and the facts the Privacy Policy must state (Matomo, logs, email)."""
 import pytest
 
 from app import create_app
@@ -69,11 +69,11 @@ def test_the_privacy_policy_states_the_matomo_and_server_facts(client):
 
 def test_the_privacy_policy_is_honest_about_email_and_providers(client):
     page = flat(client.get("/privacy"))
-    assert "Since 22 December 2026 the mailbox has been stored in Zoho's EU data centre" in page
-    assert "Zoho Corporation Pvt. Ltd. in India" in page and "not concluded an agreement with Zoho" in page
-    assert "United States" not in page.split("(Zoho Mail)")[1].split("<h2>")[0]
+    assert "Zoho" not in page and "Google Cloud EMEA Limited" in page
+    assert "We have set the EU as the data region for this account, so emails are stored there." in page
+    assert "Access or processing outside the EU, in particular in the USA, cannot be ruled out entirely" in page
     assert "still pending" not in page
-    assert "your chats, photos and other app data are not sent to Zoho" in page
+    assert "your chats, photos and other app data are not sent to our mailbox" in page
     assert "names, years and catalogue numbers" in page  # what the ranking step sends to the model
     assert "does not delete them" in page  # LangSmith records
     assert "stored under a pseudonym" in page and "deleted automatically after the day (UTC) ends" in page
