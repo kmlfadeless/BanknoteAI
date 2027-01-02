@@ -46,8 +46,8 @@ dev = [
     # Static analysis (scripts/check.sh, docs/code-quality.md)
     "ruff==0.17.8",
     "mypy==2.5.0",
-    "types-Authlib==1.9.11.20261216",  # type stubs, for mypy
-    "types-PyYAML==6.0.12.20261215",
+    "types-Authlib==1.9.12.20261226",  # type stubs, for mypy
+    "types-PyYAML==6.0.12.20261226",
     "types-requests==2.33.0.20261030",
     "pylint==4.2.1",  # only its duplicate code check (R0801), which Ruff does not have
     "radon==6.0.1",

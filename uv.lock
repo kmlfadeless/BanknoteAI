@@ -137,8 +137,8 @@ dependencies = [
 [package.optional-dependencies]
 e5 = [
     { name = "sentence-transformers" },
-    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
 ]
 
 [package.dev-dependencies]
@@ -195,8 +195,8 @@ dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "radon", specifier = "==6.0.1" },
     { name = "ruff", specifier = "==0.17.8" },
-    { name = "types-authlib", specifier = "==1.9.11.20261216" },
-    { name = "types-pyyaml", specifier = "==6.0.12.20261215" },
+    { name = "types-authlib", specifier = "==1.9.12.20261226" },
+    { name = "types-pyyaml", specifier = "==6.0.12.20261226" },
     { name = "types-requests", specifier = "==2.33.0.20261030" },
     { name = "vulture", specifier = "==2.16" },
 ]
@@ -1915,8 +1915,8 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "tokenizers" },
-    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
     { name = "tqdm" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -2105,7 +2105,6 @@ version = "2.16.0"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
-    "platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
 ]
 dependencies = [
     { name = "filelock" },
@@ -2128,6 +2127,7 @@ source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "platform_python_implementation != 'PyPy' and sys_platform != 'darwin'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin'",
+    "platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
 ]
 dependencies = [
     { name = "filelock" },
@@ -2207,23 +2207,23 @@ wheels = [
 
 [[package]]
 name = "types-authlib"
-version = "1.9.11.20261216"
+version = "1.9.12.20261226"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/64/f5b5cb3940dacaaadbf6428b83b854676eca1915419f712e21b27258fe2b/types_authlib-1.9.11.20261216.tar.gz", hash = "sha256:1a4ae92c94957d103ca979e303a9c140865920344c6dccf1a2379fc37b630594", size = 54355, upload-time = "2026-12-16T12:58:32.794Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/0c/9f8a81c0b2675270be344cc9595617ba9daff3802dc55dc9fed41e58eb19/types_authlib-1.9.12.20261226.tar.gz", hash = "sha256:fd5a58d30d947a1e685fb71b6fa3a13245e94643edce3af5b98ff56aa38730e2", size = 54805, upload-time = "2026-12-26T07:56:52.686Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/54/4e/a7a01a21785eef9597f59389afd9ead366c7d6e0d2c2c54afcddc75ec254/types_authlib-1.9.11.20261216-py3-none-any.whl", hash = "sha256:7aecf4b5b6539f274f9db26a440818e28a65a5e793b8630110d84758a144f339", size = 114718, upload-time = "2026-12-16T12:58:30.717Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/e8/4921611ebb7d494f73071596ae9fb0cf14caac683bb330da3510b5f5e8f6/types_authlib-1.9.12.20261226-py3-none-any.whl", hash = "sha256:bc40b457c7111b3ab4eae98ef95cdc6335882f737f6f35d94807d30c7c6d23d3", size = 114846, upload-time = "2026-12-26T07:56:51.832Z" },
 ]
 
 [[package]]
 name = "types-pyyaml"
-version = "6.0.12.20261215"
+version = "6.0.12.20261226"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c3/a4/c0a6e2fd13cd20dcac26344c4974aa9dc073c9a424b6272fd9100b75a57e/types_pyyaml-6.0.12.20261215.tar.gz", hash = "sha256:fe06f3a00fea10facdcfadf0acbd0ba3fe9c91e24cf1e10a6a92e95f670b563e", size = 19198, upload-time = "2026-12-15T20:56:31.256Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/c7/6e1cda39a53d77b01199ff9d452847e16fe97783fa7ed6ab123803e482ff/types_pyyaml-6.0.12.20261226.tar.gz", hash = "sha256:bc72ae110960900c6538e9c1e734d8a79f322479984ed85a1dbd4e0198da20b1", size = 19596, upload-time = "2026-12-26T07:55:49.888Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f9/c8/ec5d9d0413c203a52fcfc165cc34a6fed54260d2d7ac9c03d3f9462985f4/types_pyyaml-6.0.12.20261215-py3-none-any.whl", hash = "sha256:164b8caaa810f5381929361f8ae81d8b90324ae42582bd8caa7319a8d5896c3d", size = 21372, upload-time = "2026-12-15T20:56:30.247Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/8c/26e67abaa05f50c0c69504cbc78450a9d0ac9421959c62bd2c2fcf206f5f/types_pyyaml-6.0.12.20261226-py3-none-any.whl", hash = "sha256:2d7464f60c2ebd63502e8498f3d5dd04c5eb36b22bf2610855ca9a73ed5809c3", size = 21583, upload-time = "2026-12-26T07:55:49.089Z" },
 ]
 
 [[package]]
